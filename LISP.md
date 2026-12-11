@@ -1,5 +1,7 @@
 - `(bash! hand-id script)` — run Bash in the specified hand’s working directory. File I/O goes through Bash for now.
 - `(def name [docstring] value)` — bind a value locally, or publish it with `shared/name`.
+- `(def-form 'name [frontiers])` — return the complete defining `def`, `defun`, or `defutil` S-expression as data, without evaluating it. Defaults to the current definition. Pass a frontier set from `def-history` to inspect an earlier version.
+- `(def-history 'name)` — list retained Loro changes affecting the named binding. Each entry includes the change ID, its causal dependencies, and the document frontiers immediately after that change in its own causal history.
 - `(defun name [docstring] [args…] body…)` — define a local or shared function.
 - `(defutil name "docstring" [args…] body…)` — publish a discoverable shared tool. Docstring required.
 - `(do form…)` — evaluate forms in order and return the last result.
