@@ -1,3 +1,5 @@
+Names resolve in the current mind first, then in the shared environment.
+
 ## Local definitions
 
 - `(def name [docstring] value)` — bind a value in the current mind.
@@ -7,8 +9,8 @@
 
 Every shared definition requires a docstring.
 
-- `(def shared/name "docstring" value)` — publish a shared value.
-- `(defun shared/name "docstring" [args…] body…)` — publish a shared function.
+- `(def :shared name "docstring" value)` — publish a shared value.
+- `(defun :shared name "docstring" [args…] body…)` — publish a shared function.
 - `(defutil name "docstring" [args…] body…)` — publish a discoverable shared tool.
 
 ## Other forms
