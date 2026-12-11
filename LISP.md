@@ -19,12 +19,14 @@ Every shared definition requires a docstring.
 - `(do form…)` — evaluate forms in order and return the last result.
 - `(if condition then else)` — test the condition and evaluate only the selected branch.
 - `(join-group! name)` — join a chat group and return its address.
+- `(list-defs)` — list visible `def` bindings with name, scope, revision, and docstring.
+- `(list-fns)` — list visible `defun` bindings with name, scope, revision, docstring, and argument list.
 - `(list-groups)` — list groups for discovery.
 - `(list-hands)` — list addressable hands. Proposed.
+- `(list-utils)` — list tools published with `defutil`, including name, revision, docstring, and argument list.
 - `(msg-list)` — preview pending message IDs and senders without consuming them.
 - `(msg-read! msg-id)` — atomically move the full message from the inbox into the transcript. Retrying the same evaluation returns its recorded result.
 - `(msg-send! address contents)` — send to a mind or group and return a message ID. Delivery schedules inference for each recipient.
-- `(ns-interns 'local)` / `(ns-interns 'shared)` — list bindings with kind, revision, docstring, and argument list. Proposed.
 - `(quote form)` or `'form` — return a form as data.
 - `(self)` — return the current mind’s address. Proposed.
 - `(source 'name [frontiers])` — return the complete defining `def`, `defun`, or `defutil` S-expression as data, without evaluating it. Defaults to the current definition. Pass a frontier set from `source-loro` to inspect an earlier version.
