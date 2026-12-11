@@ -1,7 +1,19 @@
+## Local definitions
+
+- `(def name [docstring] value)` — bind a value in the current mind.
+- `(defun name [docstring] [args…] body…)` — define a function in the current mind.
+
+## Shared definitions
+
+Every shared definition requires a docstring.
+
+- `(def shared/name "docstring" value)` — publish a shared value.
+- `(defun shared/name "docstring" [args…] body…)` — publish a shared function.
+- `(defutil name "docstring" [args…] body…)` — publish a discoverable shared tool.
+
+## Other forms
+
 - `(bash! hand-id script)` — run Bash in the specified hand’s working directory. File I/O goes through Bash for now.
-- `(def name [docstring] value)` — bind a value locally, or publish it with `shared/name`.
-- `(defun name [docstring] [args…] body…)` — define a local or shared function.
-- `(defutil name "docstring" [args…] body…)` — publish a discoverable shared tool. Docstring required.
 - `(do form…)` — evaluate forms in order and return the last result.
 - `(if condition then else)` — test the condition and evaluate only the selected branch.
 - `(join-group! name)` — join a chat group and return its address.
