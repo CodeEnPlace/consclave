@@ -50,3 +50,14 @@ version = "0.1.0"
 [[package]]
 name = "clave_net"
 version = "0.1.0"
+
+[[package]]
+name = "clave_tui_bin"
+version = "0.1.0"
+dependencies = [
+ "clave_tui_lib",
+]
+
+[[package]]
+name = "clave_tui_lib"
+version = "0.1.0"

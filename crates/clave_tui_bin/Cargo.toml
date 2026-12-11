@@ -1,0 +1,7 @@
+[package]
+name = "clave_tui_bin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clave_tui_lib = { path = "../clave_tui_lib" }
