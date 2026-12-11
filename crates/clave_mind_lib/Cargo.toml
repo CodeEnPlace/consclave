@@ -1,0 +1,4 @@
+[package]
+name = "clave_mind_lib"
+version.workspace = true
+edition.workspace = true

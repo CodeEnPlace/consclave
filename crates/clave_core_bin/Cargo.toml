@@ -1,0 +1,7 @@
+[package]
+name = "clave_core_bin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clave_core_lib = { path = "../clave_core_lib" }

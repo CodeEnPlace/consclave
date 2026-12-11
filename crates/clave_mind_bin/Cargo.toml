@@ -1,0 +1,7 @@
+[package]
+name = "clave_mind_bin"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clave_mind_lib = { path = "../clave_mind_lib" }
