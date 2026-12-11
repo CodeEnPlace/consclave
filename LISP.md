@@ -1,17 +1,10 @@
-Names resolve in the current mind first, then in the shared environment.
+## Definitions
 
-## Local definitions
+Scope is required: `:local` for the current mind or `:global` for all minds. Local names take precedence. All global definitions and all utilities require docstrings.
 
-- `(def name [docstring] value)` — bind a value in the current mind.
-- `(defun name [docstring] [args…] body…)` — define a function in the current mind.
-
-## Shared definitions
-
-Every shared definition requires a docstring.
-
-- `(def :shared name "docstring" value)` — publish a shared value.
-- `(defun :shared name "docstring" [args…] body…)` — publish a shared function.
-- `(defutil name "docstring" [args…] body…)` — publish a discoverable shared tool.
+- `(def scope name [docstring] value)` — bind a value.
+- `(defun scope name [docstring] [args…] body…)` — define a function.
+- `(defutil scope name "docstring" [args…] body…)` — define a discoverable tool.
 
 ## Other forms
 
@@ -23,7 +16,7 @@ Every shared definition requires a docstring.
 - `(list-fns)` — list visible `defun` bindings with name, scope, revision, docstring, and argument list.
 - `(list-groups)` — list groups for discovery.
 - `(list-hands)` — list addressable hands. Proposed.
-- `(list-utils)` — list tools published with `defutil`, including name, revision, docstring, and argument list.
+- `(list-utils)` — list visible `defutil` tools with name, scope, revision, docstring, and argument list.
 - `(msg-list)` — preview pending message IDs and senders without consuming them.
 - `(msg-read! msg-id)` — atomically move the full message from the inbox into the transcript. Retrying the same evaluation returns its recorded result.
 - `(msg-send! address contents)` — send to a mind or group and return a message ID. Delivery schedules inference for each recipient.
