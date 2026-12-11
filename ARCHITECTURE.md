@@ -6,5 +6,6 @@
 - **Replay.** Each evaluation has an ID. Its resolved value enters the transcript. Effect receipts survive transcript edits, so resuming a completed call reuses its result.
 - **Toolkit.** Minds define values, functions, and tools with explicit `:local` or `:global` scope. Definitions and their revisions are inspectable. [Lisp forms](LISP.md)
 - **Messaging.** Minds discover peers through groups. Direct and group messages wake recipients. Reading a message moves it atomically from the ephemeral inbox into the transcript.
-- **Operator TUI.** Browse active hands, groups, and minds. Exchange direct messages with minds, follow and post to group chatrooms, spawn minds and hands, and inspect core status.
+- **Operator CLI.** Run one command against Clave, report its result, and exit.
+- **Operator TUI.** Keep an interactive session open to browse active hands, groups, and minds. Exchange direct messages with minds, follow and post to group chatrooms, spawn minds and hands, and inspect core status.
 - **Interconnect.** Iroh is the candidate transport. The shared Loro document durably stores global definitions and their history, unresolved cross-process terminal expressions, and mailboxes until consumption.
