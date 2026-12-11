@@ -37,13 +37,6 @@ name = "clave_loro"
 version = "0.1.0"
 
 [[package]]
-name = "clave_mind_bin"
-version = "0.1.0"
-dependencies = [
- "clave_mind_lib",
-]
-
-[[package]]
 name = "clave_mind_lib"
 version = "0.1.0"
 
