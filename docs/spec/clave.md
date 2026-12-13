@@ -157,3 +157,5 @@ Build derived language operations in Clave in the prelude, using the special for
 - [Evaluation, binding, and collection](evaluator.md)
 - [Primitive contracts](primitives.md)
 - [Command output and supplied prelude](distribution.md)
+- [Non-tail evaluation depth](limits.md)
+- [Tracing shared collection data](collection.md)

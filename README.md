@@ -20,3 +20,5 @@ Each file contains one expression. Repeat `--script` to run files in order with 
 Use `clave_core::Session::submit` to evaluate one form at a time from Rust. It commits scope changes on success and returns a tagged Clave error on abort. To load the supplied prelude, submit `clave_core::PRELUDE` first.
 
 The [language specification](docs/spec/clave.md) tracks implementation and tests with Tracey. Rules marked **Review** record decisions made during implementation.
+
+To retain a global named `score` when you call `(gc)`, evaluate `(let next-registry (set prelude 'score 'score))`, then `(let prelude next-registry)` as the next top-level form. The separate forms let the first expression read the existing registry before the second rebinds its name.
