@@ -1,0 +1,189 @@
+use super::{quote, tagged};
+use crate::{Fault, Value};
+use std::{
+    collections::{HashMap, HashSet},
+    ptr,
+};
+
+fn allocation(value: &Value) -> Option<usize> {
+    match value {
+        Value::List(v) if !v.is_inline() => v.front().map(|x| ptr::from_ref(x).addr()),
+        Value::Map(m) => m.get_min().map(|x| ptr::from_ref(x).addr()),
+        _ => None,
+    }
+}
+
+fn shared(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::List(x), Value::List(y)) => x.ptr_eq(y),
+        (Value::Map(x), Value::Map(y)) => x.ptr_eq(y),
+        _ => false,
+    }
+}
+
+// A repeated allocation or deep tree uses the flat table. This bounds traversal of shared DAGs and keeps source
+// comfortably below the reader's nesting limit, including quote prefixes.
+fn literal(v: &Value, depth: usize, seen: &mut HashSet<usize>) -> bool {
+    if depth > 48 || allocation(v).is_some_and(|p| !seen.insert(p)) {
+        return false;
+    }
+    match v {
+        Value::Symbol(name) => !name.starts_with('\0'),
+        Value::Number(_) | Value::String(_) => true,
+        Value::List(xs) => xs.iter().all(|x| literal(x, depth + 1, seen)),
+        Value::Map(xs) => xs
+            .iter()
+            .all(|(k, v)| literal(k, depth + 1, seen) && literal(v, depth + 1, seen)),
+        _ => false,
+    }
+}
+
+fn simple(v: &Value) -> Option<Value> {
+    if !literal(v, 0, &mut HashSet::new()) {
+        return None;
+    }
+    Some(match v {
+        Value::Symbol(_) => quote(v.clone()),
+        Value::List(xs) if !xs.is_empty() => quote(v.clone()),
+        _ => v.clone(),
+    })
+}
+
+#[derive(Default)]
+struct Graph {
+    values: Vec<Value>,
+    functions: HashMap<u64, usize>,
+    gensyms: HashMap<String, usize>,
+    collections: HashMap<usize, Vec<usize>>,
+}
+
+// r[impl writer.source] r[impl writer.closures]
+pub(super) fn source(value: &Value) -> Result<Value, Fault> {
+    if let Some(form) = simple(value) {
+        return Ok(form);
+    }
+    if let Value::Function(f) = value
+        && f.locals.is_empty()
+        && f.supplied.is_empty()
+    {
+        let code = f.source_form();
+        if literal(&code, 0, &mut HashSet::new()) {
+            return Ok(code);
+        }
+    }
+    let mut graph = Graph::default();
+    let root = graph.expr(value)?;
+    if graph.values.is_empty() {
+        return Ok(root);
+    }
+    let mut defs = Vec::new();
+    while let Some(value) = graph.values.get(defs.len()).cloned() {
+        defs.push(graph.definition(value)?);
+    }
+    // Creation order is observable through <= and ordered maps, independent of first encounter in the graph.
+    set_ranks(graph.functions, &mut defs);
+    set_ranks(graph.gensyms, &mut defs);
+    Ok(tagged("restore-value", [Value::list(defs), root]))
+}
+
+fn set_ranks<K: Ord>(identities: HashMap<K, usize>, defs: &mut [Value]) {
+    let mut entries: Vec<_> = identities.into_iter().collect();
+    entries.sort_unstable();
+    for (rank, (_, i)) in entries.into_iter().enumerate() {
+        if let Value::List(fields) = &mut defs[i] {
+            fields.set(1, Value::num(rank as f64));
+        }
+    }
+}
+
+impl Graph {
+    // r[impl writer.host-symbol] r[impl writer.identity]
+    fn expr(&mut self, value: &Value) -> Result<Value, Fault> {
+        let next = self.values.len();
+        let id = match value {
+            Value::Native(name, _) | Value::External(name, _) => {
+                if name.starts_with('\0') {
+                    return Err("reserved host binding name".into());
+                }
+                return Ok(Value::sym(name));
+            }
+            Value::Symbol(s) if s.starts_with('\0') => {
+                *self.gensyms.entry(s.clone()).or_insert(next)
+            }
+            Value::Function(f) => *self.functions.entry(f.id()).or_insert(next),
+            Value::Symbol(_) => return Ok(quote(value.clone())),
+            Value::List(xs) if !xs.is_empty() => self.container_id(value, next),
+            Value::Map(xs) if !xs.is_empty() => self.container_id(value, next),
+            _ => return Ok(value.clone()),
+        };
+        if id == next {
+            self.values.push(value.clone());
+        }
+        Ok(tagged("ref", [Value::num(id as f64)]))
+    }
+
+    fn container_id(&mut self, v: &Value, next: usize) -> usize {
+        let Some(key) = allocation(v) else {
+            return next;
+        };
+        let versions = self.collections.entry(key).or_default();
+        if let Some(&index) = versions.iter().find(|&&i| shared(v, &self.values[i])) {
+            return index;
+        }
+        versions.push(next);
+        next
+    }
+
+    fn definition(&mut self, value: Value) -> Result<Value, Fault> {
+        let def = match value {
+            Value::List(xs) => tagged(
+                "list",
+                xs.iter()
+                    .map(|x| self.expr(x))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Value::Map(xs) => {
+                let mut entries = Vec::new();
+                for (k, v) in xs {
+                    entries.extend([self.expr(&k)?, self.expr(&v)?]);
+                }
+                tagged("map", entries)
+            }
+            Value::Symbol(name) => {
+                let (_, prefix) = name.split_once(':').ok_or("invalid generated symbol")?;
+                tagged("gensym", [Value::num(0.), Value::String(prefix.into())])
+            }
+            Value::Function(f) => {
+                let code = f.source_form();
+                let code = match simple(&code) {
+                    Some(literal) => literal,
+                    None => self.expr(&code)?,
+                };
+                let mut frames = Vec::new();
+                for frame in &f.locals {
+                    let mut bindings = Vec::new();
+                    for (name, v) in frame.source_bindings()? {
+                        bindings.extend([self.expr(&name)?, self.expr(&v)?]);
+                    }
+                    frames.push(Value::list(bindings));
+                }
+                let supplied = f
+                    .supplied
+                    .iter()
+                    .map(|v| self.expr(v))
+                    .collect::<Result<Vec<_>, _>>()?;
+                tagged(
+                    "closure",
+                    [
+                        Value::num(0.),
+                        code,
+                        Value::list(frames),
+                        Value::list(supplied),
+                    ],
+                )
+            }
+            _ => unreachable!(),
+        };
+        Ok(def)
+    }
+}

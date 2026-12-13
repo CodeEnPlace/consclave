@@ -10,8 +10,8 @@ pub struct Function {
     id: u64,
     signature: Rc<Signature>,
     body: Vector<Value>,
-    locals: Locals,
-    supplied: Vector<Value>,
+    pub(super) locals: Locals,
+    pub(super) supplied: Vector<Value>,
     is_macro: bool,
 }
 
@@ -231,5 +231,58 @@ pub(super) async fn expand(
             scope.locals = locals;
             Ok((scope, Step::Evaluate(expanded)))
         }
+    }
+}
+
+impl Function {
+    pub(super) fn source_form(&self) -> Value {
+        let mut parameters: Vec<_> = self.signature.required.iter().map(Value::sym).collect();
+        parameters.extend(
+            self.signature
+                .optional
+                .iter()
+                .map(|(name, default)| Value::list([Value::sym(name), default.clone()])),
+        );
+        if let Some(rest) = &self.signature.rest {
+            parameters.extend([Value::sym("&"), Value::sym(rest)]);
+        }
+        Value::list(
+            [
+                Value::sym(if self.is_macro { "macro" } else { "fn" }),
+                Value::list(parameters),
+            ]
+            .into_iter()
+            .chain(self.body.iter().cloned()),
+        )
+    }
+
+    pub(super) fn from_source(
+        code: Value,
+        locals: Locals,
+        supplied: Vector<Value>,
+        id: u64,
+    ) -> Result<Value, Fault> {
+        let Value::List(forms) = code else {
+            return Err("expected function source".into());
+        };
+        let mut forms = forms.into_iter();
+        let is_macro = match forms.next() {
+            Some(Value::Symbol(name)) if name == "fn" => false,
+            Some(Value::Symbol(name)) if name == "macro" => true,
+            _ => return Err("expected fn or macro".into()),
+        };
+        let signature = signature(&forms.next().ok_or("expected parameters")?)?;
+        let body: Vector<_> = forms.collect();
+        if body.is_empty() || !supplied.is_empty() && supplied.len() >= signature.required.len() {
+            return Err("invalid saved function".into());
+        }
+        Ok(Value::Function(Rc::new(Self {
+            id,
+            signature: Rc::new(signature),
+            body,
+            locals,
+            supplied,
+            is_macro,
+        })))
     }
 }

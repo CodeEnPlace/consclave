@@ -10,6 +10,7 @@ pub(super) fn quote(value: Value) -> Value {
 
 pub(super) enum SpecialForm {
     Quote,
+    RestoreValue,
     Quasiquote,
     Cond,
     Let,
@@ -24,6 +25,7 @@ impl SpecialForm {
     pub(super) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "quote" => Self::Quote,
+            "restore-value" => Self::RestoreValue,
             "quasiquote" => Self::Quasiquote,
             "cond" => Self::Cond,
             "let" => Self::Let,
@@ -41,6 +43,10 @@ impl SpecialForm {
         forms: &[Value],
     ) -> Result<(Scope, Step), Fault> {
         match self {
+            Self::RestoreValue => {
+                let value = super::source::restore(&scope, forms)?;
+                Ok((scope, Step::Return(value)))
+            }
             Self::Quote => unary("quote", forms).map(|value| (scope, Step::Return(value))),
             Self::Quasiquote => template(scope, unary("quasiquote", forms)?, 1)
                 .await
