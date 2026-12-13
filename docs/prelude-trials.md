@@ -15,3 +15,13 @@ Three Sol agents tried the release binary at jj revision `6bea860c`. Each had it
 - The settings trial expected a colon-prefixed key to evaluate to itself. Map literals already contain data; arguments to `get` are evaluated. A quoted lookup such as `(get {:theme "dark"} ':theme)` yields `(ok "dark")`. Missing keys yield tagged errors. In a condition, zero is truthy, as the agent predicted.
 
 The language guide covers those conventions. The prelude changes target the operations the agents needed to finish their programs.
+
+## Review and replay
+
+| Accepted change | Replay using the revised prelude |
+|---|---|
+| `if` | The first invoice expression now yields `90` as written. The full helper returns `(10500 11500 8000)` across its three discount cases. Unselected branches can contain unbound names. |
+| `map`, `filter`, `reduce`, `reverse` | Using Clave’s `fn` for callbacks, the sequence trial produced squares `(1 4 9 16 25)`, selected `(9 16 25)`, and summed them to `50`. A left fold supplies the common traversal; reverse restores output order after prepending. Tests cover empty inputs and a 1,024-element pipeline. |
+| `get-or`, `string-append` | A missing field yields `"Default"`, a stored `false` survives lookup, and a three-piece label yields `"Theme: 夜!"`. Review exposed a fallback running in a private function scope. A regression now verifies that bindings created by the selected fallback are visible to its caller. |
+
+The settings probe’s original three-argument `get` and `str` spellings still require translation. The separate `get-or` preserves the two-argument tagged-result API; `string-append` accepts strings and supports any number of parts. The trials support teaching Clave’s binding, quoting, and boolean conventions early. They provide limited evidence about dialect preferences beyond these three tasks.

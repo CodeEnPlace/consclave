@@ -41,12 +41,14 @@
           (cond ((,= (,first ,tmp) 'ok) (,continuation (,first (,rest ,tmp))))
                 ('true ,tmp)))
         ,result))
+  ; r[impl prelude.get-or]
   get-or (macro (collection key fallback)
-      (let result (gensym))
-      `((fn (,result)
-          (cond ((,= (,first ,result) 'ok) (,first (,rest ,result)))
-                ('true ,fallback)))
-        (,get ,collection ,key)))
+           (let select (fn (result)
+                         (cond ((= (first result) 'ok) (list 'quote (first (rest result))))
+                               ('true fallback))))
+           ; A missing key selects the caller's form. Quote a found value so list data stays data.
+           `(,eval (,select (,get ,collection ,key))))
+  ; r[impl prelude.string-append]
   string-append (fn (& strings)
       (let scalars (reduce
                      (fn (reversed text)
