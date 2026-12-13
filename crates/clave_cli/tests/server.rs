@@ -78,6 +78,21 @@ fn real_clients_share_a_durable_session_and_reconnect_after_server_loss() {
         Err(std::fs::TryLockError::WouldBlock)
     ));
     success(run(&id, "(let double (fn (x) (* 2 x)))"));
+    thread::scope(|threads| {
+        let updates: Vec<_> = (0..4)
+            .map(|i| {
+                let peer = &id;
+                threads.spawn(move || success(run(peer, &format!("(let client{i} {i})"))))
+            })
+            .collect();
+        for update in updates {
+            update.join().unwrap();
+        }
+    });
+    assert_eq!(
+        success(run(&id, "(list client0 client1 client2 client3)")),
+        "(0 1 2 3)\n"
+    );
     let primary = fs::read(&state).unwrap();
     let mtime = state.metadata().unwrap().modified().unwrap();
     let query = Command::new(CLAVE)
