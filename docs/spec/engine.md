@@ -97,6 +97,8 @@ A symbol held as data and a Native with the same spelling have distinct source f
   (list x x))
 ```
 
+**Review.** Shared objects, recursive captures, and collections containing host handles can use `(restore-value definitions result)`. This reserved form constructs values without executing their contents. For example, `(restore-value ((list clock 'clock)) (ref 0))` reconstructs a list containing the host handle followed by the ordinary symbol. Reference indices are zero-based within this expression. Missing host bindings and malformed references produce a fault.
+
 r[writer.source]
 Given a Clave value, the engine must emit one reader-valid source form for reconstructing it in a fresh session with the corresponding host bindings. Numbers, strings, ordinary symbols, lists, and maps must round-trip as data, including symbols in operator position inside a stored list and arbitrary map keys. A stored list such as `(missing 1)` must reload without attempting to call `missing`.
 
