@@ -10,8 +10,10 @@ use std::{
 #[derive(Parser)]
 #[command(name = "clave", version)]
 struct Args {
+    /// Evaluate this file to establish initial bindings.
     #[arg(long, value_name = "FILE")]
     prelude: PathBuf,
+    /// Evaluate one script. Repeat in execution order to share bindings across files.
     #[arg(long, required = true, value_name = "FILE")]
     script: Vec<PathBuf>,
 }
