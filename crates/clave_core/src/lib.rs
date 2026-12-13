@@ -9,6 +9,7 @@ pub use value::*;
 
 /// Clave source for the standard prelude, also available as `prelude.clave` in the distribution.
 // r[impl prelude.derived] r[impl form.do] r[impl prelude.library]
+// r[impl prelude.append] r[impl prelude.list-aliases]
 // r[impl prelude.get-or] r[impl prelude.string-append]
 // r[impl prelude.comment] r[impl prelude.if] r[impl prelude.sequences]
 // r[impl error.chain] r[impl prelude.chain-syntax]
