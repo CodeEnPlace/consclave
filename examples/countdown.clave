@@ -1,0 +1,5 @@
+(do
+  (let sum (fn (n (total 0))
+             (cond ((<= n 0) total)
+                   (true (sum (- n 1) (+ total n))))))
+  (sum 10000))

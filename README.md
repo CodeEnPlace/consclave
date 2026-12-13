@@ -1,0 +1,22 @@
+# Clave
+
+Clave is a Lisp-1 with persistent collections, late-bound globals, macros, and an asynchronous Rust host interface.
+
+```sh
+cargo build --release --bin clave
+./target/release/clave --prelude prelude.clave --script examples/countdown.clave
+# 50005000
+```
+
+Each file contains one expression. Repeat `--script` to run files in order with a shared top-level scope. The CLI prints the last result. A direct top-level `let` binds names for the next file. Use `do` for multiple expressions in a local scope.
+
+```lisp
+(do
+  (let points (string->list "猫"))
+  (? (get points 0) (fn (codepoint) (ok codepoint))))
+; (ok 29483)
+```
+
+Use `clave_core::Session::submit` to evaluate one form at a time from Rust. It commits scope changes on success and returns a tagged Clave error on abort. To load the supplied prelude, submit `clave_core::PRELUDE` first.
+
+The [language specification](docs/spec/clave.md) tracks implementation and tests with Tracey. Rules marked **Review** record decisions made during implementation.

@@ -5,7 +5,7 @@ specs (
         impls (
             {
                 name rust
-                include (crates/**/*.rs)
+                include (crates/**/*.rs prelude.clave)
             }
         )
     }

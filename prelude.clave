@@ -1,0 +1,28 @@
+; String labels keep the registry groups from retaining unrelated global names.
+(let
+  ; r[impl form.do]
+  ; r[impl prelude.library]
+  ; r[impl prelude.derived]
+  do (macro (& forms) `((fn () ,@forms)))
+  not (fn (x) (nand x x))
+  and (macro (a b) `(cond (,a ,b) (true false)))
+  or (macro (a b) `(cond (,a true) (true ,b)))
+  = (fn (a b) (and (<= a b) (<= b a)))
+  < (fn (a b) (not (<= b a)))
+  > (fn (a b) (< b a))
+  >= (fn (a b) (<= b a))
+  + (fn (a b) (- a (- 0 b)))
+  ok (fn (x) (list 'ok x))
+  error (fn (reason) (list 'error reason))
+  ; r[impl error.chain]
+  ; r[impl prelude.chain-syntax]
+  ? (macro (result continuation)
+      (let tmp (gensym))
+      `((fn (,tmp)
+          (cond ((,= (,first ,tmp) 'ok) (,continuation (,first (,rest ,tmp))))
+                ('true ,tmp)))
+        ,result))
+  prelude '{"core" (true false nand <= type-of - * / floor list cons first rest get set del keys
+                  string->list list->string string->symbol symbol->string eval apply read print
+                  macroexpand gensym)
+            "library" (do not and or = < > >= + ok error ?)})

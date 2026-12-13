@@ -6,3 +6,39 @@ pub mod builtins;
 pub use value::*;
 pub use reader::{read, print};
 pub use eval::{Scope, evaluate};
+
+/// Clave source for the standard prelude, also available as `prelude.clave` in the distribution.
+// r[impl prelude.derived] r[impl form.do] r[impl prelude.library]
+// r[impl error.chain] r[impl prelude.chain-syntax]
+pub const PRELUDE: &str = include_str!("../../../prelude.clave");
+
+/// In-memory host retaining the last committed top-level scope.
+pub struct Session {
+    root: Scope,
+}
+
+impl Session {
+    pub fn new(root: Scope) -> Self {
+        Self { root }
+    }
+
+    pub fn root(&self) -> &Scope {
+        &self.root
+    }
+
+    /// Evaluate one form, committing only on success. An abort returns a tagged Clave error.
+    // r[impl error.abort]
+    pub async fn submit(&mut self, source: &str) -> Result<Value, Value> {
+        let (next, value) = eval::run(self.root.clone(), source)
+            .await
+            .map_err(|reason| Value::list([Value::sym("error"), Value::String(reason)]))?;
+        self.root = next;
+        Ok(value)
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::new(Scope::initial())
+    }
+}
