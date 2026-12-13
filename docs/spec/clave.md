@@ -30,7 +30,7 @@ Save this expression in `price.clave`. The first item in a call names the operat
 ; => 42
 ```
 
-From the repository root, run `./target/release/clave --prelude prelude.clave --script price.clave`. Each example below is a single script using that prelude.
+From the repository root, run `./target/release/clave --prelude prelude.clave --script price.clave`. Each example below is a single script using that prelude. The CLI displays the final value. Returning `85` displays `85`. Returning `(print 85)` displays `"85"` because `print` produces a string.
 
 r[prelude.comment]
 **Review.** Write `(// "some string")` as its own form in a function body or `do`. The prelude macro accepts one unevaluated operand and yields the empty list. In quoted data the comment remains an ordinary list.
@@ -82,7 +82,18 @@ r[reader.quote]
 
 ## Bind names
 
-A direct top-level `let` makes names available to later scripts. Inside `do`, bindings last for that call. Give `let` alternating names and initializers, as in `(let x 7 y 3)`. A group can refer forward to its own names. Use a second `let` to shadow a name.
+If you know Lisp’s binding-list form `(let ((x 7) (y 3)) (- x y))`, its Clave equivalent is shown below.
+
+```lisp
+(do
+  (let x 7 y 3)
+  (- x y))
+; => 4
+```
+
+`do` opens the local scope. `let` binds alternating names and initializers in that scope and returns its bindings map. The subtraction is the next form in `do`. With the binding-list spelling, Clave reads `((x 7) (y 3))` where it expects a symbol and reports `let expects a symbol key`.
+
+A direct top-level `let` makes names available to later scripts. A group can refer forward to its own names. Use a second `let` to shadow a name.
 
 ```lisp
 (do
