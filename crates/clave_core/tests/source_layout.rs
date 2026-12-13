@@ -29,3 +29,28 @@ fn plain_lambdas_print_as_readable_executable_source() {
         assert_eq!(result, read("(7 7)").unwrap());
     });
 }
+
+// r[verify writer.source] r[verify writer.closures] r[verify writer.host-symbol]
+#[test]
+fn shipped_prelude_bindings_can_be_saved_and_used_in_a_fresh_session() {
+    use clave_core::{PRELUDE, Value, load_source, write_source};
+
+    block_on(async {
+        let (_, library) = run(Scope::initial(), PRELUDE).await.unwrap();
+        let source = write_source(&library).unwrap();
+        let mut destination = Scope::initial();
+        let Value::Map(bindings) = load_source(&destination, &source).unwrap() else {
+            panic!("expected a binding map");
+        };
+        for (key, value) in bindings {
+            let Value::Symbol(name) = key else {
+                panic!("expected a binding name");
+            };
+            destination = destination.with_binding(&name, value).unwrap();
+        }
+        let (_, result) = run(destination, "(map (fn (x) (+ x 1)) '(1 2 3))")
+            .await
+            .unwrap();
+        assert_eq!(result, read("(2 3 4)").unwrap());
+    });
+}
