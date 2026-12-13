@@ -250,6 +250,12 @@ r[primitive.collection]
 r[primitive.list]
 **Review.** `(list values ...)` collects its values in order and may be empty. `(cons value list)` prepends to a list. `(first list)` returns the first element and faults on an empty list. `(rest list)` drops the first element, with an empty list yielding an empty list.
 
+r[prelude.append]
+**Review.** `(append lists ...)` concatenates proper lists in argument order. Zero arguments yield an empty list. A non-list argument is a type fault.
+
+r[prelude.list-aliases]
+**Review.** `car` and `cdr` alias `first` and `rest` on proper lists.
+
 r[builtin.text]
 Provide native `string->list` and `list->string` converting between strings and lists of Unicode code points. Provide `string->symbol` and `symbol->string`.
 
@@ -272,7 +278,7 @@ r[primitive.text]
 **Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
 
 r[prelude.library]
-**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, `+`, `map`, `filter`, `reduce`, `reverse`, `get-or`, and `string-append`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, `+`, `map`, `filter`, `reduce`, `reverse`, `get-or`, `string-append`, `append`, `car`, and `cdr`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
 
 ## Handle results
 
