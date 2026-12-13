@@ -1,3 +1,5 @@
+mod trace;
+
 use super::{evaluate, fresh_id, retention::Relink};
 use crate::{Fault, Outcome, Value, builtins};
 use im::{OrdMap, OrdSet, Vector};
@@ -285,6 +287,7 @@ impl Scope {
         };
         let mut marked = OrdSet::unit(registry);
         let mut work = vec![value];
+        let mut collections = trace::Collections::default();
         let mut functions = HashSet::new();
         work.extend(self.root.bindings.pending.keys().cloned());
         while let Some(value) = work.pop() {
@@ -297,12 +300,8 @@ impl Scope {
                         work.push(value);
                     }
                 }
-                Value::List(list) => work.extend(list),
-                Value::Map(map) => {
-                    for (key, value) in map {
-                        work.extend([key, value]);
-                    }
-                }
+                Value::List(list) => collections.push_list(list, &mut work),
+                Value::Map(map) => collections.push_map(map, &mut work),
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
                 }
