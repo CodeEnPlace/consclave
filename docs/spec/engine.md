@@ -107,7 +107,7 @@ r[writer.closures]
 Restore functions and macros with their parameter lists, defaults, rest parameters, body forms, captured locals, and any arguments supplied by currying. Mutually recursive local functions must remain callable after reload. A free global must still resolve against the destination scope when the function runs. Saving or loading a closure must not execute its body.
 
 r[writer.identity]
-**Review.** Within a saved value, repeated references to the same function or generated symbol must still refer to one identity after reload. Distinct identities must remain distinct. The destination allocates fresh process-local identities.
+**Review.** Within a saved value, repeated references to the same function or generated symbol must still refer to one identity after reload. Distinct identities must remain distinct. The destination allocates fresh process-local identities and preserves the relative creation order of functions so comparisons and map-key ordering remain stable.
 
 r[writer.layout]
 **Review.** Use a deterministic layout with single spaces between adjacent forms on one line. Keep short forms compact. Break long compound forms at element boundaries and indent nested continuations consistently. Keep tokens and escape sequences intact, including tokens wider than the target line width. Emit no trailing whitespace. Verification must exercise both flat and multiline output and reload each.

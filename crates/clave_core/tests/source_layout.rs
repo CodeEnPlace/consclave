@@ -54,3 +54,26 @@ fn shipped_prelude_bindings_can_be_saved_and_used_in_a_fresh_session() {
         assert_eq!(result, read("(2 3 4)").unwrap());
     });
 }
+
+// r[verify writer.identity]
+#[test]
+fn saving_functions_in_reverse_creation_order_preserves_comparisons() {
+    use clave_core::{Value, load_source, write_source};
+
+    block_on(async {
+        let (_, ordered) = run(Scope::initial(), "(list (fn () 0) (fn () 0))")
+            .await
+            .unwrap();
+        let Value::List(originals) = ordered else {
+            panic!("expected a function pair");
+        };
+        assert!(originals[0] < originals[1]);
+        let reversed = Value::list([originals[1].clone(), originals[0].clone()]);
+        let copy = load_source(&Scope::initial(), &write_source(&reversed).unwrap()).unwrap();
+        let Value::List(copies) = copy else {
+            panic!("expected a restored pair");
+        };
+        assert!(copies[0] > copies[1]);
+        assert_ne!(copies[1], originals[0]);
+    });
+}
