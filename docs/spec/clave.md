@@ -1,6 +1,6 @@
 # Clave language specification
 
-Draft for design review. Requirement markers identify requested behavior. Questions below record decisions still needed for implementation.
+Requirement markers identify language behavior. Rules labeled **Review** record implementation decisions for collaborator review.
 
 ## Execution
 
@@ -140,7 +140,7 @@ r[builtin.number]
 Provide native arithmetic operations `-`, `*`, `/`, and `floor`.
 
 r[builtin.collection]
-Provide native `list`, `cons`, `first`, `rest`, `get`, `set`, `del`, and `keys`. On successful lookup, `get` yields the selected value. Successful `set` and `del` yield updated collections. All three preserve the input collection.
+Provide native `list`, `cons`, `first`, `rest`, `get`, `set`, `del`, and `keys`. **Review.** On successful lookup, `get` yields `(ok value)` with the selected value. Successful `set` and `del` yield updated collections. All three preserve the input collection.
 
 r[builtin.text]
 Provide native `string->list` and `list->string` converting between strings and lists of Unicode code points. Provide `string->symbol` and `symbol->string`.
@@ -151,14 +151,9 @@ Provide `eval`, `apply`, `read`, `print`, `macroexpand`, and `gensym` as native 
 r[prelude.derived]
 Build derived language operations in Clave in the prelude, using the special forms and native primitives.
 
-## Open decisions
+## Implementation decisions for review
 
-- Host. Specify how asynchronous resolution failures are reported.
-- Scope. Specify the scope used to evaluate a macro expansion.
-- Reader and macros. Specify literals, maps, comments, escaping, quasiquote nesting and splicing, macro hygiene, expansion depth, `gensym` identity and `read`/`print` round trips.
-- Values. Choose number representation, arithmetic edge cases, map key domain, equality, type names, cross-type precedence and comparison of functions and host values.
-- Primitive contracts. Specify arities, operand order, indexing, absent keys, invalid code points, empty collections, `cond` without a match, `apply` on raw-argument callables, and which operations return tagged pairs.
-- Results. Specify reason values and chaining syntax, including which enclosing expression receives a propagated error.
-- Roots. Specify registry initialization, missing or invalid registries, active frames during GC, lock lifetime and whether locks prevent collection.
-- Tail calls. Specify tail positions and guarantees for mutual calls, macro expansions and calls through `apply`.
-- CLI. Specify successful output, script result and diagnostic format.
+- [Reader, representation, and total order](reader.md)
+- [Evaluation, binding, and collection](evaluator.md)
+- [Primitive contracts](primitives.md)
+- [Command output and supplied prelude](distribution.md)
