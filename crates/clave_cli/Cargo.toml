@@ -8,7 +8,11 @@ name = "clave"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.6.10", features = ["derive"] }
+chrono = "0.4"
+clap = { version = "4.6.10", features = ["derive", "env"] }
 clave_core = { path = "../clave_core" }
+directories = "6"
 futures = "0.3"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
 tempfile = "3.27.0"
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "signal"] }

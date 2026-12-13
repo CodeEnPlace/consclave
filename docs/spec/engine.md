@@ -131,8 +131,10 @@ r[server.session]
 r[server.transport]
 `clave run [--peer <server-id>] <sexp>` sends one UTF-8 Clave expression over iroh and prints one S-expression result. The flag overrides `CLAVE_PEER`. Report evaluation faults as tagged S-expressions and distinguish them from successful tagged error values by exit status. Each request has its own reply. A disconnected client may miss a committed result.
 
+**Review.** The wire protocol uses iroh ALPN `clave/1` with one bidirectional QUIC stream per connection. Send UTF-8 source followed by stream FIN. The reply begins with one status byte (0 for success, 1 for evaluation fault), then UTF-8 result text and FIN. The server accepts up to 16 MiB of source and allows 30 seconds for receipt of a complete request. It applies the same 30-second limit to reply delivery. Evaluation has no transport deadline.
+
 r[server.identity]
-On startup, publish the server's public iroh endpoint ID. Persist its private endpoint key separately from the Lisp state and backups so the address survives restart. Possession of the public endpoint ID is sufficient to submit forms.
+On startup, publish the server's public iroh endpoint ID. Persist its private endpoint key in the sibling `<state-file>.key` file, separate from the Lisp state and backups, so the address survives restart. Possession of the public endpoint ID is sufficient to submit forms.
 
 r[server.durability]
 Before acknowledging a changed root, write the complete candidate state to a temporary sibling file, sync it, atomically replace the primary, and sync the containing directory. Preserve the previous primary as a complete readable snapshot before replacing it. Publish the new in-memory root only after the durable commit. If the primary was replaced and durability becomes uncertain, stop serving until recovery.
