@@ -46,7 +46,7 @@ async fn execute(command: Command) -> Result<(), String> {
             let store = store::Store::open(&state_file)
                 .await
                 .map_err(|reason| format!("{}: {reason}", state_file.display()))?;
-            network::serve(&state_file, store).await?;
+            network::serve(store).await?;
         }
         Command::Run { peer, sexp } => println!("{}", network::run(&peer, &sexp).await?),
     }
