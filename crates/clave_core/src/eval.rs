@@ -11,7 +11,10 @@ pub use {function::Function, scope::Scope};
 
 use crate::{Fault, Outcome, Value};
 use futures::future::LocalBoxFuture;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 fn fresh_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -27,7 +30,24 @@ pub async fn run(scope: Scope, source: &str) -> Outcome {
 // r[impl eval.transaction]
 // r[impl value.persistence]
 pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
-    Box::pin(drive(scope, Step::Evaluate(form)))
+    Box::pin(with_evaluation_depth(scope, move |scope| drive(scope, Step::Evaluate(form))))
+}
+
+// r[impl limits.evaluation-depth]
+async fn with_evaluation_depth<F>(mut scope: Scope, operation: impl FnOnce(Scope) -> F) -> Outcome
+where
+    F: Future<Output = Outcome>,
+{
+    // Debug builds and host workers may have only a 2 MiB thread stack.
+    const LIMIT: usize = 32;
+    let depth = scope.evaluation_depth;
+    if depth >= LIMIT {
+        return Err("evaluation nesting limit exceeded".into());
+    }
+    scope.evaluation_depth = depth + 1;
+    let (mut scope, value) = operation(scope).await?;
+    scope.evaluation_depth = depth;
+    Ok((scope, value))
 }
 
 enum Step {

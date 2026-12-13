@@ -102,6 +102,7 @@ pub(super) type Locals = Vector<Frame>;
 pub struct Scope {
     root: Rc<Root>,
     pub(super) locals: Locals,
+    pub(super) evaluation_depth: usize,
 }
 
 impl Scope {
@@ -126,6 +127,7 @@ impl Scope {
                 locked: OrdSet::new(),
             }),
             locals: Locals::new(),
+            evaluation_depth: 0,
         }
     }
 

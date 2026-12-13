@@ -1,4 +1,4 @@
-use super::{Scope, Step, evaluate, function};
+use super::{Scope, Step, evaluate, function, with_evaluation_depth};
 use crate::{Fault, Outcome, Value};
 use futures::future::LocalBoxFuture;
 use im::OrdMap;
@@ -111,8 +111,8 @@ fn template_operand(name: &str, value: &Value) -> Result<Value, Fault> {
 
 // r[impl form.quasiquote]
 // r[impl eval.quasiquote]
-fn template(mut scope: Scope, value: Value, depth: usize) -> LocalBoxFuture<'static, Outcome> {
-    Box::pin(async move {
+fn template(scope: Scope, value: Value, depth: usize) -> LocalBoxFuture<'static, Outcome> {
+    Box::pin(with_evaluation_depth(scope, move |mut scope| async move {
         match operator(&value) {
             Some("unquote") if depth == 1 => {
                 return evaluate(scope, template_operand("unquote", &value)?).await;
@@ -163,5 +163,5 @@ fn template(mut scope: Scope, value: Value, depth: usize) -> LocalBoxFuture<'sta
             }
             value => Ok((scope, value)),
         }
-    })
+    }))
 }

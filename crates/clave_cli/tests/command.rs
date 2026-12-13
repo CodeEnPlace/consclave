@@ -75,3 +75,23 @@ fn shipped_example_runs_with_the_shipped_prelude() {
     );
     assert_eq!(run.stdout, b"50005000\n");
 }
+
+// r[verify limits.evaluation-depth]
+#[test]
+fn non_tail_recursion_exits_with_a_language_fault() {
+    let dir = directory("nesting");
+    let prelude = dir.join("prelude");
+    let script = dir.join("script");
+    fs::write(&prelude, "(let loop (fn () (- 1 (loop))))").unwrap();
+    fs::write(&script, "(loop)").unwrap();
+    let run = invoke(&prelude, &[&script]);
+    fs::remove_dir_all(dir).unwrap();
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(run.stdout.is_empty());
+    assert!(
+        stderr.contains(r#"(error "evaluation nesting limit exceeded")"#),
+        "{stderr}"
+    );
+}
