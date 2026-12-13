@@ -1,6 +1,7 @@
 use clave_core::{PRELUDE, Session, Value, print};
 use futures::executor::block_on;
 
+// r[verify prelude.sequences]
 #[test]
 fn list_combinators_keep_order_and_work_after_gc() {
     block_on(async {
@@ -23,6 +24,7 @@ fn list_combinators_keep_order_and_work_after_gc() {
     });
 }
 
+// r[verify prelude.sequences]
 #[test]
 fn empty_lists_skip_callbacks() {
     block_on(async {
@@ -41,6 +43,7 @@ fn empty_lists_skip_callbacks() {
     });
 }
 
+// r[verify prelude.sequences]
 #[test]
 fn large_lists_fit_the_evaluation_depth_budget() {
     block_on(async {

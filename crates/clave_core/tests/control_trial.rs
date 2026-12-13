@@ -2,6 +2,7 @@ use clave_core::{PRELUDE, Session, print};
 use futures::executor::block_on;
 
 // r[verify prelude.library]
+// r[verify prelude.if]
 #[test]
 fn invoice_discount_uses_lazy_if_after_collection() {
     block_on(async {

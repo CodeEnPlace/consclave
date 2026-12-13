@@ -4,6 +4,7 @@
   ; r[impl prelude.library]
   ; r[impl prelude.derived]
   do (macro (& forms) `((fn () ,@forms)))
+  ; r[impl prelude.if]
   if (macro (condition consequent alternative)
        `(cond (,condition ,consequent) ('true ,alternative)))
   ; r[impl prelude.comment]
@@ -16,6 +17,7 @@
   > (fn (a b) (< b a))
   >= (fn (a b) (<= b a))
   + (fn (a b) (- a (- 0 b)))
+  ; r[impl prelude.sequences]
   reduce (fn (step initial values)
            (cond ((= values '()) initial)
                  (true (reduce step (step initial (first values)) (rest values)))))

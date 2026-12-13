@@ -10,6 +10,7 @@
 | Write a literal symbol, string, list, or map | `'cat`, `"cat"`, `'(1 2)`, `{cat 1}` | [Write data](#write-data) |
 | Bind names and sequence local work | `(let x 1 y 2)`, `(do form ...)` | [Bind names](#bind-names) |
 | Define a named function | `(let double (fn (x) (* x 2)))` | [Call functions](#call-functions) |
+| Transform, select, or fold a list | `(map f xs)`, `(filter p xs)`, `(reduce f seed xs)` | [Work with values](#work-with-values) |
 | Select a branch | `(cond (test expression) (true fallback))` | [Choose a branch](#choose-a-branch) |
 | Read or update a collection | `(get m key)`, `(set m key value)`, `(del m key)` | [Work with values](#work-with-values) |
 | Continue after a successful lookup | `(? (get m key) (fn (x) (ok x)))` | [Handle results](#handle-results) |
@@ -173,7 +174,8 @@ Write booleans as `true` and `false`. Only the symbol `false` is false in a cond
 ; => "ready"
 ```
 
-For two branches, use the prelude’s `(if condition consequent alternative)`. It evaluates the condition once and runs only the selected branch, using the same truth rule as `cond`.
+r[prelude.if]
+**Review.** For two branches, use the prelude’s `(if condition consequent alternative)`. It evaluates the condition once and runs only the selected branch, using the same truth rule as `cond`.
 
 r[form.cond]
 `cond` must evaluate conditions in order and select the first matching branch. Unselected branch bodies must remain unevaluated.
@@ -191,6 +193,18 @@ Updates return a collection. Keep the result of `set` or `del` in a binding to u
   (list (get old 'name) (get updated 'name)))
 ; => ((ok "Ada") (ok "Jo"))
 ```
+
+To sum just the squares above 8, pass a function to each list operation. The last argument is always the input list.
+
+```lisp
+(do
+  (let squares (map (fn (x) (* x x)) '(1 2 3 4 5)))
+  (reduce + 0 (filter (fn (x) (> x 8)) squares)))
+; => 50
+```
+
+r[prelude.sequences]
+**Review.** `(map f xs)` transforms each element in order. `(filter p xs)` keeps elements whose predicate result is truthy, preserving their order. Both call their function once per element, from left to right. `(reduce step seed xs)` visits elements left to right, calling `(step accumulator element)`, and returns the seed on an empty list. `(reverse xs)` returns the elements in reverse order.
 
 ### Primitive lookup
 
@@ -243,7 +257,7 @@ r[primitive.text]
 **Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
 
 r[prelude.library]
-**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, `+`, `map`, `filter`, `reduce`, and `reverse`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
 
 ## Handle results
 
