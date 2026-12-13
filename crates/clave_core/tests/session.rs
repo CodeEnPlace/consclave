@@ -66,3 +66,17 @@ fn chaining_reads_an_external_once_and_an_error_pair_is_a_successful_value() {
         assert_eq!(print(&session.submit("persisted").await.unwrap()), "7");
     });
 }
+
+// r[verify form.bindings] r[verify error.control] r[verify error.abort]
+#[test]
+fn programs_bind_functions_with_let_and_have_no_exception_forms() {
+    block_on(async {
+        let mut session = Session::default();
+        session.submit("(let id (fn (x) x))").await.unwrap();
+        assert_eq!(print(&session.submit("(id 4)").await.unwrap()), "4");
+        for name in ["def", "defun", "try", "throw"] {
+            let fault = session.submit(&format!("({name})")).await.unwrap_err();
+            assert!(print(&fault).contains(&format!("unbound symbol {name}")));
+        }
+    });
+}
