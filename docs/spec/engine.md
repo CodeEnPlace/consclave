@@ -85,3 +85,22 @@ The CLI loads the user-specified prelude as source. The distributed prelude supp
 
 r[prelude.derived]
 Build derived language operations in Clave in the prelude, using the special forms and native primitives.
+
+## Writing values as Clave source
+
+The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. This API is the value layer for a future on-disk session.
+
+r[writer.source]
+Given a Clave value, the engine must emit one reader-valid source form for reconstructing it in a fresh session with the corresponding host bindings. Numbers, strings, ordinary symbols, lists, and maps must round-trip as data, including symbols in operator position inside a stored list and arbitrary map keys. A stored list such as `(missing 1)` must reload without attempting to call `missing`.
+
+r[writer.host-symbol]
+Write a Native or an External as its registered binding symbol, applying ordinary symbol escaping when required. For example, the entire source for an External named `clock` is `clock`. Saving must perform zero resolver calls. Loading a stored host reference must recover the destination host’s binding by name, including inside collections and captures. Ordinary language evaluation of an External continues to resolve it on every dereference.
+
+r[writer.closures]
+Restore functions and macros with their parameter lists, defaults, rest parameters, body forms, captured locals, and any arguments supplied by currying. Mutually recursive local functions must remain callable after reload. A free global must still resolve against the destination scope when the function runs. Saving or loading a closure must not execute its body.
+
+r[writer.identity]
+**Review.** Within a saved value, repeated references to the same function or generated symbol must still refer to one identity after reload. Distinct identities must remain distinct. The destination allocates fresh process-local identities.
+
+r[writer.layout]
+**Review.** Use a deterministic layout with single spaces between adjacent forms on one line. Keep short forms compact. Break long compound forms at element boundaries and indent nested continuations consistently. Keep tokens and escape sequences intact, including tokens wider than the target line width. Emit no trailing whitespace. Verification must exercise both flat and multiline output and reload each.
