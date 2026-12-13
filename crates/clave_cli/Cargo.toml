@@ -1,0 +1,12 @@
+[package]
+name = "clave_cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "clave"
+path = "src/main.rs"
+
+[dependencies]
+clave_core = { path = "../clave_core" }
+futures = "0.3"

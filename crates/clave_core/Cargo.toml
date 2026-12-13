@@ -1,0 +1,9 @@
+[package]
+name = "clave_core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+im = "15"
+futures = "0.3"
+ordered-float = "5"
