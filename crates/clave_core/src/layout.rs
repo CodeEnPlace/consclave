@@ -80,3 +80,28 @@ fn pair<'a>(arena: &'a Arena<'a>, key: &Value, value: &Value) -> Doc<'a> {
         .append(arena.line().append(document(arena, value)).nest(2))
         .group()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::render;
+    use crate::read;
+
+    // r[verify writer.layout]
+    #[test]
+    fn broken_functions_keep_the_parameter_list_with_the_operator() {
+        let form = read("(fn (x) (first x) (last x))").unwrap();
+        assert_eq!(render(&form, 16), "(fn (x)\n  (first x)\n  (last x))");
+        assert_eq!(render(&form, 80), "(fn (x) (first x) (last x))");
+    }
+
+    // r[verify writer.layout]
+    #[test]
+    fn break_bindings_as_pairs_and_keep_escaped_tokens_whole() {
+        let form = read(r#"(let a "a long string" b (quote |42|))"#).unwrap();
+        let source = render(&form, 12);
+        assert_eq!(source, "(let\n  a\n    \"a long string\"\n  b '|42|)");
+        assert_eq!(read(&source).unwrap(), form);
+        let comma = read("(unquote @x)").unwrap();
+        assert_eq!(read(&render(&comma, 1)).unwrap(), comma);
+    }
+}

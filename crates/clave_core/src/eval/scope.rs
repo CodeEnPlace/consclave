@@ -139,8 +139,15 @@ impl Scope {
 
     /// Install a host binding in the root while preserving any earlier root.
     pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
-        let key = Value::sym(name);
+        let name = name.into();
+        let key = Value::sym(name.clone());
         ensure_unlocked(&self.root.locked, &key)?;
+        // r[impl writer.host-symbol]
+        let value = match value {
+            Value::Native(_, native) => Value::Native(name, native),
+            Value::External(_, resolver) => Value::External(name, resolver),
+            other => other,
+        };
         Rc::make_mut(&mut self.root).bindings.define(key, value);
         Ok(self)
     }
