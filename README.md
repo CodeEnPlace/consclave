@@ -11,7 +11,7 @@ cargo build --release --bin clave
 # 50005000
 ```
 
-Pass one expression as a shell argument. On first use, a missing state file starts with the shipped prelude. Each successful probe writes the updated root to the same path and prints the expression’s result. An aborted probe leaves the previous file intact. Concurrent probes coordinate through a sibling `.lock` file.
+Pass one expression as a shell argument. On first use, a missing state file starts with the shipped prelude. Each successful probe prints the expression’s result. A change to the root is saved to the same path before the result is printed. An aborted probe leaves the previous file intact. Concurrent probes coordinate through a sibling `.lock` file.
 
 ### Remote sessions
 
@@ -19,14 +19,14 @@ Run `clave serve state.clave` and copy the endpoint ID printed on startup. Anyon
 
 The server holds the state lock until it exits. Use `run` to query it during that time. The sibling `state.clave.snapshots/` directory contains ordinary Clave state files. For recovery, stop the server, copy a selected snapshot over the primary, and restart. The endpoint identity is stored separately, so restoring Lisp state preserves the server ID. The [engine spec](docs/spec/engine.md#serving-a-clave-state-over-iroh) gives the UTC retention windows.
 
-### Embedding
-
 ```lisp
 (do
   (let points (string->list "猫"))
   (? (get points 0) (fn (codepoint) (ok codepoint))))
 ; (ok 29483)
 ```
+
+### Embedding
 
 Use `clave_core::Session::submit` to evaluate one form at a time from Rust. It commits scope changes on success and returns a tagged Clave error on abort. To load the supplied prelude, submit `clave_core::PRELUDE` first.
 
