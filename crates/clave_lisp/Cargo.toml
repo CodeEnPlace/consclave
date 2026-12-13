@@ -1,4 +1,0 @@
-[package]
-name = "clave_lisp"
-version.workspace = true
-edition.workspace = true

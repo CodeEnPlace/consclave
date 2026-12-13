@@ -1,4 +1,0 @@
-[package]
-name = "clave_net"
-version.workspace = true
-edition.workspace = true

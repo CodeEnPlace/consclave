@@ -1,4 +1,0 @@
-[package]
-name = "clave_tui_lib"
-version.workspace = true
-edition.workspace = true

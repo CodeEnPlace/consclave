@@ -1,4 +1,0 @@
-[package]
-name = "clave_cli_lib"
-version.workspace = true
-edition.workspace = true

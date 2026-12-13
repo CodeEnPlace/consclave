@@ -1,4 +1,0 @@
-[package]
-name = "clave_iroh"
-version.workspace = true
-edition.workspace = true

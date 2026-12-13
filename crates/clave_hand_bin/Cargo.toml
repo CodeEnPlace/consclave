@@ -1,7 +1,0 @@
-[package]
-name = "clave_hand_bin"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-clave_hand_lib = { path = "../clave_hand_lib" }

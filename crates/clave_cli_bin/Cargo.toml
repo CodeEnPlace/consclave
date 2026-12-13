@@ -1,7 +1,0 @@
-[package]
-name = "clave_cli_bin"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-clave_cli_lib = { path = "../clave_cli_lib" }
