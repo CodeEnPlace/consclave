@@ -88,7 +88,14 @@ Build derived language operations in Clave in the prelude, using the special for
 
 ## Writing values as Clave source
 
-The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. This API is the value layer for a future on-disk session.
+The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. This API is the value layer for a future on-disk session. Use `write_source(&value)` for an 80-column target or `write_source_with_width(&value, columns)` to select a width. Use `load_source(&destination_scope, &text)` to restore the value with host handles intact. For example, loading the source `clock` returns the registered External handle. Running `clock` as a Clave expression samples it.
+
+A symbol held as data and a Native with the same spelling have distinct source forms. The symbol `*` as data is written with a quote, `'*`. The multiplication Native is written as `*`. A plain function reconstructs from its definition.
+
+```lisp
+(fn (x)
+  (list x x))
+```
 
 r[writer.source]
 Given a Clave value, the engine must emit one reader-valid source form for reconstructing it in a fresh session with the corresponding host bindings. Numbers, strings, ordinary symbols, lists, and maps must round-trip as data, including symbols in operator position inside a stored list and arbitrary map keys. A stored list such as `(missing 1)` must reload without attempting to call `missing`.
