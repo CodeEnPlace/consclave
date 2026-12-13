@@ -22,12 +22,16 @@ Save this expression in `price.clave`. The first item in a call names the operat
 
 ```lisp
 (do
+  (// "Multiply the unit price by the order quantity.")
   (let price 6 quantity 7)
   (* price quantity))
 ; => 42
 ```
 
 From the repository root, run `./target/release/clave --prelude prelude.clave --script price.clave`. Each example below is a single script using that prelude.
+
+r[prelude.comment]
+**Review.** Write `(// "some string")` as its own form in a function body or `do`. The prelude macro accepts one unevaluated operand and yields the empty list. In quoted data the comment remains an ordinary list.
 
 r[cli.files]
 The `clave` executable must support `clave --prelude prelude.clave --script a.clave --script b.clave`. It must evaluate the prelude first, then the scripts in command-line order. Each file starts with the binding state committed by the preceding file. For example, if separate scripts bind `x` to 1, rebind it to 2, then evaluate `x`, the third script must evaluate to 2.
@@ -237,7 +241,7 @@ r[primitive.text]
 **Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
 
 r[prelude.library]
-**Review.** The supplied prelude exports `do`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+**Review.** The supplied prelude exports `do`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
 
 ## Handle results
 

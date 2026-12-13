@@ -4,6 +4,8 @@
   ; r[impl prelude.library]
   ; r[impl prelude.derived]
   do (macro (& forms) `((fn () ,@forms)))
+  ; r[impl prelude.comment]
+  // (macro (comment) '())
   not (fn (x) (nand x x))
   and (macro (a b) `(cond (,a ,b) (true false)))
   or (macro (a b) `(cond (,a true) (true ,b)))
@@ -25,4 +27,4 @@
   prelude '{"core" (true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
-            "library" (do not and or = < > >= + ok error ?)})
+            "library" (do // not and or = < > >= + ok error ?)})

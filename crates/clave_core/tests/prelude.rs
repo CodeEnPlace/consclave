@@ -44,3 +44,19 @@ fn question_mark_evaluates_once_and_skips_the_failed_continuation() {
     ]);
     assert_eq!(values, ["(ok 5)", "(error \"missing\")", "12"]);
 }
+
+// r[verify prelude.comment]
+#[test]
+fn comments_are_forms_that_skip_their_operand() {
+    let values = results(&[
+        "(do (// \"conversion to cents\") (* 12 100))",
+        "(// (let accidental missing))",
+        "'(// \"preserved as data\")",
+        "(gc)",
+        "(// \"still available\")",
+    ]);
+    assert_eq!(
+        values,
+        ["1200", "()", r#"(// "preserved as data")"#, "()", "()"]
+    );
+}
