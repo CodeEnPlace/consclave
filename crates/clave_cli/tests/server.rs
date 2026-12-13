@@ -124,3 +124,45 @@ fn real_clients_share_a_durable_session_and_reconnect_after_server_loss() {
         .unwrap();
     assert_eq!(success(local), "50\n");
 }
+
+// r[verify server.transport] r[verify server.session]
+#[tokio::test]
+async fn an_unfinished_request_does_not_hold_the_evaluator() {
+    use directories::BaseDirs;
+    use iroh::{Endpoint, EndpointAddr, endpoint::presets};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (server, peer) = start(&dir.path().join("state"));
+    let dirs = BaseDirs::new().unwrap();
+    let route_file = dirs
+        .runtime_dir()
+        .unwrap_or(dirs.cache_dir())
+        .join("clave/endpoints")
+        .join(&peer);
+    let address = fs::read_to_string(route_file)
+        .unwrap()
+        .lines()
+        .map(|line| line.parse().unwrap())
+        .fold(
+            EndpointAddr::new(peer.parse().unwrap()),
+            EndpointAddr::with_ip_addr,
+        );
+    let client = Endpoint::bind(presets::Minimal).await.unwrap();
+    let connection = client.connect(address, b"clave/1").await.unwrap();
+    let (mut unfinished, _) = connection.open_bi().await.unwrap();
+    unfinished.write_all(b"(let unfinished").await.unwrap();
+
+    let other = peer.clone();
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::task::spawn_blocking(move || run(&other, "(* 6 7)")),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(success(result), "42\n");
+
+    drop(unfinished);
+    client.close().await;
+    drop(server);
+}
