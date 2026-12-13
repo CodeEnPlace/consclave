@@ -1,0 +1,12 @@
+specs (
+    {
+        name clave
+        include (docs/spec/**/*.md)
+        impls (
+            {
+                name rust
+                include (crates/**/*.rs)
+            }
+        )
+    }
+)
