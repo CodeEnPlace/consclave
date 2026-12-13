@@ -80,3 +80,32 @@ fn programs_bind_functions_with_let_and_have_no_exception_forms() {
         }
     });
 }
+
+// r[verify host.native] r[verify value.variants] r[verify value.callable-order]
+#[test]
+fn host_natives_receive_raw_forms_and_macros_keep_their_function_kind() {
+    fn raw(
+        scope: Scope,
+        forms: Vec<Value>,
+    ) -> futures::future::LocalBoxFuture<'static, clave_core::Outcome> {
+        Box::pin(async move {
+            Ok((
+                scope.with_binding("seen", Value::num(1.0))?,
+                Value::list(forms),
+            ))
+        })
+    }
+    block_on(async {
+        let native = Value::Native("raw".into(), raw);
+        let mut session = Session::new(Scope::initial().with_binding("raw", native).unwrap());
+        let data = session.submit("(raw unresolved (* 2 3))").await.unwrap();
+        assert_eq!(print(&data), "(unresolved (* 2 3))");
+        assert_eq!(print(&session.submit("seen").await.unwrap()), "1");
+        let older = session.submit("(fn () 1)").await.unwrap();
+        let newer = session.submit("(macro () 1)").await.unwrap();
+        assert!(matches!(&older, Value::Function(f) if !f.is_macro()));
+        assert!(matches!(&newer, Value::Function(f) if f.is_macro()));
+        assert!(older < newer);
+        assert_eq!(older.clone(), older);
+    });
+}
