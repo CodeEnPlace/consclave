@@ -122,3 +122,23 @@ r[cli.state]
 
 r[cli.commit]
 **Review.** Serialize probes on the same state path from read through commit using a stable sibling lock file. Write the new state to a temporary file in the destination directory and atomically replace the old file after serialization completes.
+
+## Serving a Clave state over iroh
+
+r[server.session]
+`clave serve <state-file>` acquires the same exclusive lock as `probe` for its lifetime, loads the state once, and evaluates requests sequentially against the committed in-memory root. A new state uses the bundled prelude. Abort leaves the previous root in place. A successful evaluation that keeps the same root causes no snapshot or primary write.
+
+r[server.transport]
+`clave run [--peer <server-id>] <sexp>` sends one UTF-8 Clave expression over iroh and prints one S-expression result. The flag overrides `CLAVE_PEER`. Report evaluation faults as tagged S-expressions and distinguish them from successful tagged error values by exit status. Each request has its own reply. A disconnected client may miss a committed result.
+
+r[server.identity]
+On startup, publish the server's public iroh endpoint ID. Persist its private endpoint key separately from the Lisp state and backups so the address survives restart. Possession of the public endpoint ID is sufficient to submit forms.
+
+r[server.durability]
+Before acknowledging a changed root, write the complete candidate state to a temporary sibling file, sync it, atomically replace the primary, and sync the containing directory. Preserve the previous primary as a complete readable snapshot before replacing it. Publish the new in-memory root only after the durable commit. If the primary was replaced and durability becomes uncertain, stop serving until recovery.
+
+r[server.retention]
+In `<state-file>.snapshots/`, retain the latest committed state in each of the most recent 60 UTC second buckets, 60 minutes, 24 hours, 7 days, 5 weeks, and 12 calendar months, and one per calendar year indefinitely. Count the current bucket in each window. **Review.** Weeks begin Monday at 00:00 UTC. Count the primary as the newest state; one saved generation can satisfy multiple buckets. Idle periods create no duplicate snapshots.
+
+r[server.recovery]
+Each retained snapshot uses the ordinary probe format. If the primary is corrupt, stop and identify the newest readable backup for explicit recovery. **Review.** Treat a missing primary with existing snapshots as a recovery case as well.
