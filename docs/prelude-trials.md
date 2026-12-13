@@ -25,3 +25,13 @@ The language guide covers those conventions. The prelude changes target the oper
 | `get-or`, `string-append` | A missing field yields `"Default"`, a stored `false` survives lookup, and a three-piece label yields `"Theme: 夜!"`. Review exposed a fallback running in a private function scope. A regression now verifies that bindings created by the selected fallback are visible to its caller. |
 
 The settings probe’s original three-argument `get` and `str` spellings still require translation. The separate `get-or` preserves the two-argument tagged-result API; `string-append` accepts strings and supports any number of parts. The trials support teaching Clave’s binding, quoting, and boolean conventions early. They provide limited evidence about dialect preferences beyond these three tasks.
+
+## Iterated blind tasks
+
+Each participant received a task and the CLI invocation, wrote down a first expression and expected output, ran it against the supplied prelude, and reported a verdict before consulting the project. A successful rewrite after reading the guide does not change a first-use verdict. The stopping condition is at least two **unsurprised** verdicts from the same trio.
+
+| Round / revision | Task | First-use observation | Verdict |
+|---|---|---|---|
+| 1 / `3968dca7` | Count attendees and check two names | Expected 4, yes, no. A binding-list `let` aborted before `length` or `member` ran. | Surprised |
+| 1 / `3968dca7` | Join two job batches and split off the head | Expected `(build (test package deploy))`. Binding-list `let` aborted. Retrying with Clave bindings exposed the missing `append`. | Surprised |
+| 1 / `3968dca7` | Produce singular and plural ticket messages | The agent submitted a definition and two print calls. The reader rejected the second top-level form. With the guide, one `do` produced both messages. | Surprised |
