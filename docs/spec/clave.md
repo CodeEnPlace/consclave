@@ -10,6 +10,7 @@
 | Write a literal symbol, string, list, or map | `'cat`, `"cat"`, `'(1 2)`, `{cat 1}` | [Write data](#write-data) |
 | Bind names and sequence local work | `(let x 1 y 2)`, `(do form ...)` | [Bind names](#bind-names) |
 | Define a named function | `(let double (fn (x) (* x 2)))` | [Call functions](#call-functions) |
+| Inspect or join lists | `(length xs)`, `(member value xs)`, `(append xs ys)`, `(car xs)`, `(cdr xs)` | [Lists, maps, and text](#lists-maps-and-text) |
 | Transform, select, or fold a list | `(map f xs)`, `(filter p xs)`, `(reduce f seed xs)` | [Work with values](#work-with-values) |
 | Select a branch | `(cond (test expression) (true fallback))` | [Choose a branch](#choose-a-branch) |
 | Read or update a collection | `(get m key)`, `(set m key value)`, `(del m key)` | [Work with values](#work-with-values) |
