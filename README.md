@@ -4,11 +4,14 @@ Clave is a Lisp-1 with persistent collections, late-bound globals, macros, and a
 
 ```sh
 cargo build --release --bin clave
-./target/release/clave --prelude prelude.clave --script examples/countdown.clave
+./target/release/clave probe state.clave '(let price 6)'
+./target/release/clave probe state.clave '(* price 7)'
+# 42
+./target/release/clave probe state.clave "$(cat examples/countdown.clave)"
 # 50005000
 ```
 
-Each file contains one expression. Repeat `--script` to run files in order with a shared top-level scope. The CLI prints the last result. A direct top-level `let` binds names for the next file. Use `do` for multiple expressions in a local scope.
+Pass one expression as a shell argument. On first use, a missing state file starts with the shipped prelude. Each successful probe writes the updated root to the same path and prints the expression’s result. An aborted probe leaves the previous file intact. Concurrent probes coordinate through a sibling `.lock` file.
 
 ```lisp
 (do

@@ -4,94 +4,107 @@ use std::{
     process::{Command, Output},
 };
 
-fn invoke(prelude: &Path, scripts: &[&Path]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_clave"));
-    cmd.arg("--prelude").arg(prelude);
-    for script in scripts {
-        cmd.arg("--script").arg(script);
-    }
-    cmd.output().unwrap()
+fn probe(state: &Path, source: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_clave"))
+        .arg("probe")
+        .arg(state)
+        .arg(source)
+        .output()
+        .unwrap()
 }
 
-fn directory(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("clave-cli-{}-{name}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-// r[verify cli.files] r[verify cli.prelude] r[verify cli.script] r[verify cli.output]
-#[test]
-fn each_script_reads_the_last_committed_root() {
-    let dir = directory("sequence");
-    let files = ["prelude", "a", "b", "c"].map(|s| dir.join(s));
-    for (path, source) in files
-        .iter()
-        .zip(["(let x 0)", "(let x 1)", "(let x 2)", "x"])
-    {
-        fs::write(path, source).unwrap();
-    }
-    let run = invoke(&files[0], &[&files[1], &files[2], &files[3]]);
+fn success(run: Output) -> String {
     assert!(
         run.status.success(),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(run.stdout, b"2\n");
-    fs::remove_dir_all(dir).unwrap();
+    String::from_utf8(run.stdout).unwrap()
 }
 
-// r[verify cli.abort] r[verify cli.script] r[verify cli.output]
+// r[verify cli.probe] r[verify cli.initial] r[verify cli.output] r[verify function.tail]
 #[test]
-fn abort_reports_the_offending_file_and_skips_later_files() {
-    let dir = directory("abort");
-    let prelude = dir.join("prelude");
-    let invalid = dir.join("invalid");
-    let absent = dir.join("should-never-be-opened");
-    fs::write(&prelude, "true").unwrap();
-    for text in ["", "(let x 1) x", "(nand \"bad\" true)"] {
-        fs::write(&invalid, text).unwrap();
-        let run = invoke(&prelude, &[&invalid, &absent]);
-        assert!(!run.status.success());
-        assert!(run.stdout.is_empty());
-        let stderr = String::from_utf8(run.stderr).unwrap();
-        assert!(stderr.contains(invalid.to_str().unwrap()), "{stderr}");
-        assert!(!stderr.contains(absent.to_str().unwrap()));
+fn independent_invocations_restore_bindings_closures_and_the_prelude() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state with spaces");
+    success(probe(&state, "(let times (fn (x) (* x factor)) factor 2)"));
+    success(probe(&state, "(let factor 3)"));
+    assert_eq!(success(probe(&state, "(times 7)")), "21\n");
+    assert_eq!(success(probe(&state, "-1")), "-1\n");
+    assert_eq!(
+        success(probe(
+            &state,
+            include_str!("../../../examples/countdown.clave")
+        )),
+        "50005000\n"
+    );
+    assert_eq!(
+        success(probe(&state, "(error \"sample\")")),
+        "(error \"sample\")\n"
+    );
+}
+
+// r[verify cli.abort] r[verify cli.form] r[verify cli.state] r[verify limits.evaluation-depth]
+#[test]
+fn failures_leave_state_intact_and_locks_survive_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("db");
+    assert!(!probe(&state, "missing").status.success());
+    assert!(!state.exists());
+    success(probe(&state, "(let loop (fn () (- 1 (loop))))"));
+    success(probe(&state, "(lock loop)"));
+    let committed = fs::read(&state).unwrap();
+    for (source, reason) in [
+        ("", "form"),
+        ("(let x 2) x", "form"),
+        ("(let loop 2)", "locked"),
+        ("(loop)", "evaluation nesting limit exceeded"),
+    ] {
+        let out = probe(&state, source);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains(reason));
+        assert_eq!(fs::read(&state).unwrap(), committed);
     }
-    fs::remove_dir_all(dir).unwrap();
+    fs::write(&state, "(malformed)").unwrap();
+    assert!(!probe(&state, "(let x 4)").status.success());
+    assert_eq!(fs::read(&state).unwrap(), b"(malformed)");
 }
 
-// r[verify function.tail] r[verify cli.output]
+// r[verify cli.state]
 #[test]
-fn shipped_example_runs_with_the_shipped_prelude() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let run = invoke(
-        &root.join("prelude.clave"),
-        &[&root.join("examples/countdown.clave")],
-    );
-    assert!(
-        run.status.success(),
-        "{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    assert_eq!(run.stdout, b"50005000\n");
+fn collected_bindings_stay_absent_and_native_aliases_survive_shadowing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    success(probe(&state, "(let product *)"));
+    success(probe(&state, "(let * 23 prelude '{product product})"));
+    success(probe(&state, "(gc)"));
+    assert_eq!(success(probe(&state, "(product 3 4)")), "12\n");
+    assert!(!probe(&state, "*").status.success());
 }
 
-// r[verify limits.evaluation-depth]
+// r[verify cli.commit]
 #[test]
-fn non_tail_recursion_exits_with_a_language_fault() {
-    let dir = directory("nesting");
-    let prelude = dir.join("prelude");
-    let script = dir.join("script");
-    fs::write(&prelude, "(let loop (fn () (- 1 (loop))))").unwrap();
-    fs::write(&script, "(loop)").unwrap();
-    let run = invoke(&prelude, &[&script]);
-    fs::remove_dir_all(dir).unwrap();
-
-    let stderr = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(run.status.code(), Some(1), "{stderr}");
-    assert!(run.stdout.is_empty());
-    assert!(
-        stderr.contains(r#"(error "evaluation nesting limit exceeded")"#),
-        "{stderr}"
+fn overlapping_processes_keep_each_successful_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("counter");
+    success(probe(&state, "0"));
+    let workers: Vec<_> = (0..6)
+        .map(|i| {
+            Command::new(env!("CARGO_BIN_EXE_clave"))
+                .arg("probe")
+                .arg(&state)
+                .arg(format!("(let x{i} {i})"))
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut worker in workers {
+        assert!(worker.wait().unwrap().success());
+    }
+    assert_eq!(
+        success(probe(&state, "(list x0 x1 x2 x3 x4 x5)")),
+        "(0 1 2 3 4 5)\n"
     );
 }

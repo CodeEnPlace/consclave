@@ -605,3 +605,58 @@ impl Group {
         self.restore(root, &mut Relink::restore())
     }
 }
+
+impl Scope {
+    /// Serialize the committed root, including locks on names without bindings.
+    // r[impl cli.state]
+    pub fn write_state(&self) -> Result<String, Fault> {
+        let state = Value::Map(
+            [
+                (
+                    Value::sym("bindings"),
+                    Value::Map(self.root.bindings.snapshot()),
+                ),
+                (
+                    Value::sym("locks"),
+                    Value::list(self.root.locked.iter().cloned()),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        crate::write_source(&state)
+    }
+
+    /// Reconstruct a committed root. The host scope supplies named handles during decoding.
+    // r[impl cli.state]
+    pub fn load_state(host: &Scope, source: &str) -> Result<Self, Fault> {
+        let Value::Map(mut state) = crate::load_source(host, source)? else {
+            return Err("expected a state map".into());
+        };
+        let Some(Value::Map(values)) = state.remove(&Value::sym("bindings")) else {
+            return Err("expected a bindings map".into());
+        };
+        let Some(Value::List(locks)) = state.remove(&Value::sym("locks")) else {
+            return Err("expected a locks list".into());
+        };
+        if !state.is_empty()
+            || !values
+                .keys()
+                .chain(locks.iter())
+                .all(|key| matches!(key, Value::Symbol(_)))
+        {
+            return Err("invalid state fields or binding names".into());
+        }
+        Ok(Self {
+            root: Rc::new(Root {
+                bindings: Bindings {
+                    values,
+                    pending: OrdMap::new(),
+                },
+                locked: locks.into_iter().collect(),
+            }),
+            locals: Locals::new(),
+            evaluation_depth: 0,
+        })
+    }
+}

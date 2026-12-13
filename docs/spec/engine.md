@@ -81,14 +81,14 @@ r[gc.shared-data]
 
 ## Prelude implementation
 
-The CLI loads the user-specified prelude as source. The distributed prelude supplies the derived operations listed in the language guide.
+The CLI initializes a missing state file using the bundled prelude. The distributed prelude supplies the derived operations listed in the language guide.
 
 r[prelude.derived]
 Build derived language operations in Clave in the prelude, using the special forms and native primitives.
 
 ## Writing values as Clave source
 
-The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. This API is the value layer for a future on-disk session. Use `write_source(&value)` for an 80-column target or `write_source_with_width(&value, columns)` to select a width. Use `load_source(&destination_scope, &text)` to restore the value with host handles intact. For example, loading the source `clock` returns the registered External handle. Running `clock` as a Clave expression samples it.
+The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. The CLI uses this API to persist a session root. Use `write_source(&value)` for an 80-column target or `write_source_with_width(&value, columns)` to select a width. Use `load_source(&destination_scope, &text)` to restore the value with host handles intact. For example, loading the source `clock` returns the registered External handle. Running `clock` as a Clave expression samples it.
 
 A symbol held as data and a Native with the same spelling have distinct source forms. The symbol `*` as data is written with a quote, `'*`. The multiplication Native is written as `*`. A plain function reconstructs from its definition.
 
@@ -113,3 +113,12 @@ r[writer.identity]
 
 r[writer.layout]
 **Review.** Use a deterministic layout with single spaces between adjacent forms on one line. Keep short forms compact. Break long compound forms at element boundaries and indent nested continuations consistently. Keep tokens and escape sequences intact, including tokens wider than the target line width. Emit no trailing whitespace. Verification must exercise both flat and multiline output and reload each.
+
+
+## On-disk probe transactions
+
+r[cli.state]
+**Review.** Persist one writer expression for a map with the symbol keys `bindings` and `locks`. The bindings map contains exactly the committed root bindings. The locks list contains all locked root names. Load named host handles from the host scope and restore the saved bindings as a complete root. A collected name stays absent on reload. An embedded host can use `Scope::write_state` and `Scope::load_state` for the same format.
+
+r[cli.commit]
+**Review.** Serialize probes on the same state path from read through commit using a stable sibling lock file. Write the new state to a temporary file in the destination directory and atomically replace the old file after serialization completes.

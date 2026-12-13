@@ -11,3 +11,4 @@ path = "src/main.rs"
 clap = { version = "4.6.10", features = ["derive"] }
 clave_core = { path = "../clave_core" }
 futures = "0.3"
+tempfile = "3.27.0"

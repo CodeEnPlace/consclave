@@ -6,7 +6,7 @@
 
 | To… | Write | Details |
 |---|---|---|
-| Run two scripts with shared globals | `clave --prelude prelude.clave --script a.clave --script b.clave` | [Run a script](#run-a-script) |
+| Use a saved global | `clave probe state.clave '(* price 7)'` | [Run a probe](#run-a-probe) |
 | Write a literal symbol, string, list, or map | `'cat`, `"cat"`, `'(1 2)`, `{cat 1}` | [Write data](#write-data) |
 | Bind names and sequence local work | `(let x 1 y 2)`, `(do form ...)` | [Bind names](#bind-names) |
 | Define a named function | `(let double (fn (x) (* x 2)))` | [Call functions](#call-functions) |
@@ -18,7 +18,7 @@
 | Build code from a template | `(macro (x) (quasiquote (list (unquote x))))` | [Write macros](#write-macros) |
 | Keep globals across a manual collection | Register their symbols in `prelude`, then call `(gc)` | [Keep globals](#keep-globals) |
 
-## Run a script
+## Run a probe
 
 Save this expression in `price.clave`. The first item in a call names the operation. The remaining items supply its arguments. A line beginning with `;` is a comment.
 
@@ -30,25 +30,25 @@ Save this expression in `price.clave`. The first item in a call names the operat
 ; => 42
 ```
 
-From the repository root, run `./target/release/clave --prelude prelude.clave --script price.clave`. Each example below is a single script using that prelude. The CLI displays the final value. Returning `85` displays `85`. Returning `(print 85)` displays `"85"` because `print` produces a string.
+From the repository root, run `./target/release/clave probe state.clave "$(cat price.clave)"`. A missing state file starts with the bundled prelude. To keep a binding across invocations, run `clave probe state.clave '(let price 6)'`, then `clave probe state.clave '(* price 7)'`. The second probe prints `42`. A binding inside `do` stays local.
 
 r[prelude.comment]
 **Review.** Write `(// "some string")` as its own form in a function body or `do`. The prelude macro accepts one unevaluated operand and yields the empty list. In quoted data the comment remains an ordinary list.
 
-r[cli.files]
-The `clave` executable must support `clave --prelude prelude.clave --script a.clave --script b.clave`. It must evaluate the prelude first, then the scripts in command-line order. Each file starts with the binding state committed by the preceding file. For example, if separate scripts bind `x` to 1, rebind it to 2, then evaluate `x`, the third script must evaluate to 2.
+r[cli.probe]
+`clave probe <state-file> <sexp>` reads the named state, evaluates the expression at the top level, and writes the resulting binding state back to the same path. A later process opening that path sees the committed bindings.
 
-r[cli.prelude]
-The prelude file must contain exactly one top-level form, evaluated directly in the open top-level scope. A single recursive `let` can install multiple prelude bindings for subsequent scripts.
+r[cli.initial]
+**Review.** A missing file starts with the bundled prelude evaluated in the initial scope. Create the state file on its first successful commit. Existing files must contain a valid saved state.
 
-r[cli.script]
-A script must contain exactly one top-level form. The host must reject an empty script or a second form before evaluating the script. To sequence operations, supply one `(do ...)` form. If a step aborts, every binding change made by that script rolls back to the root at script entry.
+r[cli.form]
+Supply exactly one expression in a single command-line argument. Use `(do ...)` to sequence expressions in a local scope. A directly submitted `let` persists its bindings.
 
 r[cli.output]
-**Review.** On success, print the last script’s value as an S-expression followed by a newline and exit zero. On an abort, write the failing path and reason to stderr and exit nonzero. A script that returns an ordinary tagged error has completed evaluation successfully.
+Print the value as an S-expression followed by a newline after a successful commit and exit zero. A tagged error value is an ordinary result. On failure, report the state path and reason to stderr and exit nonzero.
 
 r[cli.abort]
-The CLI must stop at the first aborted evaluation, report its error, and exit nonzero. If A commits and B aborts, the in-memory root at the abort is the one A committed. The CLI must skip C.
+An unreadable or malformed state, an invalid expression, an evaluation abort, or a failed save must leave the previous state intact.
 
 ## Write data
 

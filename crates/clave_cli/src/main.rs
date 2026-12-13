@@ -1,48 +1,88 @@
-use clap::Parser;
-use clave_core::{Session, Value, print};
+use clap::{Parser, Subcommand};
+use clave_core::{PRELUDE, Scope, Session, print};
 use std::{
-    fs,
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use tempfile::NamedTempFile;
 
-/// Evaluate one Clave prelude, then one or more single-form scripts in order.
+/// Evaluate expressions against persistent Clave state.
 #[derive(Parser)]
-#[command(name = "clave", version)]
+#[command(name = "clave", version, disable_help_subcommand = true)]
 struct Args {
-    /// Evaluate this file to establish initial bindings.
-    #[arg(long, value_name = "FILE")]
-    prelude: PathBuf,
-    /// Evaluate one script. Repeat in execution order to share bindings across files.
-    #[arg(long, required = true, value_name = "FILE")]
-    script: Vec<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
 }
 
-// r[impl cli.script] r[impl cli.prelude]
-async fn file(session: &mut Session, path: &Path) -> Result<Value, String> {
-    let source = fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
-    session
-        .submit(&source)
-        .await
-        .map_err(|err| format!("{}: {}", path.display(), print(&err)))
+#[derive(Subcommand)]
+enum Command {
+    /// Evaluate one expression and commit the updated state to the same file.
+    Probe {
+        /// A missing file starts with the bundled prelude.
+        state_file: PathBuf,
+        #[arg(allow_hyphen_values = true)]
+        sexp: String,
+    },
 }
 
-// r[impl cli.files] r[impl cli.abort] r[impl cli.output]
-async fn execute(args: Args) -> Result<(), String> {
-    let mut session = Session::default();
-    let mut result = file(&mut session, &args.prelude).await?;
-    for path in args.script {
-        result = file(&mut session, &path).await?;
+// A stable sibling lock covers the entire transaction, including creation and atomic replacement of the state inode.
+fn transaction_lock(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+// r[impl cli.commit]
+fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let mut temp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    writeln!(temp, "{text}")?;
+    if let Ok(metadata) = fs::metadata(path) {
+        temp.as_file().set_permissions(metadata.permissions())?;
     }
-    println!("{}", print(&result));
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
     Ok(())
 }
 
+// r[impl cli.probe] r[impl cli.form] r[impl cli.initial] r[impl cli.abort] r[impl cli.commit]
+async fn probe(path: &Path, source: &str) -> Result<String, String> {
+    let path = match path.canonicalize() {
+        Ok(target) => target,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => path.to_owned(),
+        Err(err) => return Err(err.to_string()),
+    };
+    let _lock = transaction_lock(&path).map_err(|e| e.to_string())?;
+    let mut session = match fs::read_to_string(&path) {
+        Ok(text) => Session::new(Scope::load_state(&Scope::initial(), &text)?),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut session = Session::default();
+            session.submit(PRELUDE).await.map_err(|e| print(&e))?;
+            session
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+    let result = session.submit(source).await.map_err(|e| print(&e))?;
+    replace(&path, &session.root().write_state()?).map_err(|e| e.to_string())?;
+    Ok(print(&result))
+}
+
+// r[impl cli.output]
 fn main() -> ExitCode {
-    match futures::executor::block_on(execute(Args::parse())) {
-        Ok(()) => ExitCode::SUCCESS,
+    let Command::Probe { state_file, sexp } = Args::parse().command;
+    match futures::executor::block_on(probe(&state_file, &sexp)) {
+        Ok(result) => {
+            println!("{result}");
+            ExitCode::SUCCESS
+        }
         Err(reason) => {
-            eprintln!("{reason}");
+            eprintln!("{}: {reason}", state_file.display());
             ExitCode::FAILURE
         }
     }
