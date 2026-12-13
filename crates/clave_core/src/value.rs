@@ -63,9 +63,7 @@ impl Ord for Value {
             | (Self::Native(left, _), Self::Native(right, _)) => left.cmp(right),
             (Self::List(left), Self::List(right)) => left.cmp(right),
             (Self::Map(left), Self::Map(right)) => left.cmp(right),
-            (Self::Function(left), Self::Function(right)) => {
-                Rc::as_ptr(left).addr().cmp(&Rc::as_ptr(right).addr())
-            }
+            (Self::Function(left), Self::Function(right)) => left.id().cmp(&right.id()),
             _ => self.precedence().cmp(&other.precedence()),
         }
     }

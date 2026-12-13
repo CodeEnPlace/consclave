@@ -40,4 +40,4 @@ r[value.number-order]
 **Review.** Numbers are IEEE 754 binary64. Finite values and infinities compare numerically. Positive and negative zero compare equal. All NaNs compare equal and follow positive infinity.
 
 r[value.callable-order]
-**Review.** Natives with the same name compare equal. Externals with the same name compare equal. Each of these kinds compares unequal names lexicographically. Copies of the same user function compare equal. Distinct functions compare by runtime identity.
+**Review.** Natives with the same name compare equal. Externals with the same name compare equal. Each of these kinds compares unequal names lexicographically. Copies of the same user function compare equal. Distinct user functions compare by creation order.
