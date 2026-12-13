@@ -63,3 +63,30 @@ fn large_lists_fit_the_evaluation_depth_budget() {
         assert_eq!(result, Value::num(25325.0));
     });
 }
+
+// r[verify prelude.sequences]
+#[test]
+fn list_length_and_member_report_attendance_after_gc() {
+    block_on(async {
+        let mut session = Session::default();
+        session.submit(PRELUDE).await.unwrap();
+        session.submit("(gc)").await.unwrap();
+
+        let result = session
+            .submit(
+                "(do
+                   (let attendees '(ada lin ada mo))
+                   (list (length attendees) (length '())
+                         (member 'ada attendees) (member 'mo attendees)
+                         (member 'zoe attendees) (member 'ada '())
+                         (if (member 'ada attendees) 'yes 'no)
+                         (if (member 'zoe attendees) 'yes 'no)))",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            print(&result),
+            "(4 0 (ada lin ada mo) (mo) false false yes no)"
+        );
+    });
+}

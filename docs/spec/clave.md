@@ -204,7 +204,7 @@ To sum just the squares above 8, pass a function to each list operation. The las
 ```
 
 r[prelude.sequences]
-**Review.** `(map f xs)` transforms each element in order. `(filter p xs)` keeps elements whose predicate result is truthy, preserving their order. Both call their function once per element, from left to right. `(reduce step seed xs)` visits elements left to right, calling `(step accumulator element)`, and returns the seed on an empty list. `(reverse xs)` returns the elements in reverse order.
+**Review.** `(map f xs)` transforms each element in order. `(filter p xs)` keeps elements whose predicate result is truthy, preserving their order. Both call their function once per element, from left to right. `(reduce step seed xs)` visits elements left to right, calling `(step accumulator element)`, and returns the seed on an empty list. `(reverse xs)` returns the elements in reverse order. `(length xs)` counts the elements in a list, including duplicates, and returns zero for the empty list. `(member value xs)` returns the original-order suffix starting at the first element equal to `value` under `=`, or `false` if no element matches.
 
 ### Primitive lookup
 

@@ -21,6 +21,12 @@
   reduce (fn (step initial values)
            (cond ((= values '()) initial)
                  (true (reduce step (step initial (first values)) (rest values)))))
+  length (fn (values)
+           (reduce (fn (size value) (+ size 1)) 0 values))
+  member (fn (needle values)
+           (cond ((= values '()) false)
+                 ((= needle (first values)) values)
+                 (true (member needle (rest values)))))
   reverse (fn (values)
             (reduce (fn (result value) (cons value result)) '() values))
   map (fn (transform values)
@@ -59,5 +65,5 @@
   prelude '{"core" (true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
-            "library" (do if // not and or = < > >= + reduce reverse map filter ok error ?
+            "library" (do if // not and or = < > >= + reduce length member reverse map filter ok error ?
                        get-or string-append)})
