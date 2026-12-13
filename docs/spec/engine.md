@@ -129,7 +129,7 @@ r[server.session]
 `clave serve <state-file>` acquires the same exclusive lock as `probe` for its lifetime, loads the state once, and evaluates requests sequentially against the committed in-memory root. A new server durably initializes its state with the bundled prelude before announcing readiness. Abort leaves the previous root in place. A successful evaluation that keeps the same root causes no snapshot or primary write.
 
 r[server.transport]
-`clave run [--peer <server-id>] <sexp>` sends one UTF-8 Clave expression over iroh and prints one S-expression result. The flag overrides `CLAVE_PEER`. Report evaluation faults as tagged S-expressions and distinguish them from successful tagged error values by exit status. Each request has its own reply. A disconnected client may miss a committed result.
+`clave run [--peer <server-id>] <sexp>` sends one UTF-8 Clave expression over iroh and prints one S-expression result. The flag overrides `CLAVE_PEER`. Report evaluation faults as tagged S-expressions and distinguish them from successful tagged error values by exit status. Flush a complete successful reply to stdout or a fault to stderr immediately on receipt. Then wait for graceful iroh endpoint shutdown before exiting. Each request has its own reply. A disconnected client may miss a committed result.
 
 **Review.** The wire protocol uses iroh ALPN `clave/1` with one bidirectional QUIC stream per connection. Send UTF-8 source followed by stream FIN. The reply begins with one status byte (0 for success, 1 for evaluation fault), then UTF-8 result text and FIN. The server accepts up to 16 MiB of source and allows 30 seconds for receipt of a complete request. It applies the same 30-second limit to reply delivery. Evaluation has no transport deadline.
 

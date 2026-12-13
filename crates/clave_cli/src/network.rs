@@ -10,6 +10,7 @@ use iroh::{
 use std::{
     fmt::Display,
     io::{self, Write},
+    process::ExitCode,
     time::Duration,
 };
 use tokio::{
@@ -127,15 +128,23 @@ pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
 }
 
 // r[impl server.transport]
-pub(crate) async fn run(peer: &str, source: &str) -> Reply {
+pub(crate) async fn run(peer: &str, source: &str) -> Result<ExitCode, String> {
     let id: EndpointId = peer.parse().map_err(message)?;
     if source.len() > MAX_REQUEST {
         return Err("expression exceeds 16 MiB request limit".into());
     }
     let endpoint = Endpoint::bind(presets::N0).await.map_err(message)?;
-    let result = exchange(&endpoint, id, source).await;
+    let output = match exchange(&endpoint, id, source).await {
+        Ok(text) => write_line(io::stdout().lock(), &text).map(|()| ExitCode::SUCCESS),
+        Err(text) => write_line(io::stderr().lock(), &text).map(|()| ExitCode::FAILURE),
+    };
     endpoint.close().await;
-    result
+    output.map_err(message)
+}
+
+fn write_line(mut stream: impl Write, text: &str) -> io::Result<()> {
+    writeln!(stream, "{text}")?;
+    stream.flush()
 }
 
 async fn exchange(endpoint: &Endpoint, id: EndpointId, source: &str) -> Reply {

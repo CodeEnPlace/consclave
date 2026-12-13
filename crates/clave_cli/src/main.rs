@@ -34,7 +34,7 @@ enum Command {
     },
 }
 
-async fn execute(command: Command) -> Result<(), String> {
+async fn execute(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Probe { state_file, sexp } => {
             let result = store::probe(&state_file, &sexp)
@@ -48,16 +48,16 @@ async fn execute(command: Command) -> Result<(), String> {
                 .map_err(|reason| format!("{}: {reason}", state_file.display()))?;
             network::serve(store).await?;
         }
-        Command::Run { peer, sexp } => println!("{}", network::run(&peer, &sexp).await?),
+        Command::Run { peer, sexp } => return network::run(&peer, &sexp).await,
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 // r[impl cli.output] r[impl server.transport]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match execute(Args::parse().command).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(reason) => {
             eprintln!("{reason}");
             ExitCode::FAILURE
