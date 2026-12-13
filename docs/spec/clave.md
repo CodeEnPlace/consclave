@@ -50,7 +50,7 @@ The CLI must stop at the first aborted evaluation, report its error, and exit no
 
 ## Write data
 
-A bare name reads its binding. Quote a name or list to use it as data. A map literal already holds data, so its keys can be bare symbols. Double quotes make a string.
+A bare name reads its binding. Quote a name or list to use it as data. A map literal already holds data, so its keys can be bare symbols. Double quotes make a string. To look up a symbol key, quote it at the call site. For example, `(get {cat 1} 'cat)` yields `(ok 1)`. A leading colon is part of a symbol’s name, so `:cat` also needs quoting when used as a key argument.
 
 ```lisp
 (list (+ 2 3) '(+ 2 3) "cat" 'cat {cat 1})
@@ -80,7 +80,7 @@ r[reader.quote]
 
 ## Bind names
 
-A direct top-level `let` makes names available to later scripts. Inside `do`, bindings last for that call. A group can refer forward to its own names. Use a second `let` to shadow a name.
+A direct top-level `let` makes names available to later scripts. Inside `do`, bindings last for that call. Give `let` alternating names and initializers, as in `(let x 7 y 3)`. A group can refer forward to its own names. Use a second `let` to shadow a name.
 
 ```lisp
 (do
@@ -166,7 +166,7 @@ A function that refers to a free global `bar` must use its binding at call time.
 
 ## Choose a branch
 
-Only the symbol `false` is false in a condition. A final `true` clause supplies a fallback. The unselected expression can even refer to an unbound name.
+Write booleans as `true` and `false`. Only the symbol `false` is false in a condition. A final `true` clause supplies a fallback. The unselected expression can even refer to an unbound name.
 
 ```lisp
 (cond ((<= 3 2) missing) (true "ready"))
