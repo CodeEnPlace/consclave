@@ -1,14 +1,36 @@
-# Clave language specification
+# Clave language guide
 
-Requirement markers identify language behavior. Rules labeled **Review** record implementation decisions for collaborator review.
+**Draft.** Start with a single script or jump to the quick reference. Rules marked **Review** are pending design review. For host integration and runtime guarantees, see the [engine specification](engine.md).
 
-## Execution
+## Quick reference
+
+| To… | Write | Details |
+|---|---|---|
+| Run two scripts with shared globals | `clave --prelude prelude.clave --script a.clave --script b.clave` | [Run a script](#run-a-script) |
+| Write a literal symbol, string, list, or map | `'cat`, `"cat"`, `'(1 2)`, `{cat 1}` | [Write data](#write-data) |
+| Bind names and sequence local work | `(let x 1 y 2)`, `(do form ...)` | [Bind names](#bind-names) |
+| Define a named function | `(let double (fn (x) (* x 2)))` | [Call functions](#call-functions) |
+| Select a branch | `(cond (test expression) (true fallback))` | [Choose a branch](#choose-a-branch) |
+| Read or update a collection | `(get m key)`, `(set m key value)`, `(del m key)` | [Work with values](#work-with-values) |
+| Continue after a successful lookup | `(? (get m key) (fn (x) (ok x)))` | [Handle results](#handle-results) |
+| Build code from a template | `(macro (x) (quasiquote (list (unquote x))))` | [Write macros](#write-macros) |
+| Keep globals across a manual collection | Register their symbols in `prelude`, then call `(gc)` | [Keep globals](#keep-globals) |
+
+## Run a script
+
+Save this expression in `price.clave`. The first item in a call names the operation. The remaining items supply its arguments. A line beginning with `;` is a comment.
+
+```lisp
+(do
+  (let price 6 quantity 7)
+  (* price quantity))
+; => 42
+```
+
+From the repository root, run `./target/release/clave --prelude prelude.clave --script price.clave`. Each example below is a single script using that prelude.
 
 r[cli.files]
 The `clave` executable must support `clave --prelude prelude.clave --script a.clave --script b.clave`. It must evaluate the prelude first, then the scripts in command-line order. Each file starts with the binding state committed by the preceding file. For example, if separate scripts bind `x` to 1, rebind it to 2, then evaluate `x`, the third script must evaluate to 2.
-
-r[cli.abort]
-The CLI must stop at the first aborted evaluation, report its error, and exit nonzero. If A commits and B aborts, the in-memory root at the abort is the one A committed. The CLI must skip C.
 
 r[cli.prelude]
 The prelude file must contain exactly one top-level form, evaluated directly in the open top-level scope. A single recursive `let` can install multiple prelude bindings for subsequent scripts.
@@ -16,40 +38,59 @@ The prelude file must contain exactly one top-level form, evaluated directly in 
 r[cli.script]
 A script must contain exactly one top-level form. The host must reject an empty script or a second form before evaluating the script. To sequence operations, supply one `(do ...)` form. If a step aborts, every binding change made by that script rolls back to the root at script entry.
 
-r[eval.namespace]
-Clave must use one namespace for functions and other values. A symbol bound to a function can designate that function in operator position or be passed as an argument.
+r[cli.output]
+**Review.** On success, print the last script’s value as an S-expression followed by a newline and exit zero. On an abort, write the failing path and reason to stderr and exit nonzero. A script that returns an ordinary tagged error has completed evaluation successfully.
 
-r[value.variants]
-The value model must distinguish numbers, symbols, strings, lists, maps, externals, natives, and user functions. User functions must distinguish macros from ordinary functions. The Rust enum sketch illustrates these distinctions and leaves the concrete layout open.
+r[cli.abort]
+The CLI must stop at the first aborted evaluation, report its error, and exit nonzero. If A commits and B aborts, the in-memory root at the abort is the one A committed. The CLI must skip C.
+
+## Write data
+
+A bare name reads its binding. Quote a name or list to use it as data. A map literal already holds data, so its keys can be bare symbols. Double quotes make a string.
+
+```lisp
+(list (+ 2 3) '(+ 2 3) "cat" 'cat {cat 1})
+; => (5 (+ 2 3) "cat" cat {cat 1})
+```
+
+r[form.quote]
+`quote` must return its operand as data without evaluating it.
 
 r[value.boolean]
 The language must represent booleans with the symbols `true` and `false`.
 
-r[value.persistence]
-Evaluation must preserve its input scope and values. External reads supply host inputs to evaluation. Container updates must produce persistent versions that share unchanged structure with their predecessors. A host retaining an earlier root must observe its original bindings.
+r[reader.form]
+**Review.** The reader must parse exactly one form as data. Unicode whitespace and line comments introduced by `;` separate forms. A line comment ends at CR, LF, or end of input. Whitespace and comments may precede or follow the form. Empty input, trailing forms, and malformed syntax must return a reader error with a zero-based UTF-8 byte offset.
 
-r[host.native]
-Native builtins must receive a scope and unevaluated argument forms and return a new scope and output.
+r[reader.collection]
+**Review.** Parentheses delimit a list. Braces delimit a map whose forms alternate between keys and values. Empty collections are valid. Map keys and values are stored as read. When keys compare equal, the last value wins. An unmatched delimiter or a map key without a value is a reader error.
 
-r[host.binding]
-An External must resolve a host-managed binding asynchronously, taking a scope and yielding a value.
+r[reader.atoms]
+**Review.** An unquoted token ends at whitespace, a line comment, a parenthesis, a brace, a double quote, a vertical bar, an apostrophe, a grave accent, or a comma. Decimal numbers accept an optional sign and require digits on at least one side of an optional decimal point. An exponent is optional and starts with `e` or `E` followed by signed or unsigned decimal digits. The reader also accepts the case-insensitive names `inf`, `infinity`, and `NaN` with an optional sign. Other nonempty tokens are symbols. Double quotes delimit strings and vertical bars delimit symbols subject to the reserved symbol prefix.
 
-r[host.dereference]
-Every dereference of an External must invoke its resolver anew with the scope at that dereference, including repeated reads during one top-level evaluation. For example, if the resolver for `x` yields 1 on its first call and 2 on its second, `(list x x)` must call it twice and produce `(1 2)`. Quoting the symbol with `(quote x)` performs zero reads.
+r[reader.escapes]
+**Review.** Strings and vertical-bar symbols accept `\\`, `\"`, `\|`, `\n`, `\r`, `\t`, `\0`, and `\u{digits}`. A Unicode escape must have one to six hexadecimal digits naming a Unicode scalar value. Unknown or incomplete escapes and unterminated strings or vertical-bar symbols are reader errors.
 
-r[host.names]
-Both Native and External must carry a `name` used when converting the value to a serializable S-expression.
+r[reader.quote]
+**Review.** The reader expands apostrophe, grave accent, comma, and comma-at prefixes by wrapping the next form in a two-element list headed by `quote`, `quasiquote`, `unquote`, and `unquote-splicing`, respectively. Prefixes can nest and each requires an operand. Evaluation determines the meaning of the resulting lists.
 
-## Bindings and control
+## Bind names
+
+A direct top-level `let` makes names available to later scripts. Inside `do`, bindings last for that call. A group can refer forward to its own names. Use a second `let` to shadow a name.
+
+```lisp
+(do
+  (let a b b 7)
+  (let b 9)
+  (list a b))
+; => (7 9)
+```
 
 r[scope.root]
 The host must keep the top-level scope open across evaluations. Its bindings reside in a Map. Evaluating `(let x 1)` directly in that scope makes `x` available to the next evaluation after commit.
 
 r[scope.let-value]
 A successful `let` expression must return the updated innermost scope as a Map. In a function call this is the local frame. At top level it is the updated global bindings Map.
-
-r[function.operands]
-An ordinary function call must evaluate its operands left to right in the caller’s scope, threading each resulting scope into the next operand. If the caller binds `x` to 1, then in `(f (let x 7) x)` the second argument is 7 and the caller retains that binding after a successful call.
 
 r[scope.recursion]
 One `let` must accept multiple key/value pairs. Its bindings must form a recursive group, allowing sibling functions to call each other in either declaration order.
@@ -60,20 +101,43 @@ Initializers in a `let` group must support forward references. In `(let a b b 7)
 r[scope.shadow]
 Shadowing must occur across distinct `let` forms. A binding group must not use duplicate keys for successive rebindings.
 
+r[form.do]
+The prelude must define `do` by wrapping its forms in an immediately invoked zero-argument function. Even at top level, `(do (let x 1) x)` returns 1 and leaves the enclosing binding of `x` as it was on entry.
+
 r[scope.lock]
 The `(lock key)` special form must prevent subsequent rebinding of the protected key.
 
-r[function.late]
-A function that refers to a free global `bar` must use its binding at call time. Rebinding `bar` must affect existing functions that refer to it.
+r[eval.lock-frame]
+**Review.** `(lock key)` takes an unevaluated symbol, returns it, and protects that name in the innermost frame. A lock can reserve an absent name. A local lock expires with its frame. A root lock survives collection, even if the protected binding is removed.
 
-r[function.capture]
-A closure must capture locals from its lexical environment. If it captures `x = 1`, calling it where local `x = 2` and global `x = 3` must still read 1. With no lexical binding for `x`, the same call must read the current global value, 3.
+## Call functions
+
+A function can be passed as a value. Supplying fewer than its required arguments gives you another function. Once the required arguments arrive, omitted optional arguments take their defaults.
+
+```lisp
+(do
+  (let scale (fn (factor x (offset 0)) (+ (* factor x) offset)))
+  (let twice (scale 2))
+  (list (twice 6) (twice 6 1)))
+; => (12 13)
+```
+
+A function remembers locals where it was created. A free global is read when the function runs. For bounded-stack recursion, put the recursive call last in the body or in the selected branch of a final `cond`. See the [countdown example](../../examples/countdown.clave).
+
+r[eval.namespace]
+Clave must use one namespace for functions and other values. A symbol bound to a function can designate that function in operator position or be passed as an argument.
+
+r[form.bindings]
+Programs must introduce named functions using `let` and `fn`. The language must omit `def` and `defun`.
 
 r[function.arguments]
 `fn` must construct a lambda. Functions must support currying and optional parameters. Optional parameters must follow required parameters.
 
 r[function.parameters]
 `fn` and `macro` must accept the same parameter syntax. In `(x (y 9) & rest)`, `x` is required, `y` defaults to 9, and the terminal `& rest` binds the remaining operands as a list in source order. With no remaining operands, that list is empty. A macro declared with `(& forms)` receives all operand forms unevaluated.
+
+r[eval.parameter-validation]
+**Review.** A `fn` or `macro` takes a parameter list and one or more body forms. Parameter names are distinct symbols. Required names precede optional `(name default)` pairs. A rest marker `&`, if present, is followed by exactly one final name.
 
 r[function.defaults]
 When a call runs, it must evaluate each omitted optional parameter’s default in the callee’s scope, from left to right, with earlier parameters already bound. Supplying an optional argument skips its default. Creating a partial defers default evaluation. For parameters `(x (y x) (z y))`, calling with 7 alone binds all three names to 7.
@@ -84,31 +148,106 @@ A call with too few required arguments must return a partial function retaining 
 r[function.excess]
 A call exceeding the function’s accepted arity must abort the enclosing top-level evaluation. If `f` takes one argument and returns a unary function, `(f 1 2)` aborts. Write `((f 1) 2)` to invoke the returned function.
 
-r[function.tail]
-Tail-recursive calls must execute with bounded host call-stack usage as the number of tail calls grows.
-
-r[form.quote]
-`quote` must return its operand as data without evaluating it.
-
-r[form.quasiquote]
-`quasiquote` must construct a quoted template with designated subforms evaluated.
-
-r[form.cond]
-`cond` must evaluate conditions in order and select the first matching branch. Unselected branch bodies must remain unevaluated.
-
-r[form.do]
-The prelude must define `do` by wrapping its forms in an immediately invoked zero-argument function. Even at top level, `(do (let x 1) x)` returns 1 and leaves the enclosing binding of `x` as it was on entry.
+r[function.operands]
+An ordinary function call must evaluate its operands left to right in the caller’s scope, threading each resulting scope into the next operand. If the caller binds `x` to 1, then in `(f (let x 7) x)` the second argument is 7 and the caller retains that binding after a successful call.
 
 r[function.body]
 A function call must open a local scope, evaluate its body forms in source order, and return the last form’s value. Each form sees bindings introduced earlier in that body. When the call returns, its local bindings leave scope. An escaping closure retains access to locals it captured.
 
-r[form.macro]
-`macro` must construct a Function flagged as a macro. A macro call must receive unevaluated operands and evaluate its expansion.
+r[function.capture]
+A closure must capture locals from its lexical environment. If it captures `x = 1`, calling it where local `x = 2` and global `x = 3` must still read 1. With no lexical binding for `x`, the same call must read the current global value, 3.
 
-r[form.bindings]
-Programs must introduce named functions using `let` and `fn`. The language must omit `def` and `defun`.
+r[function.late]
+A function that refers to a free global `bar` must use its binding at call time. Rebinding `bar` must affect existing functions that refer to it.
 
-## Failure and collection
+## Choose a branch
+
+Only the symbol `false` is false in a condition. A final `true` clause supplies a fallback. The unselected expression can even refer to an unbound name.
+
+```lisp
+(cond ((<= 3 2) missing) (true "ready"))
+; => "ready"
+```
+
+r[form.cond]
+`cond` must evaluate conditions in order and select the first matching branch. Unselected branch bodies must remain unevaluated.
+
+r[eval.conditions]
+**Review.** `cond` takes any number of `(condition expression)` pairs. Only `false` is false in a condition. If no clause matches, `cond` returns the empty list. Condition evaluation threads binding changes into each subsequent condition and the selected expression.
+
+## Work with values
+
+Updates return a collection. Keep the result of `set` or `del` in a binding to use that version.
+
+```lisp
+(do
+  (let old {name "Ada"} updated (set old 'name "Jo"))
+  (list (get old 'name) (get updated 'name)))
+; => ((ok "Ada") (ok "Jo"))
+```
+
+### Primitive lookup
+
+| Group | Operations |
+|---|---|
+| Logic and comparison | `nand`, `<=`, `type-of` |
+| Arithmetic | `-`, `*`, `/`, `floor` |
+| Lists and maps | `list`, `cons`, `first`, `rest`, `get`, `set`, `del`, `keys` |
+| Text | `string->list`, `list->string`, `string->symbol`, `symbol->string` |
+| Code and data | `read`, `print`, `eval`, `apply`, `macroexpand`, `gensym` |
+
+### Logic, numbers, and ordering
+
+r[builtin.logic]
+Provide native `nand`, `<=`, and `type-of`. Comparison with `<=` must implement a total order over values.
+
+r[primitive.logic]
+**Review.** `(nand a b)` accepts two boolean symbols and returns the negation of their conjunction. `(<= a b)` compares two values using the language's total value order. `(type-of value)` returns one of the symbols `number`, `symbol`, `string`, `list`, `map`, `external`, `native`, or `function`. Booleans have type `symbol` and macros have type `function`.
+
+r[builtin.number]
+Provide native arithmetic operations `-`, `*`, `/`, and `floor`.
+
+r[primitive.number]
+**Review.** `(- a b)`, `(* a b)`, and `(/ a b)` take two numbers in operand order. `(floor number)` rounds a number down. Operations use the IEEE 754 behavior of 64-bit floats. Division by either signed zero returns `(error "division by zero")`. Other quotients return `(ok quotient)`.
+
+r[value.order]
+**Review.** Any value may serve as a map key. Value equality means two values compare equal. Across kinds the total order is number, symbol, string, list, map, external, native, function. Symbols and strings compare lexicographically by Unicode scalar value. Lists compare their members lexicographically. Maps compare their key-value entries lexicographically in ascending key order, comparing each entry's key and then its value.
+
+r[value.number-order]
+**Review.** Numbers are IEEE 754 binary64. Finite values and infinities compare numerically. Positive and negative zero compare equal. All NaNs compare equal and follow positive infinity.
+
+r[value.callable-order]
+**Review.** Natives with the same name compare equal. Externals with the same name compare equal. Each of these kinds compares unequal names lexicographically. Copies of the same user function compare equal. Distinct user functions compare by creation order.
+
+### Lists, maps, and text
+
+r[builtin.collection]
+Provide native `list`, `cons`, `first`, `rest`, `get`, `set`, `del`, and `keys`. **Review.** On successful lookup, `get` yields `(ok value)` with the selected value. Successful `set` and `del` yield updated collections. All three preserve the input collection.
+
+r[primitive.collection]
+**Review.** `(get collection key)`, `(set collection key value)`, `(del collection key)`, and `(keys collection)` accept maps and lists. Map keys are values. List keys must be numbers, with integer indices starting at zero. `get` returns `(ok value)` when present or a tagged error with a string reason for an absent key or invalid numeric index. `set` inserts or replaces a map entry or replaces a list element. `del` removes a map entry if present or removes a list element and shifts all subsequent elements left. Both return the updated collection directly and fault on invalid list indices. `keys` returns keys in total value order for maps and ascending index order for lists.
+
+r[primitive.list]
+**Review.** `(list values ...)` collects its values in order and may be empty. `(cons value list)` prepends to a list. `(first list)` returns the first element and faults on an empty list. `(rest list)` drops the first element, with an empty list yielding an empty list.
+
+r[builtin.text]
+Provide native `string->list` and `list->string` converting between strings and lists of Unicode code points. Provide `string->symbol` and `symbol->string`.
+
+r[primitive.text]
+**Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
+
+r[prelude.library]
+**Review.** The supplied prelude exports `do`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+
+## Handle results
+
+A tagged pair is ordinary list data. Use `?` to pass its successful payload to a continuation. An error skips that continuation. A bad call such as `(nand "yes" true)` aborts the whole script and rolls back its bindings.
+
+```lisp
+(list (? (/ 8 2) (fn (n) (ok (* n n))))
+      (? (/ 8 0) missing))
+; => ((ok 16) (error "division by zero"))
+```
 
 r[error.result]
 Operations with ordinary recoverable failures must return a two-element result, `(ok value)` on success or `(error reason)` on failure.
@@ -116,46 +255,79 @@ Operations with ordinary recoverable failures must return a two-element result, 
 r[error.chain]
 The prelude must provide a chaining macro that extracts a successful value and propagates an error without evaluating dependent steps.
 
-r[error.abort]
-Programmer errors, including invalid argument counts and `nand` applied to a string, must abort the enclosing top-level evaluation. The host must return `(error reason)` and retain the identical pre-evaluation root pointer.
+r[prelude.chain-syntax]
+**Review.** `(? result continuation)` evaluates the result expression once. Given `(ok value)`, it calls the continuation with the unwrapped value and yields its result. Given `(error reason)`, it returns that pair and skips the continuation expression entirely.
 
 r[error.control]
 The language must omit `try` and `throw`.
 
-r[gc.root]
-`(gc)` must invoke mark and sweep manually. It must locate the registry by the fixed name `prelude` in the top-level scope and start marking from that Map. Programs use ordinary persistent Map operations to register entries. A binding reachable through a manually added entry must survive collection.
+## Write macros
 
-r[gc.trace]
-Marking must follow symbol references in both code and data transitively. Sweeping must drop unreachable global bindings from the next root.
+A macro receives operand forms. Inside a backquoted template, a comma inserts a value and `,@` inserts the elements of a list. Here `unless` expands into a `cond` in the caller, so its body can see the caller’s `answer`.
 
-r[gc.map]
-Marking must visit both keys and values of every reachable Map, including the registry. If a registry entry has symbol key `foo` and symbol value `bar`, the collector must retain both current global bindings and trace their contents. Rebinding either name before collection changes which value the collector traces.
+```lisp
+(do
+  (let unless (macro (test body) `(cond (,test false) (true ,body))))
+  (let answer 42)
+  (unless false answer))
+; => 42
+```
 
-## Primitive vocabulary
+r[form.macro]
+`macro` must construct a Function flagged as a macro. A macro call must receive unevaluated operands and evaluate its expansion.
 
-r[builtin.logic]
-Provide native `nand`, `<=`, and `type-of`. Comparison with `<=` must implement a total order over values.
+r[form.quasiquote]
+`quasiquote` must construct a quoted template with designated subforms evaluated.
 
-r[builtin.number]
-Provide native arithmetic operations `-`, `*`, `/`, and `floor`.
+r[eval.quasiquote]
+**Review.** `(quasiquote template)` preserves its template except at the matching `(unquote form)` and `(unquote-splicing form)` positions. A nested `quasiquote` adds one level of quoting, and a nested unquote or splice removes one level. Splicing at the matching level requires a list result and a position within a template list. Template lists are visited left to right. Template maps are visited in key order, keys before their values. If transformed map keys collide, the later visited entry wins. Each interpolation receives the scope returned by the preceding interpolation.
 
-r[builtin.collection]
-Provide native `list`, `cons`, `first`, `rest`, `get`, `set`, `del`, and `keys`. **Review.** On successful lookup, `get` yields `(ok value)` with the selected value. Successful `set` and `del` yield updated collections. All three preserve the input collection.
+r[eval.macro-scope]
+**Review.** Macro bodies use their captured locals and the current root, with raw operand forms bound as parameters. A completed macro expansion is evaluated in the caller's scope. A partial macro retains raw forms and defers expansion until it receives all required operands.
 
-r[builtin.text]
-Provide native `string->list` and `list->string` converting between strings and lists of Unicode code points. Provide `string->symbol` and `symbol->string`.
+## Read and evaluate code
+
+Use `read` to parse text into a form and `eval` to run it in the current scope. Use `apply` when the arguments are already in a list.
+
+```lisp
+(list (? (read "(+ 2 3)") (fn (form) (eval form)))
+      (apply * '(6 7)))
+; => (5 42)
+```
 
 r[builtin.meta]
 Provide `eval`, `apply`, `read`, `print`, `macroexpand`, and `gensym` as native operations.
 
-r[prelude.derived]
-Build derived language operations in Clave in the prelude, using the special forms and native primitives.
+r[primitive.serialization]
+**Review.** `(read string)` uses the language reader to parse exactly one form and returns `(ok form)` or `(error reason)` with a string diagnostic. `(print value)` uses the language printer and returns its output as a string.
 
-## Implementation decisions for review
+r[reader.roundtrip]
+**Review.** Printing numbers, ordinary symbols, strings, and collections made of those values must produce a form that reads back as an equal value within the reader's nesting limit. Print maps in ascending key order. Use a vertical-bar symbol when bare syntax would split the symbol or read it as a number.
 
-- [Reader, representation, and total order](reader.md)
-- [Evaluation, binding, and collection](evaluator.md)
-- [Primitive contracts](primitives.md)
-- [Command output and supplied prelude](distribution.md)
-- [Non-tail evaluation depth](limits.md)
-- [Tracing shared collection data](collection.md)
+r[reader.host-repr]
+**Review.** Print a native as `(native "name")`, an external as `(external "name")`, and a user function or macro as `(function)`. The name uses ordinary string escaping. Reading these representations yields list data.
+
+r[eval.eval]
+**Review.** `(eval form)` evaluates one operand, then evaluates the resulting form in the scope returned by the operand evaluation.
+
+r[eval.apply]
+**Review.** `(apply operator operands)` evaluates its two operands in order. The second produces a list. An ordinary function receives its elements as argument values. A macro receives them as forms. Other natives receive each element wrapped as a `quote` form, preserving their raw-form calling convention. The native `eval` and `apply` operations can be aliased and retain their tail behavior.
+
+r[eval.macroexpand]
+**Review.** `(macroexpand form)` evaluates one operand, then repeatedly expands its outermost macro call without evaluating the resulting form. Recognition uses a leading literal symbol bound directly to a macro, and respects the reserved operator positions of the special forms. A partial macro is returned as a function. The evaluator and `macroexpand` abort after exceeding 256 expansions in one expansion chain. Entering an ordinary function resets the evaluator's expansion count.
+
+r[eval.gensym]
+**Review.** `(gensym)` creates a symbol with prefix `g`. `(gensym prefix)` takes a string prefix. Each generated symbol has a fresh opaque process-local identity, including when independent or divergent roots use the same prefix. Identity allocation has no effect on the root and its numeric sequence has no language-level meaning. Generated names use a reserved leading U+0000, which the reader and `string->symbol` reject. Printing a generated symbol produces diagnostic data.
+
+r[reader.generated-symbol]
+**Review.** A leading U+0000 is reserved for the runtime's generated symbol names. The reader must reject bare and vertical-bar symbols with this prefix. Print a generated symbol as `(generated-symbol "name")`, with the internal name following U+0000 encoded as a string. Reading this representation yields list data.
+
+## Keep globals
+
+The collector starts from the global map named `prelude`. To keep a global named `score`, evaluate `(let next-registry (set prelude 'score 'score))` in one file, then `(let prelude next-registry)` in the next. The first file reads the old registry before the second installs its replacement. After `(gc)`, the registered name still resolves to its current binding.
+
+r[gc.root]
+`(gc)` must invoke mark and sweep manually. It must locate the registry by the fixed name `prelude` in the top-level scope and start marking from that Map. Programs use ordinary persistent Map operations to register entries. A binding reachable through a manually added entry must survive collection.
+
+r[gc.map]
+Marking must visit both keys and values of every reachable Map, including the registry. If a registry entry has symbol key `foo` and symbol value `bar`, the collector must retain both current global bindings and trace their contents. Rebinding either name before collection changes which value the collector traces.

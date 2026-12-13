@@ -1,0 +1,87 @@
+# Clave engine specification
+
+**Draft.** These requirements govern the Rust host interface, persistent state, evaluator, and collector. Rules marked **Review** are pending design review. For source syntax, call semantics, and examples, see the [language guide](clave.md).
+
+## Value representation and persistent state
+
+`clave_core` represents code and ordinary data with the same value model. Hosts can retain a scope across later evaluations.
+
+r[value.variants]
+The value model must distinguish numbers, symbols, strings, lists, maps, externals, natives, and user functions. User functions must distinguish macros from ordinary functions. The Rust enum sketch illustrates these distinctions and leaves the concrete layout open.
+
+r[value.persistence]
+Evaluation must preserve its input scope and values. External reads supply host inputs to evaluation. Container updates must produce persistent versions that share unchanged structure with their predecessors. A host retaining an earlier root must observe its original bindings.
+
+## Host calls and transaction boundaries
+
+`Session::submit` accepts one source form. A successful evaluation supplies a new scope and result. An abort leaves the session at its entry root. To install the supplied prelude in an embedded session, submit `clave_core::PRELUDE` first.
+
+r[eval.transaction]
+**Review.** `evaluate` returns the next scope and value on success, or a `Fault` carrying the reason on abort. The host can retain its entry scope, which keeps the same root object on abort. Host bindings are installed at the root through `Scope::with_binding` with the same lock checks as `let`. External reads can have host side effects, and an abort rolls back Clave bindings only.
+
+r[error.abort]
+Programmer errors, including invalid argument counts and `nand` applied to a string, must abort the enclosing top-level evaluation. The host must return `(error reason)` and retain the identical pre-evaluation root pointer.
+
+r[host.native]
+Native builtins must receive a scope and unevaluated argument forms and return a new scope and output.
+
+r[host.binding]
+An External must resolve a host-managed binding asynchronously, taking a scope and yielding a value.
+
+r[host.dereference]
+Every dereference of an External must invoke its resolver anew with the scope at that dereference, including repeated reads during one top-level evaluation. For example, if the resolver for `x` yields 1 on its first call and 2 on its second, `(list x x)` must call it twice and produce `(1 2)`. Quoting the symbol with `(quote x)` performs zero reads.
+
+r[eval.external-fault]
+**Review.** A resolver failure aborts evaluation using the resolver's fault reason. Reading an externally supplied value does not commit binding updates by a nested resolver evaluation.
+
+r[host.names]
+Both Native and External must carry a `name` used when converting the value to a serializable S-expression.
+
+## Evaluation order and recursive bindings
+
+A recursive binding group may force a sibling initializer before reaching it in source order. Captured locals must survive the declaring call and be reclaimable when their last owner goes away.
+
+r[primitive.operands]
+**Review.** Strict primitives evaluate their operands left to right, threading the caller's updated scope into the next operand. Fixed-arity primitives reject incorrect counts before evaluating any operand. Type mismatches abort evaluation unless the operation specifies a tagged error for that input.
+
+r[eval.forward-context]
+**Review.** `let` reserves all group names in the innermost frame before evaluating initializers in declaration order. A reference to an unevaluated initializer forces it once. When the force crosses into the group from a function frame, it evaluates with the group's declaration locals, recursive bindings and current root. A map returned while another group is initializing includes the bindings available at that point, with pending names included once initialized.
+
+r[eval.recursive-storage]
+**Review.** Captured recursive bindings remain available to an escaping closure or a collection that contains one. A dead local recursive group releases its captured values and preserves structural sharing while storing and returning collections.
+
+## Tail calls and resource limits
+
+Tail calls reuse evaluation frames. Non-tail evaluation, macro expansion, and source nesting have separate limits. The macro expansion policy is recorded with `macroexpand` in the language guide.
+
+r[function.tail]
+Tail-recursive calls must execute with bounded host call-stack usage as the number of tail calls grows.
+
+r[eval.tail-positions]
+**Review.** The final body form, a selected `cond` expression, a macro's expansion, the form executed by `eval`, and the call made by `apply` preserve tail position. The trampoline replaces the active function frame on a tail call and retains the original caller's return scope. Mutual calls have the same bounded host stack usage as self calls. Operand evaluation, default evaluation and preceding body forms need their own continuations.
+
+r[limits.evaluation-depth]
+**Review.** At most 32 evaluator and quasiquote traversal frames may be active at once in one evaluation. Non-tail evaluation of operands, function bodies, macro transformers, and binding initializers uses this shared budget. Returning to a caller restores its budget. Tail calls reuse the current evaluation frame. Exceeding the limit aborts the transaction with the reason `evaluation nesting limit exceeded`. The guard targets host thread stacks of 2 MiB or larger.
+
+r[reader.depth]
+**Review.** The reader supports up to 256 nested lists, maps, or prefix abbreviations around a form. Greater nesting returns a reader error.
+
+## Global garbage collection
+
+A collection constructs the next root. Hosts retaining a previous root continue to see its bindings. The language guide describes how a program registers a name.
+
+r[eval.gc-registry]
+**Review.** The initial root binds `prelude` to an empty map. `(gc)` is intrinsic and returns the empty list. It requires a map in the root's `prelude` binding and aborts otherwise. Collection retains the registry and traces symbol names in its reachable values, including code, defaults, captured data, and both map keys and values. In-progress global binding groups are protected during their initialization. Active function frames and host objects are outside the registry's reachability roots. An earlier retained root keeps all its original bindings.
+
+r[gc.trace]
+Marking must follow symbol references in both code and data transitively. Sweeping must drop unreachable global bindings from the next root.
+
+r[gc.shared-data]
+**Review.** During one collection, the marker must expand a shared persistent list or map only once for its storage identity. Distinct versions of a collection and distinct closures must each contribute their reachable references.
+
+## Prelude implementation
+
+The CLI loads the user-specified prelude as source. The distributed prelude supplies the derived operations listed in the language guide.
+
+r[prelude.derived]
+Build derived language operations in Clave in the prelude, using the special forms and native primitives.
