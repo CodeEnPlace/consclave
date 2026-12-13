@@ -1,0 +1,531 @@
+use super::{evaluate, fresh_id, retention::Relink};
+use crate::{Fault, Outcome, Value, builtins};
+use im::{OrdMap, OrdSet, Vector};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::{Rc, Weak},
+};
+
+#[derive(Clone, Default)]
+struct Root {
+    bindings: Bindings,
+    locked: OrdSet<Value>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Bindings {
+    values: OrdMap<Value, Value>,
+    pending: OrdMap<Value, Pending>,
+}
+
+impl Bindings {
+    fn get(&self, key: &Value) -> Option<Slot> {
+        if let Some(value) = self.values.get(key) {
+            Some(Slot::Ready(value.clone()))
+        } else {
+            self.pending.get(key).cloned().map(Slot::Pending)
+        }
+    }
+
+    fn define(&mut self, key: Value, value: Value) {
+        self.pending.remove(&key);
+        self.values.insert(key, value);
+    }
+
+    fn reserve(&mut self, key: Value, pending: Pending) {
+        self.values.remove(&key);
+        self.pending.insert(key, pending);
+    }
+
+    fn snapshot(&self) -> OrdMap<Value, Value> {
+        let mut map = self.values.clone();
+        for (key, pending) in &self.pending {
+            if let Some(value) = pending.ready() {
+                map.insert(key.clone(), value);
+            }
+        }
+        map
+    }
+
+    pub(super) fn trace(&self, work: &mut Vec<Value>) {
+        work.extend(self.values.values().cloned());
+        work.extend(self.pending.values().filter_map(Pending::trace));
+    }
+
+    fn relink(&self, relink: &mut Relink<'_>) -> Option<Self> {
+        let values = relink.map(&self.values);
+        let mut pending = None;
+        for (key, entry) in &self.pending {
+            if let Some(link) = relink.link(&entry.link) {
+                pending.get_or_insert_with(|| self.pending.clone()).insert(
+                    key.clone(),
+                    Pending {
+                        link,
+                        index: entry.index,
+                    },
+                );
+            }
+        }
+        if values.is_none() && pending.is_none() {
+            return None;
+        }
+        Some(Self {
+            values: values.unwrap_or_else(|| self.values.clone()),
+            pending: pending.unwrap_or_else(|| self.pending.clone()),
+        })
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Frame {
+    id: u64,
+    pub(super) bindings: Bindings,
+    locked: OrdSet<Value>,
+}
+
+impl Frame {
+    pub(super) fn relink(&self, relink: &mut Relink<'_>) -> Option<Self> {
+        let bindings = self.bindings.relink(relink)?;
+        Some(Self {
+            id: self.id,
+            bindings,
+            locked: self.locked.clone(),
+        })
+    }
+}
+
+pub(super) type Locals = Vector<Frame>;
+
+// r[impl scope.root]
+#[derive(Clone)]
+pub struct Scope {
+    root: Rc<Root>,
+    pub(super) locals: Locals,
+}
+
+impl Scope {
+    // r[impl value.boolean]
+    // r[impl eval.gc-registry]
+    pub fn initial() -> Self {
+        let bindings = builtins::bindings()
+            .into_iter()
+            .chain([
+                ("true".to_owned(), Value::sym("true")),
+                ("false".to_owned(), Value::sym("false")),
+            ])
+            .chain([("prelude".to_owned(), Value::Map(OrdMap::new()))]);
+        Self {
+            root: Rc::new(Root {
+                bindings: Bindings {
+                    values: bindings
+                        .map(|(name, value)| (Value::sym(name), value))
+                        .collect(),
+                    pending: OrdMap::new(),
+                },
+                locked: OrdSet::new(),
+            }),
+            locals: Locals::new(),
+        }
+    }
+
+    pub fn same_root(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.root, &other.root)
+    }
+
+    /// Install a host binding in the root while preserving any earlier root.
+    pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
+        let key = Value::sym(name);
+        ensure_unlocked(&self.root.locked, &key)?;
+        Rc::make_mut(&mut self.root).bindings.define(key, value);
+        Ok(self)
+    }
+
+    pub(super) fn push_frame(&mut self) {
+        self.locals.push_back(Frame {
+            id: fresh_id(),
+            bindings: Bindings::default(),
+            locked: OrdSet::new(),
+        });
+    }
+
+    pub(super) fn bind_local(&mut self, name: &str, value: Value) -> Result<(), Fault> {
+        let frame = self
+            .locals
+            .back_mut()
+            .expect("function call must open a local frame");
+        let key = Value::sym(name);
+        ensure_unlocked(&frame.locked, &key)?;
+        frame.bindings.define(key, value);
+        Ok(())
+    }
+
+    fn bindings(&self) -> &Bindings {
+        self.locals
+            .back()
+            .map(|frame| &frame.bindings)
+            .unwrap_or(&self.root.bindings)
+    }
+
+    fn bindings_mut(&mut self) -> &mut Bindings {
+        if let Some(frame) = self.locals.back_mut() {
+            &mut frame.bindings
+        } else {
+            &mut Rc::make_mut(&mut self.root).bindings
+        }
+    }
+
+    fn locks(&self) -> &OrdSet<Value> {
+        self.locals
+            .back()
+            .map(|frame| &frame.locked)
+            .unwrap_or(&self.root.locked)
+    }
+
+    // r[impl scope.lock]
+    // r[impl eval.lock-frame]
+    pub(super) fn lock(&mut self, key: Value) -> Result<Value, Fault> {
+        if !matches!(&key, Value::Symbol(_)) {
+            return Err("lock expects a symbol".into());
+        }
+        let locked = if let Some(frame) = self.locals.back_mut() {
+            &mut frame.locked
+        } else {
+            &mut Rc::make_mut(&mut self.root).locked
+        };
+        locked.insert(key.clone());
+        Ok(key)
+    }
+
+    pub(super) async fn lookup(self, name: &str) -> Result<(Self, Option<Value>), Fault> {
+        let key = Value::sym(name);
+        let slot = self
+            .locals
+            .iter()
+            .rev()
+            .find_map(|frame| frame.bindings.get(&key))
+            .or_else(|| self.root.bindings.get(&key));
+        match slot {
+            Some(Slot::Ready(value)) => Ok((self, Some(value))),
+            Some(Slot::Pending(pending)) => {
+                let group = pending
+                    .link
+                    .group()
+                    .ok_or("recursive binding is no longer available")?;
+                let (scope, value) = group.force(self, pending.index).await?;
+                Ok((scope, Some(value)))
+            }
+            None => Ok((self, None)),
+        }
+    }
+
+    // r[impl scope.let-value]
+    // r[impl scope.recursion]
+    // r[impl scope.forward]
+    // r[impl scope.shadow]
+    pub(super) async fn bind_group(mut self, forms: &[Value]) -> Outcome {
+        let mut seen = HashSet::new();
+        let (pairs, remainder) = forms.as_chunks::<2>();
+        if forms.is_empty() || !remainder.is_empty() {
+            return Err("let expects one or more key and initializer pairs".into());
+        }
+        let mut names = Vec::with_capacity(pairs.len());
+        let mut slots = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            let Value::Symbol(name) = &pair[0] else {
+                return Err("let expects a symbol key".into());
+            };
+            if !seen.insert(name) {
+                return Err(format!("duplicate binding {name}"));
+            }
+            ensure_unlocked(self.locks(), &pair[0])?;
+            names.push(pair[0].clone());
+            slots.push(State::Pending(pair[1].clone()));
+        }
+        let group = Rc::new(Group {
+            id: fresh_id(),
+            frame: self.locals.back().map(|frame| frame.id),
+            names,
+            slots: RefCell::new(slots),
+            declaration: RefCell::new(Some(self.locals.clone())),
+            dependencies: RefCell::default(),
+        });
+        group.install(&mut self);
+        for index in 0..group.names.len() {
+            (self, _) = group.force(self, index).await?;
+        }
+        group.declaration.borrow_mut().take();
+        let mut restore = Relink::restore();
+        for (name, state) in group.names.iter().zip(group.slots.borrow().iter()) {
+            let State::Ready(value) = state else {
+                unreachable!()
+            };
+            let value = group.restore(value.clone(), &mut restore);
+            self.bindings_mut().define(name.clone(), value);
+        }
+        let map = self.bindings().snapshot();
+        Ok((self, Value::Map(map)))
+    }
+
+    // r[impl gc.root]
+    // r[impl gc.trace]
+    // r[impl gc.map]
+    // r[impl eval.gc-registry]
+    pub(super) fn collect(mut self) -> Outcome {
+        let registry = Value::sym("prelude");
+        let value = self
+            .root
+            .bindings
+            .get(&registry)
+            .and_then(|slot| slot.ready());
+        let Some(value @ Value::Map(_)) = value else {
+            return Err("gc requires a prelude registry map".into());
+        };
+        let mut marked = OrdSet::unit(registry);
+        let mut work = vec![value];
+        let mut functions = HashSet::new();
+        work.extend(self.root.bindings.pending.keys().cloned());
+        while let Some(value) = work.pop() {
+            match value {
+                key @ Value::Symbol(_) => {
+                    if marked.insert(key.clone()).is_none()
+                        && let Some(value) =
+                            self.root.bindings.get(&key).and_then(|slot| slot.trace())
+                    {
+                        work.push(value);
+                    }
+                }
+                Value::List(list) => work.extend(list),
+                Value::Map(map) => {
+                    for (key, value) in map {
+                        work.extend([key, value]);
+                    }
+                }
+                Value::Function(function) if functions.insert(function.id()) => {
+                    function.trace(&mut work)
+                }
+                _ => {}
+            }
+        }
+        let root = Rc::make_mut(&mut self.root);
+        let discard: Vec<_> = root
+            .bindings
+            .values
+            .keys()
+            .filter(|key| !marked.contains(key))
+            .cloned()
+            .collect();
+        for key in discard {
+            root.bindings.values.remove(&key);
+        }
+        Ok((self, Value::list([])))
+    }
+}
+
+fn ensure_unlocked(locked: &OrdSet<Value>, key: &Value) -> Result<(), Fault> {
+    if locked.contains(key) {
+        return Err(format!("locked binding {}", crate::print(key)));
+    }
+    Ok(())
+}
+
+enum Slot {
+    Ready(Value),
+    Pending(Pending),
+}
+
+impl Slot {
+    fn ready(self) -> Option<Value> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Pending(pending) => pending.ready(),
+        }
+    }
+
+    fn trace(self) -> Option<Value> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Pending(pending) => pending.trace(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Pending {
+    link: GroupLink,
+    index: usize,
+}
+
+impl Pending {
+    fn ready(&self) -> Option<Value> {
+        self.link.group()?.ready(self.index)
+    }
+
+    fn trace(&self) -> Option<Value> {
+        let group = self.link.group()?;
+        match &group.slots.borrow()[self.index] {
+            State::Pending(value) | State::Ready(value) => Some(value.clone()),
+            State::Running | State::Failed(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum GroupLink {
+    Live {
+        group: Rc<Group>,
+        _dependencies: Rc<Vec<Rc<Group>>>,
+    },
+    StoredStrong(Rc<Group>),
+    StoredWeak(Weak<Group>),
+}
+
+impl GroupLink {
+    pub(super) fn group(&self) -> Option<Rc<Group>> {
+        match self {
+            Self::Live { group, .. } | Self::StoredStrong(group) => Some(group.clone()),
+            Self::StoredWeak(group) => group.upgrade(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum State {
+    Pending(Value),
+    Running,
+    Ready(Value),
+    Failed(Fault),
+}
+
+pub(super) struct Group {
+    pub(super) id: u64,
+    frame: Option<u64>,
+    names: Vec<Value>,
+    slots: RefCell<Vec<State>>,
+    declaration: RefCell<Option<Locals>>,
+    dependencies: RefCell<HashMap<u64, Weak<Group>>>,
+}
+
+impl Group {
+    fn install(self: &Rc<Self>, scope: &mut Scope) {
+        let bindings = scope.bindings_mut();
+        let link = GroupLink::Live {
+            group: self.clone(),
+            _dependencies: Rc::default(),
+        };
+        for (index, name) in self.names.iter().enumerate() {
+            bindings.reserve(
+                name.clone(),
+                Pending {
+                    link: link.clone(),
+                    index,
+                },
+            );
+        }
+    }
+
+    fn ready(&self, index: usize) -> Option<Value> {
+        match &self.slots.borrow()[index] {
+            State::Ready(value) => Some(self.restore(value.clone(), &mut Relink::restore())),
+            _ => None,
+        }
+    }
+
+    fn restore(&self, value: Value, relink: &mut Relink<'_>) -> Value {
+        if self.frame.is_none() || self.declaration.borrow().is_some() {
+            return value;
+        }
+        relink.value(&value).unwrap_or(value)
+    }
+
+    // r[impl eval.recursive-storage]
+    pub(super) fn store_link(&self, group: Rc<Group>) -> GroupLink {
+        self.dependencies
+            .borrow_mut()
+            .insert(group.id, Rc::downgrade(&group));
+        // An initializing group can acquire a link back to this group. Completed groups have fixed edges.
+        let complete = group.declaration.borrow().is_none();
+        if complete {
+            GroupLink::StoredStrong(group)
+        } else {
+            GroupLink::StoredWeak(Rc::downgrade(&group))
+        }
+    }
+
+    pub(super) fn restore_link(self: Rc<Self>) -> GroupLink {
+        let mut seen = HashSet::from([self.id]);
+        let mut dependencies = Vec::new();
+        let mut work: Vec<_> = self
+            .dependencies
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        while let Some(group) = work.pop() {
+            if seen.insert(group.id) {
+                work.extend(
+                    group
+                        .dependencies
+                        .borrow()
+                        .values()
+                        .filter_map(Weak::upgrade),
+                );
+                dependencies.push(group);
+            }
+        }
+        GroupLink::Live {
+            group: self,
+            _dependencies: Rc::new(dependencies),
+        }
+    }
+
+    // r[impl eval.forward-context]
+    async fn force(self: &Rc<Self>, mut scope: Scope, index: usize) -> Outcome {
+        let state = self.slots.borrow()[index].clone();
+        let initializer = match state {
+            State::Pending(initializer) => initializer,
+            State::Ready(value) => return Ok((scope, self.restore(value, &mut Relink::restore()))),
+            State::Running => {
+                return Err(format!(
+                    "eager binding cycle at {}",
+                    crate::print(&self.names[index])
+                ));
+            }
+            State::Failed(fault) => return Err(fault),
+        };
+        self.slots.borrow_mut()[index] = State::Running;
+        let declaration = self
+            .declaration
+            .borrow()
+            .clone()
+            .expect("pending group must have a declaration");
+        let foreign = scope.locals.back().map(|frame| frame.id) != self.frame;
+        let caller = foreign.then(|| {
+            let locals = std::mem::replace(&mut scope.locals, declaration);
+            if !scope.locals.is_empty() {
+                self.install(&mut scope);
+            }
+            locals
+        });
+        match evaluate(scope, initializer).await {
+            Ok((mut scope, value)) => {
+                let stored = if self.frame.is_some() {
+                    Relink::store(self)
+                        .value(&value)
+                        .unwrap_or_else(|| value.clone())
+                } else {
+                    value.clone()
+                };
+                self.slots.borrow_mut()[index] = State::Ready(stored.clone());
+                if let Some(caller) = caller {
+                    scope.locals = caller;
+                }
+                Ok((scope, stored))
+            }
+            Err(fault) => {
+                self.slots.borrow_mut()[index] = State::Failed(fault.clone());
+                Err(fault)
+            }
+        }
+    }
+}

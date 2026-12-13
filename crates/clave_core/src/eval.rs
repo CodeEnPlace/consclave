@@ -1,14 +1,163 @@
-use crate::{Outcome, Value, Fault};
+//! Persistent evaluation with a trampoline for calls in tail position.
+
+mod forms;
+mod function;
+mod meta;
+mod retention;
+mod scope;
+
+pub(crate) use meta::meta_bindings;
+pub use {function::Function, scope::Scope};
+
+use crate::{Fault, Outcome, Value};
 use futures::future::LocalBoxFuture;
-#[derive(Clone)]
-pub struct Scope;
-pub struct Function;
-impl Scope {
-    pub fn initial() -> Self { Self }
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn fresh_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("Clave identities exhausted")
 }
-pub fn evaluate(_scope: Scope, _form: Value) -> LocalBoxFuture<'static, Outcome> {
-    Box::pin(async { Err("evaluator pending".to_owned()) })
-}
-pub async fn run(scope: Scope, source: &str) -> Result<(Scope, Value), Fault> {
+
+pub async fn run(scope: Scope, source: &str) -> Outcome {
     evaluate(scope, crate::read(source)?).await
+}
+
+// r[impl error.abort]
+// r[impl eval.transaction]
+// r[impl value.persistence]
+pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    Box::pin(drive(scope, Step::Evaluate(form)))
+}
+
+enum Step {
+    Evaluate(Value),
+    Call {
+        operator: Value,
+        operands: Vec<Value>,
+        evaluated: bool,
+    },
+    Return(Value),
+}
+
+// r[impl eval.namespace]
+// r[impl function.tail]
+// r[impl eval.tail-positions]
+async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
+    // A tail call can discard its frame, keeping the original continuation's locals.
+    let mut caller = None;
+    let mut expansions = 0;
+    loop {
+        (scope, step) = match step {
+            Step::Evaluate(Value::Symbol(name)) => {
+                let (scope, value) = scope.lookup(&name).await?;
+                let value = value.ok_or_else(|| format!("unbound symbol {name}"))?;
+                let value = resolve_external(&scope, value).await?;
+                (scope, Step::Return(value))
+            }
+            Step::Evaluate(Value::List(mut forms)) if !forms.is_empty() => {
+                let head = forms.pop_front().unwrap();
+                let operands: Vec<_> = forms.into_iter().collect();
+                if let Value::Symbol(name) = &head
+                    && let Some(special) = forms::SpecialForm::named(name)
+                {
+                    special.run(scope, &operands).await?
+                } else {
+                    let (scope, operator) = evaluate(scope, head).await?;
+                    (
+                        scope,
+                        Step::Call {
+                            operator,
+                            operands,
+                            evaluated: false,
+                        },
+                    )
+                }
+            }
+            Step::Evaluate(value) => {
+                let value = resolve_external(&scope, value).await?;
+                (scope, Step::Return(value))
+            }
+            Step::Call {
+                operator: Value::Function(function),
+                operands,
+                ..
+            } if function.is_macro() => {
+                meta::count_expansion(&mut expansions)?;
+                function::expand(scope, function, operands).await?
+            }
+            Step::Call {
+                operator: Value::Function(function),
+                operands,
+                evaluated,
+            } => {
+                expansions = 0;
+                let (scope, arguments) = if evaluated {
+                    (scope, operands)
+                } else {
+                    evaluate_operands(scope, operands).await?
+                };
+                match function::prepare(scope, function, arguments).await? {
+                    function::Call::Partial(scope, value) => (scope, Step::Return(value)),
+                    function::Call::Body {
+                        scope,
+                        locals,
+                        form,
+                    } => {
+                        caller.get_or_insert(locals);
+                        (scope, Step::Evaluate(form))
+                    }
+                }
+            }
+            Step::Call {
+                operator: Value::Native(_, native),
+                operands,
+                evaluated,
+            } => {
+                if let Some(control) = meta::control(native) {
+                    meta::dispatch(scope, control, operands, evaluated).await?
+                } else {
+                    // r[impl host.native]
+                    let forms = if evaluated {
+                        operands.into_iter().map(forms::quote).collect()
+                    } else {
+                        operands
+                    };
+                    let (scope, value) = native(scope, forms).await?;
+                    (scope, Step::Return(value))
+                }
+            }
+            Step::Call { .. } => return Err("operator is not a function".into()),
+            Step::Return(value) => {
+                if let Some(locals) = caller {
+                    scope.locals = locals;
+                }
+                return Ok((scope, value));
+            }
+        };
+    }
+}
+
+// r[impl host.binding]
+// r[impl host.dereference]
+// r[impl eval.external-fault]
+async fn resolve_external(scope: &Scope, value: Value) -> Result<Value, Fault> {
+    match value {
+        Value::External(_, resolver) => resolver(scope.clone()).await,
+        value => Ok(value),
+    }
+}
+
+// r[impl function.operands]
+async fn evaluate_operands(
+    mut scope: Scope,
+    forms: Vec<Value>,
+) -> Result<(Scope, Vec<Value>), Fault> {
+    let mut values = Vec::with_capacity(forms.len());
+    for form in forms {
+        let value;
+        (scope, value) = evaluate(scope, form).await?;
+        values.push(value);
+    }
+    Ok((scope, values))
 }
