@@ -537,3 +537,71 @@ impl Group {
         }
     }
 }
+
+impl Scope {
+    pub(super) fn raw_host(&self, key: &Value) -> Result<Value, Fault> {
+        self.root
+            .bindings
+            .get(key)
+            .and_then(Slot::ready)
+            .filter(|value| matches!(value, Value::Native(..) | Value::External(..)))
+            .ok_or_else(|| format!("expected registered host binding {}", crate::print(key)))
+    }
+}
+
+impl Frame {
+    pub(super) fn source_bindings(&self) -> Result<OrdMap<Value, Value>, Fault> {
+        let map = self.bindings.snapshot();
+        if map.len() != self.bindings.values.len() + self.bindings.pending.len() {
+            return Err("cannot save uninitialized lexical binding".into());
+        }
+        Ok(map)
+    }
+
+    pub(super) fn from_source(
+        group: &Rc<Group>,
+        names: Vec<(Value, usize)>,
+    ) -> Result<Self, Fault> {
+        let mut bindings = Bindings::default();
+        for (name, index) in names {
+            if !matches!(name, Value::Symbol(_)) || bindings.pending.contains_key(&name) {
+                return Err("invalid saved lexical binding name".into());
+            }
+            bindings.reserve(
+                name,
+                Pending {
+                    link: GroupLink::StoredWeak(Rc::downgrade(group)),
+                    index,
+                },
+            );
+        }
+        Ok(Self {
+            id: fresh_id(),
+            bindings,
+            locked: OrdSet::new(),
+        })
+    }
+}
+
+impl Group {
+    // The table owns captured values. Stored closures point back weakly, just like recursive let slots.
+    pub(super) fn source_table() -> Rc<Self> {
+        Rc::new(Self {
+            id: fresh_id(),
+            frame: Some(fresh_id()),
+            names: Vec::new(),
+            slots: RefCell::default(),
+            declaration: RefCell::default(),
+            dependencies: RefCell::default(),
+        })
+    }
+
+    pub(super) fn finish_source(&self, captures: Vec<Value>, root: Value) -> Value {
+        if captures.is_empty() {
+            return root;
+        }
+        self.slots
+            .replace(captures.into_iter().map(State::Ready).collect());
+        self.restore(root, &mut Relink::restore())
+    }
+}
