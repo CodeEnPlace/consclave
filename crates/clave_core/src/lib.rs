@@ -1,6 +1,7 @@
 //! Persistent Clave interpreter and asynchronous host interface.
 pub mod builtins;
 pub mod eval;
+mod layout;
 pub mod reader;
 pub mod value;
 pub use eval::{Scope, evaluate};

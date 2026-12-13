@@ -1,0 +1,18 @@
+use clave_core::{Scope, eval::run, read, write_source_with_width};
+use futures::executor::block_on;
+
+// r[verify writer.layout]
+#[test]
+fn flat_and_indented_source_reload_the_same_nested_data() {
+    let value = read(r#"{alpha (a b c) beta ("one two" "three four")}"#).unwrap();
+    let flat = write_source_with_width(&value, 120).unwrap();
+    assert!(!flat.contains('\n'));
+    let narrow = write_source_with_width(&value, 18).unwrap();
+    assert!(narrow.contains("\n "), "{narrow}");
+    assert_eq!(narrow, write_source_with_width(&value, 18).unwrap());
+    assert!(narrow.lines().all(|line| line.trim_end() == line));
+    for source in [flat, narrow] {
+        let (_, loaded) = block_on(run(Scope::initial(), &source)).unwrap();
+        assert_eq!(loaded, value);
+    }
+}
