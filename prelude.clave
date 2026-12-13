@@ -41,7 +41,21 @@
           (cond ((,= (,first ,tmp) 'ok) (,continuation (,first (,rest ,tmp))))
                 ('true ,tmp)))
         ,result))
+  get-or (macro (collection key fallback)
+      (let result (gensym))
+      `((fn (,result)
+          (cond ((,= (,first ,result) 'ok) (,first (,rest ,result)))
+                ('true ,fallback)))
+        (,get ,collection ,key)))
+  string-append (fn (& strings)
+      (let scalars (reduce
+                     (fn (reversed text)
+                       (reduce (fn (tail scalar) (cons scalar tail)) reversed (string->list text)))
+                     '()
+                     strings))
+      (? (list->string (reverse scalars)) (fn (text) text)))
   prelude '{"core" (true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
-            "library" (do if // not and or = < > >= + reduce reverse map filter ok error ?)})
+            "library" (do if // not and or = < > >= + reduce reverse map filter ok error ?
+                       get-or string-append)})
