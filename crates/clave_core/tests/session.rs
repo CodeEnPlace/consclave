@@ -36,3 +36,33 @@ fn host_restores_root_on_abort_but_never_caches_external_reads() {
         assert_eq!(reads.get(), 3);
     });
 }
+
+// r[verify error.chain] r[verify prelude.chain-syntax] r[verify cli.output]
+#[test]
+fn chaining_reads_an_external_once_and_an_error_pair_is_a_successful_value() {
+    let reads = Rc::new(Cell::new(0));
+    let counter = reads.clone();
+    let input = Value::External(
+        "input".into(),
+        Rc::new(move |_| {
+            counter.set(counter.get() + 1);
+            Box::pin(async { Ok(Value::list([Value::sym("ok"), Value::num(21.0)])) })
+        }),
+    );
+    block_on(async {
+        let mut session = Session::new(Scope::initial().with_binding("input", input).unwrap());
+        session.submit(clave_core::PRELUDE).await.unwrap();
+        let result = session
+            .submit("(? input (fn (n) (ok (* n 2))))")
+            .await
+            .unwrap();
+        assert_eq!(print(&result), "(ok 42)");
+        assert_eq!(reads.get(), 1);
+        let result = session
+            .submit("(first (rest (list (let persisted 7) (error \"domain\"))))")
+            .await
+            .unwrap();
+        assert_eq!(print(&result), r#"(error "domain")"#);
+        assert_eq!(print(&session.submit("persisted").await.unwrap()), "7");
+    });
+}
