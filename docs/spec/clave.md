@@ -173,6 +173,8 @@ Write booleans as `true` and `false`. Only the symbol `false` is false in a cond
 ; => "ready"
 ```
 
+For two branches, use the prelude’s `(if condition consequent alternative)`. It evaluates the condition once and runs only the selected branch, using the same truth rule as `cond`.
+
 r[form.cond]
 `cond` must evaluate conditions in order and select the first matching branch. Unselected branch bodies must remain unevaluated.
 
@@ -241,7 +243,7 @@ r[primitive.text]
 **Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
 
 r[prelude.library]
-**Review.** The supplied prelude exports `do`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, and `+`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
 
 ## Handle results
 

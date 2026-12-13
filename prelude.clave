@@ -4,6 +4,8 @@
   ; r[impl prelude.library]
   ; r[impl prelude.derived]
   do (macro (& forms) `((fn () ,@forms)))
+  if (macro (condition consequent alternative)
+       `(cond (,condition ,consequent) ('true ,alternative)))
   ; r[impl prelude.comment]
   // (macro (comment) '())
   not (fn (x) (nand x x))
@@ -14,6 +16,19 @@
   > (fn (a b) (< b a))
   >= (fn (a b) (<= b a))
   + (fn (a b) (- a (- 0 b)))
+  reduce (fn (step initial values)
+           (cond ((= values '()) initial)
+                 (true (reduce step (step initial (first values)) (rest values)))))
+  reverse (fn (values)
+            (reduce (fn (result value) (cons value result)) '() values))
+  map (fn (transform values)
+        (reverse (reduce (fn (result value) (cons (transform value) result)) '() values)))
+  filter (fn (predicate values)
+           (reverse
+             (reduce (fn (result value)
+                       (cond ((predicate value) (cons value result))
+                             (true result)))
+                     '() values)))
   ok (fn (x) (list 'ok x))
   error (fn (reason) (list 'error reason))
   ; r[impl error.chain]
@@ -27,4 +42,4 @@
   prelude '{"core" (true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
-            "library" (do // not and or = < > >= + ok error ?)})
+            "library" (do if // not and or = < > >= + reduce reverse map filter ok error ?)})
