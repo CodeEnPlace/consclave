@@ -1,11 +1,11 @@
 //! Persistent Clave interpreter and asynchronous host interface.
-pub mod value;
-pub mod reader;
-pub mod eval;
 pub mod builtins;
-pub use value::*;
-pub use reader::{read, print};
+pub mod eval;
+pub mod reader;
+pub mod value;
 pub use eval::{Scope, evaluate};
+pub use reader::{print, read};
+pub use value::*;
 
 /// Clave source for the standard prelude, also available as `prelude.clave` in the distribution.
 // r[impl prelude.derived] r[impl form.do] r[impl prelude.library]

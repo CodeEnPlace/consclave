@@ -30,7 +30,9 @@ pub async fn run(scope: Scope, source: &str) -> Outcome {
 // r[impl eval.transaction]
 // r[impl value.persistence]
 pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
-    Box::pin(with_evaluation_depth(scope, move |scope| drive(scope, Step::Evaluate(form))))
+    Box::pin(with_evaluation_depth(scope, move |scope| {
+        drive(scope, Step::Evaluate(form))
+    }))
 }
 
 // r[impl limits.evaluation-depth]
