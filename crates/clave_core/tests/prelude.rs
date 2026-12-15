@@ -60,3 +60,31 @@ fn comments_are_forms_that_skip_their_operand() {
         ["1200", "()", r#"(// "preserved as data")"#, "()", "()"]
     );
 }
+
+// r[verify minds.skills]
+#[test]
+fn skills_embed_the_language_spec_and_render_the_live_descriptions() {
+    block_on(async {
+        let (scope, _) = run(Scope::initial(), PRELUDE).await.unwrap();
+        let (scope, body) = run(scope, "(get-or (get-or skills 'clave {}) 'body false)")
+            .await
+            .unwrap();
+        assert_eq!(
+            body,
+            clave_core::Value::String(include_str!("../../../docs/spec/clave.md").into())
+        );
+        let (scope, _) = run(
+            scope,
+            "(let next (set skills 'art '{description \"draw\" body \"private body\"}))",
+        )
+        .await
+        .unwrap();
+        let (scope, _) = run(scope, "(let skills next)").await.unwrap();
+        assert_eq!(
+            run(scope, "(mind/on-startup)").await.unwrap().1,
+            clave_core::Value::String(
+                "## Skills\n- art: draw\n- clave: info on the clave language".into()
+            )
+        );
+    });
+}

@@ -113,11 +113,20 @@ impl Scope {
     // r[impl value.boolean]
     // r[impl eval.gc-registry]
     pub fn initial() -> Self {
+        // r[impl minds.skills]
+        let language = im::ordmap! {
+            Value::sym("description") => Value::String("info on the clave language".into()),
+            Value::sym("body") => Value::String(include_str!("../../../../docs/spec/clave.md").into())
+        };
         let bindings = builtins::bindings()
             .into_iter()
             .chain([
                 ("true".to_owned(), Value::sym("true")),
                 ("false".to_owned(), Value::sym("false")),
+                (
+                    "skills".to_owned(),
+                    Value::Map(im::ordmap! {Value::sym("clave") => Value::Map(language)}),
+                ),
             ])
             .chain([(GC_REGISTRY.to_owned(), Value::Map(OrdMap::new()))]);
         Self {

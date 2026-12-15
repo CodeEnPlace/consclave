@@ -261,6 +261,7 @@ fn prelude_mind_commands_drive_inference() {
     assert!(success(run(&peer, r#"(mind/send id "hello from Clave")"#)).starts_with("(ok "));
     let history = success(run(&peer, "(get-or minds id '())"));
     assert!(history.contains("model \"echo\""));
+    assert!(history.contains(r###"context "## Skills\n- clave: info on the clave language""###));
     assert_eq!(history.matches("hello from Clave").count(), 2);
     assert!(history.contains("reason end_turn"));
     assert!(success(run(&peer, r#"(mind/send "notfound" "hello")"#)).starts_with("(error "));
@@ -276,7 +277,10 @@ fn minds_snapshot_the_system_and_startup_text_at_creation() {
         success(run(&peer, "SYSTEM.md")),
         "\"minimal system prompt\"\n"
     );
-    assert_eq!(success(run(&peer, "(mind/on-startup)")), "\"\"\n");
+    assert_eq!(
+        success(run(&peer, "(mind/on-startup)")),
+        "\"## Skills\\n- clave: info on the clave language\"\n"
+    );
     success(run(
         &peer,
         r#"(let id (mind/new) SYSTEM.md "system one" project "follow the tests"
