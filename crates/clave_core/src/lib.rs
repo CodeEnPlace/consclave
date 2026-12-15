@@ -5,6 +5,7 @@ mod layout;
 pub mod reader;
 pub mod value;
 pub use eval::{Scope, evaluate, load_source, write_source, write_source_with_width};
+pub use layout::format_reply;
 pub use reader::{print, read};
 pub use value::*;
 

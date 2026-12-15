@@ -16,5 +16,6 @@ fastrand = "2"
 im = "15"
 futures = "0.3"
 iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+terminal_size = "0.4"
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time", "signal"] }
