@@ -1,5 +1,6 @@
 //! One expression per bidirectional QUIC stream. FIN delimits both the request and its status-prefixed reply.
 mod identity;
+mod output;
 
 use crate::store::Store;
 use iroh::{
@@ -143,16 +144,11 @@ pub(crate) async fn run(peer: &str, source: &str) -> Result<ExitCode, String> {
     }
     let endpoint = Endpoint::bind(presets::N0).await.map_err(message)?;
     let output = match exchange(&endpoint, id, source).await {
-        Ok(text) => write_line(io::stdout().lock(), &text).map(|()| ExitCode::SUCCESS),
-        Err(text) => write_line(io::stderr().lock(), &text).map(|()| ExitCode::FAILURE),
+        Ok(text) => output::write_line(io::stdout().lock(), &text).map(|()| ExitCode::SUCCESS),
+        Err(text) => output::write_line(io::stderr().lock(), &text).map(|()| ExitCode::FAILURE),
     };
     endpoint.close().await;
     output.map_err(message)
-}
-
-fn write_line(mut stream: impl Write, text: &str) -> io::Result<()> {
-    writeln!(stream, "{text}")?;
-    stream.flush()
 }
 
 async fn exchange(endpoint: &Endpoint, id: EndpointId, source: &str) -> Reply {
