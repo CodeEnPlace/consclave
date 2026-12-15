@@ -245,3 +245,21 @@ fn server_drains_pending_minds_and_restarts_at_rest() {
     let (_server, peer) = start(&state);
     assert_eq!(success(run(&peer, "minds")), completed);
 }
+
+// r[verify minds.commands]
+#[test]
+fn prelude_mind_commands_drive_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (_server, peer) = start(&state);
+    success(run(&peer, "(let id (mind/new))"));
+    let id = success(run(&peer, "id"));
+    assert_eq!(id.trim_matches(|c| c == '"' || c == '\n').len(), 8);
+    assert!(success(run(&peer, r#"(mind/send id "hello from Clave")"#)).starts_with("(ok "));
+    let history = success(run(&peer, "(get-or minds id '())"));
+    assert!(history.contains("model \"echo\""));
+    assert_eq!(history.matches("hello from Clave").count(), 2);
+    assert!(history.contains("reason end_turn"));
+    assert!(success(run(&peer, r#"(mind/send "notfound" "hello")"#)).starts_with("(error "));
+    assert_eq!(success(run(&peer, "(get-or minds id '())")), history);
+}

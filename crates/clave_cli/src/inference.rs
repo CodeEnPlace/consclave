@@ -1,6 +1,7 @@
 //! Provider calls live outside Lisp evaluation. Each completed request becomes one durable root update.
 use chrono::{DateTime, SecondsFormat, Utc};
-use clave_core::{Scope, Value};
+use clave_core::{Outcome, Scope, Value, evaluate};
+use futures::future::LocalBoxFuture;
 use im::{OrdMap, Vector};
 use std::collections::HashSet;
 
@@ -108,16 +109,99 @@ impl<'a> Turn<'a> {
     }
 
     fn fresh_id(&mut self) -> String {
-        const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
         loop {
-            let id: String = (0..8)
-                .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
-                .collect();
+            let id = random_id();
             if self.ids.insert(id.clone()) {
                 return id;
             }
         }
     }
+}
+
+fn random_id() -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..8)
+        .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
+        .collect()
+}
+
+fn event(id: &str, kind: &str, data: Map) -> Value {
+    Value::list([
+        string(id),
+        string(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+        Value::sym(kind),
+        Value::Map(data),
+    ])
+}
+
+pub(crate) fn host() -> Result<Scope, String> {
+    Scope::initial().with_binding("mind/record", Value::Native("mind/record".into(), record))
+}
+
+// r[impl minds.commands]
+fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
+    Box::pin(async move {
+        let mut args = Vec::with_capacity(forms.len());
+        for form in forms {
+            let (next, value) = evaluate(scope, form).await?;
+            scope = next;
+            args.push(value);
+        }
+        let Some(Value::Map(mut minds)) = scope.global("minds") else {
+            return Err("mind/record requires a global minds map".into());
+        };
+        let failed = |reason| Value::list([Value::sym("error"), string(reason)]);
+        let (id, history, result) = match args.as_slice() {
+            [Value::Symbol(kind), Value::String(model)] if kind == "configure" => {
+                let id = loop {
+                    let id = string(&random_id());
+                    if !minds.contains_key(&id) {
+                        break id;
+                    }
+                };
+                let config = event(
+                    &random_id(),
+                    "configure",
+                    map([
+                        ("provider", string("test")),
+                        ("model", string(model)),
+                        ("thinking_level", Value::sym("none")),
+                    ]),
+                );
+                (id.clone(), Vector::unit(config), id)
+            }
+            [
+                Value::Symbol(kind),
+                id @ Value::String(_),
+                Value::String(msg),
+            ] if kind == "statement" => {
+                let Some(history) = minds.get(id) else {
+                    return Ok((scope, failed("unknown mind")));
+                };
+                let Value::List(events) = history else {
+                    return Ok((scope, failed("invalid mind history")));
+                };
+                let Some(mut turn) = Turn::read(events) else {
+                    return Ok((scope, failed("invalid mind history")));
+                };
+                let event_id = turn.fresh_id();
+                let mut updated = events.clone();
+                updated.push_back(event(
+                    &event_id,
+                    "statement",
+                    map([("role", Value::sym("user")), ("text", string(msg))]),
+                ));
+                (
+                    id.clone(),
+                    updated,
+                    Value::list([Value::sym("ok"), string(&event_id)]),
+                )
+            }
+            _ => return Err("expected a model string or a mind ID and message string".into()),
+        };
+        minds.insert(id, Value::List(history));
+        Ok((scope.with_binding("minds", Value::Map(minds))?, result))
+    })
 }
 
 struct Response {
@@ -197,12 +281,7 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
         let mut updated = events.clone();
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
-            updated.push_back(Value::list([
-                string(&turn.fresh_id()),
-                string(&Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
-                Value::sym(kind),
-                Value::Map(data),
-            ]));
+            updated.push_back(event(&turn.fresh_id(), kind, data));
         };
         if let Some(summary) = response.summary {
             append("thinking", map([("text", Value::String(summary))]));

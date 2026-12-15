@@ -75,26 +75,32 @@
       (ref 18)
       'member
       (ref 19)
+      'mind/new
+      (ref 20)
+      'mind/record
+      mind/record
+      'mind/send
+      (ref 21)
       'minds
       {}
       'nand
       nand
       'not
-      (ref 20)
-      'ok
-      (ref 21)
-      'or
       (ref 22)
+      'ok
+      (ref 23)
+      'or
+      (ref 24)
       'print
       print
       'read
       read
       'reduce
-      (ref 23)
+      (ref 25)
       'rest
       rest
       'reverse
-      (ref 24)
+      (ref 26)
       'set
       set
       'string->list
@@ -102,7 +108,7 @@
       'string->symbol
       string->symbol
       'string-append
-      (ref 25)
+      (ref 27)
       'symbol->string
       symbol->string
       'true
@@ -138,7 +144,7 @@
             lists)))
       ()
       ())
-    (map "core" (ref 26) "library" (ref 27) "state" (ref 28))
+    (map "core" (ref 28) "library" (ref 29) "state" (ref 30))
     (closure 0 '(macro (& forms) `((fn () ,@forms))) () ())
     (closure 19 '(fn (reason) (list 'error reason)) () ())
     (closure
@@ -194,6 +200,8 @@
           (true (member needle (rest values)))))
       ()
       ())
+    (closure 23 '(fn ((model "echo")) (mind/record 'configure model)) () ())
+    (closure 24 '(fn (id msg) (mind/record 'statement id msg)) () ())
     (closure 3 '(fn (x) (nand x x)) () ())
     (closure 18 '(fn (x) (list 'ok x)) () ())
     (closure 5 '(macro (a b) `(cond (,a true) (true ,b))) () ())
@@ -280,5 +288,5 @@
       'append
       'car
       'cdr)
-    (list 'minds))
+    (list 'minds 'mind/new 'mind/send))
   (ref 0))

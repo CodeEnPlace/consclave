@@ -35,11 +35,9 @@ fn tagged(reason: String) -> String {
 }
 
 // r[impl server.recovery]
-fn recovery(path: &Path, reason: &str, backups: &[PathBuf]) -> String {
+fn recovery(host: &Scope, path: &Path, reason: &str, backups: &[PathBuf]) -> String {
     for backup in backups {
-        if fs::read_to_string(backup)
-            .is_ok_and(|text| Scope::load_state(&Scope::initial(), &text).is_ok())
-        {
+        if fs::read_to_string(backup).is_ok_and(|text| Scope::load_state(host, &text).is_ok()) {
             return format!(
                 "{}: {reason}; newest readable backup: {}",
                 path.display(),
@@ -62,13 +60,13 @@ impl Store {
             .open(path.with_added_extension("lock"))
             .map_err(|err| format!("state lock: {err}"))?;
         lock.lock().map_err(|err| format!("state lock: {err}"))?;
-        let host = Scope::initial();
+        let host = crate::inference::host()?;
         let (root, persisted) = match fs::read_to_string(&path) {
             Ok(text) => {
                 let root =
                     Scope::load_state(&host, &text).map_err(
                         |reason| match snapshots::candidates(&path) {
-                            Ok(backups) => recovery(&path, &reason, &backups),
+                            Ok(backups) => recovery(&host, &path, &reason, &backups),
                             Err(err) => format!("{reason}; cannot list backups: {err}"),
                         },
                     )?;
@@ -78,7 +76,7 @@ impl Store {
                 let backups = snapshots::candidates(&path)
                     .map_err(|list_err| format!("{err}; cannot list backups: {list_err}"))?;
                 if err.kind() != io::ErrorKind::NotFound || !backups.is_empty() {
-                    return Err(recovery(&path, &err.to_string(), &backups));
+                    return Err(recovery(&host, &path, &err.to_string(), &backups));
                 }
                 (eval::run(host, PRELUDE).await?.0, false)
             }

@@ -387,7 +387,18 @@ Marking must visit both keys and values of every reachable Map, including the re
 
 ## Running a mind
 
-On a fresh server, submit this form with `clave run`. The map contains one mind with a configuration and an unanswered user statement. Each event begins with its ID and UTC timestamp.
+r[minds.commands]
+Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
+
+Run the following expressions as separate `clave run` calls to create a mind, send a message, and inspect the completed turn.
+
+```lisp
+(let demo (mind/new))
+(mind/send demo "hello")
+(get minds demo)
+```
+
+To construct the same input by hand on a fresh server, submit this form with `clave run`. The map contains one mind with a configuration and an unanswered user statement. Each event begins with its ID and UTC timestamp.
 
 ```lisp
 (let minds
