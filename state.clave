@@ -75,6 +75,8 @@
       (ref 18)
       'member
       (ref 19)
+      'minds
+      {}
       'nand
       nand
       'not
@@ -136,7 +138,7 @@
             lists)))
       ()
       ())
-    (map "core" (ref 26) "library" (ref 27))
+    (map "core" (ref 26) "library" (ref 27) "state" (ref 28))
     (closure 0 '(macro (& forms) `((fn () ,@forms))) () ())
     (closure 19 '(fn (reason) (list 'error reason)) () ())
     (closure
@@ -277,5 +279,6 @@
       'string-append
       'append
       'car
-      'cdr))
+      'cdr)
+    (list 'minds))
   (ref 0))

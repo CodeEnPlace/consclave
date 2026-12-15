@@ -166,3 +166,82 @@ async fn an_unfinished_request_does_not_hold_the_evaluator() {
     client.close().await;
     drop(server);
 }
+
+// r[verify minds.events] r[verify minds.provider] r[verify minds.scheduler]
+#[test]
+fn server_drains_pending_minds_and_restarts_at_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let seed = r#"(let minds '{
+        "abc12345" (("step0001" "2026-01-01T00:00:00Z" configure {provider "test" model "pause-once" thinking_level medium})
+                    ("step0002" "2026-01-01T00:00:01Z" statement {role user text "hello"}))
+        "abc12346" (("step0003" "2026-01-01T00:00:00Z" configure {provider "other" model "echo" thinking_level low})
+                    ("step0004" "2026-01-01T00:00:01Z" statement {role user text "waiting"}))})"#;
+    success(
+        Command::new(CLAVE)
+            .arg("probe")
+            .arg(&state)
+            .arg(seed)
+            .output()
+            .unwrap(),
+    );
+    let (server, peer) = start(&state);
+    let history = success(run(&peer, "minds"));
+    assert_eq!(history.matches(" usage ").count(), 2);
+    assert_eq!(history.matches(" finish ").count(), 2);
+    assert!(history.contains("reason pause_turn"));
+    assert!(history.contains("reason end_turn"));
+    let clave_core::Value::Map(registry) = clave_core::read(&history).unwrap() else {
+        panic!("expected minds map")
+    };
+    let clave_core::Value::List(events) = &registry[&clave_core::Value::String("abc12345".into())]
+    else {
+        panic!("expected history")
+    };
+    let mut ids = std::collections::HashSet::new();
+    let mut requests = std::collections::HashSet::new();
+    let mut active = None;
+    for event in events.iter().skip(2) {
+        let clave_core::Value::List(fields) = event else {
+            panic!("expected event")
+        };
+        let [
+            clave_core::Value::String(id),
+            clave_core::Value::String(at),
+            clave_core::Value::Symbol(kind),
+            clave_core::Value::Map(payload),
+        ] = fields.iter().collect::<Vec<_>>()[..]
+        else {
+            panic!("invalid event envelope")
+        };
+        assert!(ids.insert(id) && id.len() == 8);
+        chrono::DateTime::parse_from_rfc3339(at).unwrap();
+        let request = &payload[&clave_core::Value::sym("request_id")];
+        if let Some(expected) = active {
+            assert_eq!(request, expected);
+        } else {
+            assert!(requests.insert(clave_core::print(request)));
+        }
+        active = (kind != "finish").then_some(request);
+        if kind == "statement" {
+            assert_eq!(
+                payload[&clave_core::Value::sym("text")],
+                clave_core::Value::String("hello".into())
+            );
+        }
+    }
+    assert!(active.is_none());
+    assert_eq!(requests.len(), 2);
+    assert!(history.contains("role assistant"));
+    assert!(history.contains("micros 0"));
+    success(run(&peer, "(let saved minds)"));
+    let activate = r#"(let minds (set saved "abc12346" (append (get-or saved "abc12346" '())
+        '(("step0005" "2026-01-01T00:00:02Z" configure {provider "test"})))))"#;
+    success(run(&peer, activate));
+    let completed = success(run(&peer, "minds"));
+    assert_eq!(completed.matches(" usage ").count(), 3);
+    success(run(&peer, "(gc)"));
+    drop(server);
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "minds")), completed);
+}

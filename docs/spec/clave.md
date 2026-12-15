@@ -384,3 +384,27 @@ r[gc.root]
 
 r[gc.map]
 Marking must visit both keys and values of every reachable Map, including the registry. If a registry entry has symbol key `foo` and symbol value `bar`, the collector must retain both current global bindings and trace their contents. Rebinding either name before collection changes which value the collector traces.
+
+## Running a mind
+
+On a fresh server, submit this form with `clave run`. The map contains one mind with a configuration and an unanswered user statement. Each event begins with its ID and UTC timestamp.
+
+```lisp
+(let minds
+  '{"k7p4m2qx"
+    (("b4p8x2kw" "2026-12-15T10:00:00Z" configure
+      {provider "test" model "echo" thinking_level none})
+     ("v3x7m9qa" "2026-12-15T10:00:01Z" statement
+      {role user text "hello"}))})
+```
+
+Read the log with `clave run 'minds'`. The server appends an assistant statement containing `"hello"`, a usage record with zero cost, and a finish record with `reason end_turn`. All three share a request ID. To continue the conversation, append another user statement to the existing list. Use the two forms below as separate submissions. The temporary binding lets the first form read the current map before the second rebinds it.
+
+```lisp
+(let next-minds
+  (set minds "k7p4m2qx"
+    (append (get-or minds "k7p4m2qx" '())
+      '(("w7d2x5mk" "2026-12-15T10:01:00Z" statement
+         {role user text "hello again"})))))
+(let minds next-minds)
+```

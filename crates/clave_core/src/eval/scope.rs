@@ -139,6 +139,18 @@ impl Scope {
         Rc::ptr_eq(&self.root, &other.root)
     }
 
+    /// Inspect a committed global without invoking an External resolver.
+    pub fn global(&self, name: &str) -> Option<Value> {
+        self.root
+            .bindings
+            .get(&Value::sym(name))
+            .and_then(|slot| slot.ready())
+    }
+
+    pub fn global_is_locked(&self, name: &str) -> bool {
+        self.root.locked.contains(&Value::sym(name))
+    }
+
     /// Install a host binding in the root while preserving any earlier root.
     pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
         let name = name.into();

@@ -87,6 +87,7 @@ impl ProtocolHandler for Protocol {
 
 // r[impl server.session] r[impl server.identity] r[impl server.transport]
 pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
+    store.infer_until_idle().await?;
     let state_path = store.path();
     let secret = identity::key(state_path)
         .map_err(|e| format!("identity key for {}: {e}", state_path.display()))?;
@@ -115,13 +116,20 @@ pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
             },
             result = &mut stop => { result.map_err(message)?; break; }
         };
+        let before = store.root().clone();
         let result = store.eval(&request.source).await;
-        let fatal = store.is_poisoned();
         let _ = request.reply.send(result);
-        if fatal {
+        let drain = if store.is_poisoned() {
+            Err("state durability uncertain; server stopped".into())
+        } else if !before.same_root(store.root()) {
+            store.infer_until_idle().await
+        } else {
+            Ok(())
+        };
+        if let Err(reason) = drain {
             let _ = timeout(IO_TIMEOUT, request.delivered).await;
             router.shutdown().await.map_err(message)?;
-            return Err("state durability uncertain; server stopped".into());
+            return Err(reason);
         }
     }
     router.shutdown().await.map_err(message)

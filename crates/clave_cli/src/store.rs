@@ -104,6 +104,24 @@ impl Store {
         Ok(store)
     }
 
+    pub fn root(&self) -> &Scope {
+        &self.root
+    }
+
+    fn save(&mut self, candidate: Scope) -> Result<(), String> {
+        self.commit(&candidate.write_state()?)?;
+        self.root = candidate;
+        Ok(())
+    }
+
+    // r[impl minds.scheduler]
+    pub async fn infer_until_idle(&mut self) -> Result<(), String> {
+        while let Some(next) = crate::inference::next(&self.root).await? {
+            self.save(next)?;
+        }
+        Ok(())
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -162,9 +180,7 @@ impl Store {
         }
         let (candidate, result) = eval::run(self.root.clone(), source).await.map_err(tagged)?;
         if !self.persisted || !self.root.same_root(&candidate) {
-            self.commit(&candidate.write_state().map_err(tagged)?)
-                .map_err(tagged)?;
-            self.root = candidate;
+            self.save(candidate).map_err(tagged)?;
         }
         Ok(print(&result))
     }

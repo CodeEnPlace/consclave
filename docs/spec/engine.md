@@ -144,3 +144,16 @@ In `<state-file>.snapshots/`, retain the latest committed state in each of the m
 
 r[server.recovery]
 Each retained snapshot uses the ordinary probe format. If the primary is corrupt, stop and identify the newest readable backup for explicit recovery. **Review.** Treat a missing primary with existing snapshots as a recovery case as well.
+
+## Mind inference
+
+r[minds.events]
+The bundled prelude binds `minds` to an empty map and registers it in `clave-gc-keep`. A mind key is an eight-character lowercase ASCII letter/digit string. Its value is a list of `(id timestamp kind payload)` events in replay order. Event IDs use the same alphabet and are unique within a mind. Timestamps are RFC 3339 UTC strings. The initial configuration supplies string `provider` and `model` fields and a symbol `thinking_level`. Later configurations update only the supplied fields. Statements contain a `role` symbol and a `text` string. Providers receive system, user, and assistant statements in order. Thinking summaries remain in the local log.
+
+r[minds.provider]
+**Review.** Dispatch by provider name through an asynchronous Rust `InferenceProvider` trait. The installed provider is `"test"`. Its ordinary response echoes the latest user text. Model `"pause-once"` emits a pause on the first request of a turn and an echo on continuation. Thinking level `none` suppresses its synthetic summary. Every request groups its output, one usage record, and one final `finish` record under a common random `request_id`. The test provider reports zero USD micros and omits unavailable token counts. Usage may contain total input/output tokens, cached-input and reasoning-output subsets, and cost in integer currency millionths. An estimate carries its rate-card version. A later correction can reference the earlier usage event ID in `supersedes`.
+
+r[minds.scheduler]
+**Review.** Scan the committed root at server startup and after every root change, including inference commits. A user statement opens a turn. An assistant statement closes it. A finish event records the normalized `reason` symbol and provider's `raw_reason` string. Only `pause_turn` requests automatic continuation. Other finishes, including completion, limits, refusal, and tool waits, leave the mind idle until another user statement. Configuration and billing edits alone do not reopen a closed turn. Skip incomplete configuration, uninstalled providers, unrecognized event structures and locked minds so independent eligible work can proceed. Save each request's generated events as one durable update before rescanning. Once idle, wait for a client update. Serve the next evaluation after draining. Offline probes can stage work for server startup.
+
+OpenAI Chat Completions uses `finish_reason` to distinguish natural or requested stops, length limits, filters, and tool calls. Anthropic distinguishes `end_turn`, `pause_turn`, tool use, limits, and refusal in `stop_reason`. Keeping the original marker preserves distinctions specific to each provider. [OpenAI Chat API](https://developers.openai.com/api/reference/resources/chat) · [Anthropic stop reasons](https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons)
