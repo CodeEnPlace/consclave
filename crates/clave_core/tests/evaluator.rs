@@ -367,9 +367,9 @@ fn tail_calls_cross_mutual_recursion_apply_eval_and_macro_expansions() {
 #[test]
 fn collection_follows_registry_keys_values_code_data_and_current_bindings() {
     block_on(async {
-        let (scope, _) = run(Scope::initial(), "(let prelude {foo bar} foo (fn () old-dep) bar {data (another)} old-dep 1 new-dep 2 data 3 another 4 garbage 5 protected 6)").await.unwrap();
+        let (scope, _) = run(Scope::initial(), "(let clave-gc-keep {foo bar} foo (fn () old-dep) bar {data (another)} old-dep 1 new-dep 2 data 3 another 4 garbage 5 protected 6)").await.unwrap();
         let (scope, _) = run(scope, "(lock protected)").await.unwrap();
-        let (scope, _) = run(scope, "(let foo ((fn (local) (fn () (eval local))) (quote new-dep)) prelude {foo bar eval eval})").await.unwrap();
+        let (scope, _) = run(scope, "(let foo ((fn (local) (fn () (eval local))) (quote new-dep)) clave-gc-keep {foo bar eval eval})").await.unwrap();
         let before = scope.clone();
         let (scope, _) = run(scope, "(gc)").await.unwrap();
         assert_eq!(
@@ -386,7 +386,9 @@ fn collection_follows_registry_keys_values_code_data_and_current_bindings() {
         assert!(run(scope.clone(), "protected").await.is_err());
         assert!(run(scope, "(let protected 7)").await.is_err());
         assert_eq!(run(before, "garbage").await.unwrap().1, Value::num(5.0));
-        let (invalid, _) = run(Scope::initial(), "(let prelude 1)").await.unwrap();
+        let (invalid, _) = run(Scope::initial(), "(let clave-gc-keep 1)")
+            .await
+            .unwrap();
         assert!(run(invalid, "(gc)").await.is_err());
     });
 }

@@ -77,7 +77,7 @@ fn collected_bindings_stay_absent_and_native_aliases_survive_shadowing() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     success(probe(&state, "(let product *)"));
-    success(probe(&state, "(let * 23 prelude '{product product})"));
+    success(probe(&state, "(let * 23 clave-gc-keep '{product product})"));
     success(probe(&state, "(gc)"));
     assert_eq!(success(probe(&state, "(product 3 4)")), "12\n");
     assert!(!probe(&state, "*").status.success());

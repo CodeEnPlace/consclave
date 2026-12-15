@@ -20,7 +20,7 @@ fn collection_traces_shared_list_and_map_data() {
                 write!(source, " x{level} (list x{previous} x{previous})").unwrap();
             }
         }
-        source.push_str(" prelude `{entry ,x40})");
+        source.push_str(" clave-gc-keep `{entry ,x40})");
         let (scope, _) = run(Scope::initial(), &source).await.unwrap();
         let (scope, _) = run(scope, "(gc)").await.unwrap();
 
@@ -64,7 +64,7 @@ fn collection_keeps_references_from_distinct_versions_and_closures() {
             "(let make (fn (captured) (fn () captured))
                   left-closure (make 'first-capture) right-closure (make 'second-capture)
                   left-list 1 right-list 2 first-map 3 second-map 4 first-capture 5 second-capture 6
-                  prelude {versions left-closure closures right-closure})",
+                  clave-gc-keep {versions left-closure closures right-closure})",
         )
         .await
         .unwrap();

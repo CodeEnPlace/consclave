@@ -71,7 +71,7 @@ r[reader.depth]
 A collection constructs the next root. Hosts retaining a previous root continue to see its bindings. The language guide describes how a program registers a name.
 
 r[eval.gc-registry]
-**Review.** The initial root binds `prelude` to an empty map. `(gc)` is intrinsic and returns the empty list. It requires a map in the root's `prelude` binding and aborts otherwise. Collection retains the registry and traces symbol names in its reachable values, including code, defaults, captured data, and both map keys and values. In-progress global binding groups are protected during their initialization. Active function frames and host objects are outside the registry's reachability roots. An earlier retained root keeps all its original bindings.
+**Review.** The initial root binds `clave-gc-keep` to an empty map. `(gc)` is intrinsic and returns the empty list. It requires a map in the root's `clave-gc-keep` binding and aborts otherwise. Collection retains the registry and traces symbol names in its reachable values, including code, defaults, captured data, and both map keys and values. In-progress global binding groups are protected during their initialization. Active function frames and host objects are outside the registry's reachability roots. An earlier retained root keeps all its original bindings.
 
 r[gc.trace]
 Marking must follow symbol references in both code and data transitively. Sweeping must drop unreachable global bindings from the next root.

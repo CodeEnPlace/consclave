@@ -16,7 +16,7 @@
 | Read or update a collection | `(get m key)`, `(set m key value)`, `(del m key)` | [Work with values](#work-with-values) |
 | Continue after a successful lookup | `(? (get m key) (fn (x) (ok x)))` | [Handle results](#handle-results) |
 | Build code from a template | `(macro (x) (quasiquote (list (unquote x))))` | [Write macros](#write-macros) |
-| Keep globals across a manual collection | Register their symbols in `prelude`, then call `(gc)` | [Keep globals](#keep-globals) |
+| Keep globals across a manual collection | Register their symbols in `clave-gc-keep`, then call `(gc)` | [Keep globals](#keep-globals) |
 
 ## Run a probe
 
@@ -290,7 +290,7 @@ r[primitive.text]
 **Review.** All four text primitives are unary. `string->list` yields the string's Unicode scalar values as numbers. `list->string` yields `(ok string)` when every element represents a Unicode scalar value, or `(error "invalid Unicode scalar value")` otherwise. `string->symbol` uses the string verbatim as the symbol name and faults if it starts with U+0000, the prefix reserved for generated symbols. `symbol->string` returns the symbol name.
 
 r[prelude.library]
-**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, `+`, `map`, `filter`, `reduce`, `reverse`, `get-or`, `string-append`, `length`, `member`, `append`, `car`, and `cdr`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `prelude` to a persistent update.
+**Review.** The supplied prelude exports `do`, `if`, `//`, `?`, `ok`, `error`, `not`, `and`, `or`, `=`, `<`, `>`, `>=`, `+`, `map`, `filter`, `reduce`, `reverse`, `get-or`, `string-append`, `length`, `member`, `append`, `car`, and `cdr`. Its GC registry retains those names and the initial public primitives. Programs can extend the registry by rebinding `clave-gc-keep` to a persistent update.
 
 ## Handle results
 
@@ -377,10 +377,10 @@ r[reader.generated-symbol]
 
 ## Keep globals
 
-The collector starts from the global map named `prelude`. To keep a global named `score`, evaluate `(let next-registry (set prelude 'score 'score))` in one file, then `(let prelude next-registry)` in the next. The first file reads the old registry before the second installs its replacement. After `(gc)`, the registered name still resolves to its current binding.
+The collector starts from the global map named `clave-gc-keep`. To keep a global named `score`, evaluate `(let next-registry (set clave-gc-keep 'score 'score))` in one file, then `(let clave-gc-keep next-registry)` in the next. The first file reads the old registry before the second installs its replacement. After `(gc)`, the registered name still resolves to its current binding.
 
 r[gc.root]
-`(gc)` must invoke mark and sweep manually. It must locate the registry by the fixed name `prelude` in the top-level scope and start marking from that Map. Programs use ordinary persistent Map operations to register entries. A binding reachable through a manually added entry must survive collection.
+`(gc)` must invoke mark and sweep manually. It must locate the registry by the fixed name `clave-gc-keep` in the top-level scope and start marking from that Map. Programs use ordinary persistent Map operations to register entries. A binding reachable through a manually added entry must survive collection.
 
 r[gc.map]
 Marking must visit both keys and values of every reachable Map, including the registry. If a registry entry has symbol key `foo` and symbol value `bar`, the collector must retain both current global bindings and trace their contents. Rebinding either name before collection changes which value the collector traces.

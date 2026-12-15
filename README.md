@@ -11,6 +11,8 @@ cargo build --release --bin clave
 # 50005000
 ```
 
+The checked-in `state.clave` contains the initial bindings from the shipped prelude. For a state file created before the registry rename, run `clave probe <state-file> '(let clave-gc-keep prelude)'` once before collecting.
+
 Pass one expression as a shell argument. On first use, a missing state file starts with the shipped prelude. Each successful probe prints the expression’s result. A change to the root is saved to the same path before the result is printed. An aborted probe leaves the previous file intact. Concurrent probes coordinate through a sibling `.lock` file.
 
 ### Remote sessions
@@ -34,4 +36,4 @@ To round-trip a value from Rust, call `clave_core::write_source(&value)` and pas
 
 Use the [language guide and quick reference](docs/spec/clave.md) for syntax, examples, and primitive contracts. The [engine specification](docs/spec/engine.md) covers embedding, transactions, tail calls, and garbage collection. Both retain Tracey rule IDs and mark draft decisions with **Review**.
 
-To retain a global named `score` when you call `(gc)`, evaluate `(let next-registry (set prelude 'score 'score))`, then `(let prelude next-registry)` as the next top-level form. The separate forms let the first expression read the existing registry before the second rebinds its name.
+To retain a global named `score` when you call `(gc)`, evaluate `(let next-registry (set clave-gc-keep 'score 'score))`, then `(let clave-gc-keep next-registry)` as the next top-level form. The separate forms let the first expression read the existing registry before the second rebinds its name.

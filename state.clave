@@ -1,0 +1,281 @@
+(restore-value
+  ((map 'bindings (ref 1) 'locks ())
+    (map
+      '*
+      *
+      '+
+      (ref 2)
+      '-
+      -
+      '/
+      /
+      '//
+      (ref 3)
+      '<
+      (ref 4)
+      '<=
+      <=
+      '=
+      (ref 5)
+      '>
+      (ref 6)
+      '>=
+      (ref 7)
+      '?
+      (ref 8)
+      'and
+      (ref 9)
+      'append
+      (ref 10)
+      'apply
+      apply
+      'car
+      first
+      'cdr
+      rest
+      'clave-gc-keep
+      (ref 11)
+      'cons
+      cons
+      'del
+      del
+      'do
+      (ref 12)
+      'error
+      (ref 13)
+      'eval
+      eval
+      'false
+      'false
+      'filter
+      (ref 14)
+      'first
+      first
+      'floor
+      floor
+      'gensym
+      gensym
+      'get
+      get
+      'get-or
+      (ref 15)
+      'if
+      (ref 16)
+      'keys
+      keys
+      'length
+      (ref 17)
+      'list
+      list
+      'list->string
+      list->string
+      'macroexpand
+      macroexpand
+      'map
+      (ref 18)
+      'member
+      (ref 19)
+      'nand
+      nand
+      'not
+      (ref 20)
+      'ok
+      (ref 21)
+      'or
+      (ref 22)
+      'print
+      print
+      'read
+      read
+      'reduce
+      (ref 23)
+      'rest
+      rest
+      'reverse
+      (ref 24)
+      'set
+      set
+      'string->list
+      string->list
+      'string->symbol
+      string->symbol
+      'string-append
+      (ref 25)
+      'symbol->string
+      symbol->string
+      'true
+      'true
+      'type-of
+      type-of)
+    (closure 10 '(fn (a b) (- a (- 0 b))) () ())
+    (closure 2 '(macro (comment) '()) () ())
+    (closure 7 '(fn (a b) (not (<= b a))) () ())
+    (closure 6 '(fn (a b) (and (<= a b) (<= b a))) () ())
+    (closure 8 '(fn (a b) (< b a)) () ())
+    (closure 9 '(fn (a b) (<= b a)) () ())
+    (closure
+      20
+      '(macro (result continuation)
+        (let tmp (gensym))
+        `((fn (,tmp)
+          (cond
+            ((,= (,first ,tmp) 'ok) (,continuation (,first (,rest ,tmp))))
+            ('true ,tmp)))
+          ,result))
+      ()
+      ())
+    (closure 4 '(macro (a b) `(cond (,a ,b) (true false))) () ())
+    (closure
+      17
+      '(fn (& lists)
+        (reverse
+          (reduce
+            (fn (reversed values)
+              (reduce (fn (tail value) (cons value tail)) reversed values))
+            '()
+            lists)))
+      ()
+      ())
+    (map "core" (ref 26) "library" (ref 27))
+    (closure 0 '(macro (& forms) `((fn () ,@forms))) () ())
+    (closure 19 '(fn (reason) (list 'error reason)) () ())
+    (closure
+      16
+      '(fn (predicate values)
+        (reverse
+          (reduce
+            (fn (result value)
+              (cond ((predicate value) (cons value result)) (true result)))
+            '()
+            values)))
+      ()
+      ())
+    (closure
+      21
+      '(macro (collection key fallback)
+        (let
+          select
+            (fn (result)
+              (cond
+                ((= (first result) 'ok) (list 'quote (first (rest result))))
+                ('true fallback))))
+        `(,eval (,select (,get ,collection ,key))))
+      ()
+      ())
+    (closure
+      1
+      '(macro (condition consequent alternative)
+        `(cond (,condition ,consequent) ('true ,alternative)))
+      ()
+      ())
+    (closure
+      12
+      '(fn (values) (reduce (fn (size value) (+ size 1)) 0 values))
+      ()
+      ())
+    (closure
+      15
+      '(fn (transform values)
+        (reverse
+          (reduce
+            (fn (result value) (cons (transform value) result))
+            '()
+            values)))
+      ()
+      ())
+    (closure
+      13
+      '(fn (needle values)
+        (cond
+          ((= values '()) false)
+          ((= needle (first values)) values)
+          (true (member needle (rest values)))))
+      ()
+      ())
+    (closure 3 '(fn (x) (nand x x)) () ())
+    (closure 18 '(fn (x) (list 'ok x)) () ())
+    (closure 5 '(macro (a b) `(cond (,a true) (true ,b))) () ())
+    (closure
+      11
+      '(fn (step initial values)
+        (cond
+          ((= values '()) initial)
+          (true (reduce step (step initial (first values)) (rest values)))))
+      ()
+      ())
+    (closure
+      14
+      '(fn (values) (reduce (fn (result value) (cons value result)) '() values))
+      ()
+      ())
+    (closure
+      22
+      '(fn (& strings)
+        (let
+          scalars
+            (reduce
+              (fn (reversed text)
+                (reduce
+                  (fn (tail scalar) (cons scalar tail))
+                  reversed
+                  (string->list text)))
+              '()
+              strings))
+        (? (list->string (reverse scalars)) (fn (text) text)))
+      ()
+      ())
+    (list
+      'true
+      'false
+      'nand
+      '<=
+      'type-of
+      '-
+      '*
+      '/
+      'floor
+      'list
+      'cons
+      'first
+      'rest
+      'get
+      'set
+      'del
+      'keys
+      'string->list
+      'list->string
+      'string->symbol
+      'symbol->string
+      'eval
+      'apply
+      'read
+      'print
+      'macroexpand
+      'gensym)
+    (list
+      'do
+      'if
+      '//
+      'not
+      'and
+      'or
+      '=
+      '<
+      '>
+      '>=
+      '+
+      'reduce
+      'length
+      'member
+      'reverse
+      'map
+      'filter
+      'ok
+      'error
+      '?
+      'get-or
+      'string-append
+      'append
+      'car
+      'cdr))
+  (ref 0))

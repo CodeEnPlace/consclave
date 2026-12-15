@@ -9,6 +9,8 @@ use std::{
     rc::{Rc, Weak},
 };
 
+const GC_REGISTRY: &str = "clave-gc-keep";
+
 #[derive(Clone, Default)]
 struct Root {
     bindings: Bindings,
@@ -117,7 +119,7 @@ impl Scope {
                 ("true".to_owned(), Value::sym("true")),
                 ("false".to_owned(), Value::sym("false")),
             ])
-            .chain([("prelude".to_owned(), Value::Map(OrdMap::new()))]);
+            .chain([(GC_REGISTRY.to_owned(), Value::Map(OrdMap::new()))]);
         Self {
             root: Rc::new(Root {
                 bindings: Bindings {
@@ -283,14 +285,14 @@ impl Scope {
     // r[impl gc.map]
     // r[impl eval.gc-registry]
     pub(super) fn collect(mut self) -> Outcome {
-        let registry = Value::sym("prelude");
+        let registry = Value::sym(GC_REGISTRY);
         let value = self
             .root
             .bindings
             .get(&registry)
             .and_then(|slot| slot.ready());
         let Some(value @ Value::Map(_)) = value else {
-            return Err("gc requires a prelude registry map".into());
+            return Err(format!("gc requires a registry map at {GC_REGISTRY}"));
         };
         let mut marked = OrdSet::unit(registry);
         let mut work = vec![value];
