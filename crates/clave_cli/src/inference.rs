@@ -173,7 +173,7 @@ impl<'a> Turn<'a> {
                     turn.paused = reason == "pause_turn";
                     turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
                 }
-                "thinking" | "usage" | "stream_start" | "stream_delta" => (),
+                "thinking" | "usage" | "stream" | "stream_start" | "stream_delta" => (),
                 _ => return None,
             }
         }
@@ -204,6 +204,18 @@ fn event(id: &str, kind: &str, data: Map) -> Value {
         Value::sym(kind),
         Value::Map(data),
     ])
+}
+
+// The caller has created or validated this stream envelope. Mutating through the persistent
+// vector copies its path while keeping the event identity and all earlier roots intact.
+fn stream_payload(history: &mut Vector<Value>) -> &mut Map {
+    let Some(Value::List(last)) = history.back_mut() else {
+        unreachable!("expected stream event")
+    };
+    let Value::Map(data) = &mut last[3] else {
+        unreachable!("expected stream payload")
+    };
+    data
 }
 
 // r[impl minds.startup]
@@ -452,11 +464,17 @@ pub(crate) async fn next(
             continue;
         };
         if let Some(Value::List(last)) = events.back()
-            && matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
             && let Value::Map(payload) = &last[3]
+            && (matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
+                || (symbol(&last[2]) == Some("stream")
+                    && payload.get(&Value::sym("status")).and_then(symbol) == Some("active")))
             && let Some(request) = payload.get(&Value::sym("request_id"))
         {
             let mut updated = events.clone();
+            if symbol(&last[2]) == Some("stream") {
+                stream_payload(&mut updated)
+                    .insert(Value::sym("status"), Value::sym("interrupted"));
+            }
             updated.push_back(event(
                 &turn.fresh_id(),
                 "finish",
@@ -512,8 +530,12 @@ pub(crate) async fn next(
         let request = string(&turn.fresh_id());
         updated.push_back(event(
             &turn.fresh_id(),
-            "stream_start",
-            map([("request_id", request.clone())]),
+            "stream",
+            map([
+                ("request_id", request.clone()),
+                ("status", Value::sym("active")),
+                ("parts", Value::Map(Map::new())),
+            ]),
         ));
         let checkpoint = |events: &Vector<Value>| {
             scope.clone().with_binding(
@@ -527,16 +549,16 @@ pub(crate) async fn next(
             if delta.is_empty() {
                 return Ok(());
             }
-            updated.push_back(event(
-                &turn.fresh_id(),
-                "stream_delta",
-                map([
-                    ("request_id", request.clone()),
-                    ("channel", Value::sym(channel)),
-                    ("index", Value::num(index as f64)),
-                    ("text", string(delta)),
-                ]),
-            ));
+            let Some(Value::Map(parts)) =
+                stream_payload(&mut updated).get_mut(&Value::sym("parts"))
+            else {
+                unreachable!("new streams have a parts map")
+            };
+            let key = Value::list([Value::sym(channel), Value::num(index as f64)]);
+            let Value::String(part) = parts.entry(key).or_insert_with(|| string("")) else {
+                unreachable!("stream parts contain strings")
+            };
+            part.push_str(delta);
             checkpoint(&updated)
                 .and_then(&mut save)
                 .inspect_err(|e| storage_error = Some(e.clone()))
@@ -548,6 +570,12 @@ pub(crate) async fn next(
         if let Some(error) = storage_error {
             return Err(error);
         }
+        let status = if response.is_ok() {
+            "complete"
+        } else {
+            "provider_error"
+        };
+        stream_payload(&mut updated).insert(Value::sym("status"), Value::sym(status));
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));

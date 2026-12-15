@@ -266,7 +266,8 @@ fn prelude_mind_commands_drive_inference() {
     let history = success(run(&peer, "(get-or minds id '())"));
     assert!(history.contains("model \"echo\""));
     assert!(history.contains(r###"context "## Skills\n- clave: info on the clave language""###));
-    assert_eq!(history.matches("hello from Clave").count(), 2);
+    assert!(history.contains(r#"role user text "hello from Clave""#));
+    assert!(history.contains(r#"role assistant text "hello from Clave""#));
     assert!(history.contains("reason end_turn"));
     assert!(success(run(&peer, r#"(mind/send "notfound" "hello")"#)).starts_with("(error "));
     assert_eq!(success(run(&peer, "(get-or minds id '())")), history);
@@ -358,8 +359,8 @@ fn live_provider(provider: &str, model: &str) {
         .expect("missing tool result")
         + call;
     let reply = &history[result..];
-    assert!(history[..call].contains("channel tool_arguments"));
-    assert!(reply.contains("channel text"));
+    assert!(history[..call].contains("(tool_arguments "));
+    assert!(reply.contains("(text "));
     assert!(reply.contains("status ok"));
     let answer = reply
         .rsplit_once(" statement ")
@@ -400,7 +401,7 @@ fn missing_api_key_closes_only_the_affected_turn() {
     ));
     success(run(&peer, r#"(mind/send remote "hello")"#));
     let failed = success(run(&peer, "(get minds remote)"));
-    assert!(failed.contains("missing OPENAI_API_KEY") && failed.contains("provider_error"));
+    assert!(failed.contains("missing OPENAI_API_KEY") && failed.contains("status provider_error"));
     success(run(&peer, r#"(mind/send local "still serving")"#));
     let completed = success(run(&peer, "(get minds local)"));
     assert!(completed.contains("end_turn"));
@@ -421,7 +422,8 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
     loop {
         let bytes = fs::read(&primary).unwrap();
         let state = std::str::from_utf8(&bytes).unwrap();
-        if state.contains("'stream_delta")
+        if state.contains("'stream ")
+            && state.contains("\"alpha \"")
             && !state.contains("'finish ")
             && !state.contains("'end_turn")
         {
@@ -436,7 +438,29 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
     }
     success(writer.join().unwrap());
     let history = success(run(&peer, "(get minds id)"));
-    assert_eq!(history.matches(" stream_delta ").count(), 3);
+    assert_eq!(history.matches(" stream ").count(), 1);
+    assert!(
+        history.contains("(text 0) \"alpha beta gamma\"") && history.contains("status complete")
+    );
+    let identity = history
+        .split_once(" stream ")
+        .unwrap()
+        .0
+        .rsplit_once('(')
+        .unwrap()
+        .1
+        .to_owned();
+    let partial = success(
+        Command::new(CLAVE)
+            .arg("probe")
+            .arg(&interrupted)
+            .arg("(get minds id)")
+            .output()
+            .unwrap(),
+    );
+    assert!(partial.contains(&identity) && partial.contains("status active"));
+    assert!(partial.contains("(text 0) \"alpha \""));
+
     assert!(
         history.contains("reason end_turn")
             && history.contains("role assistant text \"alpha beta gamma\"")
@@ -444,6 +468,32 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
     drop(server);
     let (_server, peer) = start(&interrupted);
     let history = success(run(&peer, "(get minds id)"));
-    assert!(history.contains("stream_delta") && history.contains("reason interrupted"));
+    assert!(history.contains("status interrupted") && history.contains("reason interrupted"));
+    assert_eq!(history.matches(" stream ").count(), 1);
+    assert!(history.contains(&identity) && history.contains("(text 0) \"alpha \""));
     assert!(!history.contains("role assistant"));
+}
+
+#[test]
+fn restart_preserves_legacy_fragment_events_and_closes_their_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let seed = r#"(let minds '{"legacy01" (
+        ("config01" "2026-01-01T00:00:00Z" configure {provider "test" model "echo" thinking_level none})
+        ("user0001" "2026-01-01T00:00:01Z" statement {role user text "hello"})
+        ("start001" "2026-01-01T00:00:02Z" stream_start {request_id "request1"})
+        ("delta001" "2026-01-01T00:00:03Z" stream_delta {request_id "request1" channel text index 0 text "hel"}))})"#;
+    success(
+        Command::new(CLAVE)
+            .arg("probe")
+            .arg(&state)
+            .arg(seed)
+            .output()
+            .unwrap(),
+    );
+    let (_server, peer) = start(&state);
+    let history = success(run(&peer, "minds"));
+    assert!(history.contains("reason interrupted") && history.contains("text \"hel\""));
+    assert_eq!(history.matches(" stream_delta ").count(), 1);
+    assert!(!history.contains(" stream "));
 }
