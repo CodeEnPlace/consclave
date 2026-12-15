@@ -178,6 +178,7 @@ impl Store {
         }
         let (candidate, result) = eval::run(self.root.clone(), source).await.map_err(tagged)?;
         if !self.persisted || !self.root.same_root(&candidate) {
+            crate::inference::protect_tool_history(&self.root, &candidate).map_err(tagged)?;
             self.save(candidate).map_err(tagged)?;
         }
         Ok(print(&result))

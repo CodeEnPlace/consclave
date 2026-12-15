@@ -429,3 +429,16 @@ Read the log with `clave run 'minds'`. The server appends an assistant statement
          {role user text "hello again"})))))
 (let minds next-minds)
 ```
+
+### Evaluating Clave inside a mind
+
+A mind can call the `clave` tool with one S-expression as its `source`. It reads and writes the shared globals. Inspect the mind history to see the original source and the saved result of each invocation. With the local test provider, choose model `"tool"` to send source directly. Its `(calls "source" ...)` message format requests a batch.
+
+```lisp
+(let demo (mind/new "tool"))
+(mind/send demo (print '(calls "(cond ((let x 1) x))" "x"
+                               "(cond ((let saved x) (cond ((let x (+ saved 1)) x))))" "x")))
+(get minds demo)
+```
+
+Submit the forms separately. The four calls return `1 1 2 2`. Each `cond` selects `x` after its binding has been installed. The temporary `saved` binding reads the earlier value of `x` before rebinding it.

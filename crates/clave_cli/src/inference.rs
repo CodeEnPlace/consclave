@@ -1,9 +1,12 @@
 //! Provider calls live outside Lisp evaluation. Each completed request becomes one durable root update.
+mod tool;
 use chrono::{DateTime, SecondsFormat, Utc};
 use clave_core::{Outcome, Scope, Value, evaluate};
 use futures::future::LocalBoxFuture;
 use im::{OrdMap, Vector};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
+use tool::Call;
+pub(crate) use tool::protect as protect_tool_history;
 
 type Map = OrdMap<Value, Value>;
 
@@ -38,12 +41,24 @@ fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Message<'a> {
+    Text(&'a str, &'a str),
+    Call(Call<'a>),
+    Result {
+        call: Call<'a>,
+        status: &'a str,
+        output: &'a str,
+    },
+}
+
 #[derive(Default)]
 struct Turn<'a> {
     provider: Option<&'a str>,
     model: Option<&'a str>,
     thinking_level: Option<&'a str>,
-    statements: Vec<(&'a str, &'a str)>,
+    messages: Vec<Message<'a>>,
+    calls: VecDeque<Call<'a>>,
     startup: Option<(&'a str, &'a str)>,
     pending: bool,
     paused: bool,
@@ -90,7 +105,8 @@ impl<'a> Turn<'a> {
                 }
                 "statement" => {
                     let role = symbol(field("role")?)?;
-                    turn.statements.push((role, text(field("text")?)?));
+                    turn.messages
+                        .push(Message::Text(role, text(field("text")?)?));
                     match role {
                         "user" => {
                             turn.pending = true;
@@ -101,9 +117,39 @@ impl<'a> Turn<'a> {
                         _ => return None,
                     }
                 }
+                "tool_call" => {
+                    if text(field("tool")?)? != tool::CLAVE.name {
+                        return None;
+                    }
+                    let call = Call {
+                        id,
+                        request_id: text(field("request_id")?)?,
+                        source: text(field("source")?)?,
+                    };
+                    turn.calls.push_back(call);
+                    turn.messages.push(Message::Call(call));
+                }
+                "tool_result" => {
+                    let call = turn.calls.pop_front()?;
+                    if text(field("call_id")?)? != call.id
+                        || text(field("request_id")?)? != call.request_id
+                    {
+                        return None;
+                    }
+                    let status = symbol(field("status")?)?;
+                    if !matches!(status, "ok" | "error") {
+                        return None;
+                    }
+                    turn.messages.push(Message::Result {
+                        call,
+                        status,
+                        output: text(field("output")?)?,
+                    });
+                }
                 "finish" => {
-                    turn.paused = symbol(field("reason")?)? == "pause_turn";
-                    turn.pending = turn.paused;
+                    let reason = symbol(field("reason")?)?;
+                    turn.paused = reason == "pause_turn";
+                    turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
                 }
                 "thinking" | "usage" => (),
                 _ => return None,
@@ -246,7 +292,8 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
 }
 
 struct Request<'a> {
-    messages: Vec<(&'a str, &'a str)>,
+    messages: Vec<Message<'a>>,
+    tools: &'static [tool::ToolDefinition],
     model: Option<&'a str>,
     thinking_level: Option<&'a str>,
     paused: bool,
@@ -255,13 +302,14 @@ struct Request<'a> {
 // r[impl minds.startup]
 impl<'a> Request<'a> {
     fn new(turn: &Turn<'a>, system: &'a str, context: &'a str) -> Self {
-        let mut messages = vec![("system", system)];
+        let mut messages = vec![Message::Text("system", system)];
         if !context.is_empty() {
-            messages.push(("user", context));
+            messages.push(Message::Text("user", context));
         }
-        messages.extend_from_slice(&turn.statements);
+        messages.extend_from_slice(&turn.messages);
         Self {
             messages,
+            tools: &[tool::CLAVE],
             model: turn.model,
             thinking_level: turn.thinking_level,
             paused: turn.paused,
@@ -270,6 +318,7 @@ impl<'a> Request<'a> {
 }
 
 struct Response {
+    calls: Vec<String>,
     summary: Option<String>,
     answer: Option<String>,
     usage: Map,
@@ -287,14 +336,20 @@ struct TestProvider;
 impl InferenceProvider for TestProvider {
     async fn infer(&self, turn: &Request<'_>) -> Response {
         let pause = turn.model == Some("pause-once") && !turn.paused;
-        let prompt = turn.messages.iter().rev().find(|(role, _)| *role == "user");
+        let prompt = turn.messages.iter().rev().find_map(|m| match m {
+            Message::Text("user", prompt) => Some(*prompt),
+            _ => None,
+        });
+        let (calls, answer) = if turn.model == Some("tool") && turn.tools.contains(&tool::CLAVE) {
+            tool::test_response(&turn.messages)
+        } else {
+            (vec![], prompt.filter(|_| !pause).map(str::to_owned))
+        };
+        let tool_use = !calls.is_empty();
         Response {
             summary: (turn.thinking_level != Some("none")).then(|| "Test provider echo.".into()),
-            answer: if pause {
-                None
-            } else {
-                prompt.map(|(_, text)| (*text).into())
-            },
+            calls,
+            answer,
             usage: map([(
                 "cost",
                 Value::Map(map([
@@ -303,8 +358,20 @@ impl InferenceProvider for TestProvider {
                     ("source", Value::sym("reported")),
                 ])),
             )]),
-            reason: if pause { "pause_turn" } else { "end_turn" },
-            raw_reason: if pause { "pause" } else { "stop" },
+            reason: if tool_use {
+                "tool_use"
+            } else if pause {
+                "pause_turn"
+            } else {
+                "end_turn"
+            },
+            raw_reason: if tool_use {
+                "tool_calls"
+            } else if pause {
+                "pause"
+            } else {
+                "stop"
+            },
         }
     }
 }
@@ -317,6 +384,9 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
     let Some(Value::Map(minds)) = scope.global("minds") else {
         return Ok(None);
     };
+    if let Some(next) = tool::next(scope, &minds).await? {
+        return Ok(Some(next));
+    }
     for (id, history) in &minds {
         let Value::List(events) = history else {
             continue;
@@ -330,7 +400,10 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
         if !turn.pending
             || turn.model.is_none()
             || turn.thinking_level.is_none()
-            || !turn.statements.iter().any(|(role, _)| *role == "user")
+            || !turn
+                .messages
+                .iter()
+                .any(|m| matches!(m, Message::Text("user", _)))
         {
             continue;
         }
@@ -379,6 +452,15 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
                 ]),
             );
         }
+        for source in response.calls {
+            append(
+                "tool_call",
+                map([
+                    ("tool", string(tool::CLAVE.name)),
+                    ("source", Value::String(source)),
+                ]),
+            );
+        }
         append("usage", response.usage);
         append(
             "finish",
@@ -404,24 +486,27 @@ mod tests {
     #[test]
     fn provider_request_places_project_context_before_conversation() {
         let turn = Turn {
-            statements: vec![("user", "question"), ("assistant", "answer")],
+            messages: vec![
+                Message::Text("user", "question"),
+                Message::Text("assistant", "answer"),
+            ],
             ..Turn::default()
         };
         assert_eq!(
             Request::new(&turn, "policy", "project").messages,
             [
-                ("system", "policy"),
-                ("user", "project"),
-                ("user", "question"),
-                ("assistant", "answer")
+                Message::Text("system", "policy"),
+                Message::Text("user", "project"),
+                Message::Text("user", "question"),
+                Message::Text("assistant", "answer")
             ]
         );
         assert_eq!(
             Request::new(&turn, "policy", "").messages,
             [
-                ("system", "policy"),
-                ("user", "question"),
-                ("assistant", "answer")
+                Message::Text("system", "policy"),
+                Message::Text("user", "question"),
+                Message::Text("assistant", "answer")
             ]
         );
     }

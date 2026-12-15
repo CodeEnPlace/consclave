@@ -82,3 +82,71 @@ fn corrupt_or_missing_primary_names_the_newest_valid_backup_without_restoring() 
         }
     });
 }
+
+// r[verify minds.tool]
+#[test]
+fn interrupted_batch_resumes_at_first_uncommitted_call() {
+    block_on(async {
+        let dir = tempdir().unwrap();
+        let state = dir.path().join("state");
+        let mut store = Store::open(&state).await.unwrap();
+        store
+            .eval("(let x 0 id (mind/new \"tool\"))")
+            .await
+            .unwrap();
+        let batch = r#"(calls "(cond ((let old x) (cond ((let x (+ old 1)) x))))"
+                "(cond ((let y 8) y))" "(let partial 77 fault missing)" "(let minds {})" "(lock minds)" "x")"#;
+        let message = print(&Value::String(batch.into()));
+        store
+            .eval(&format!("(mind/send id {message})"))
+            .await
+            .unwrap();
+        // Persist the provider response. All six calls now exist, with zero results.
+        let queued = crate::inference::next(store.root()).await.unwrap().unwrap();
+        store.save(queued).unwrap();
+        let history = store.eval("(get minds id)").await.unwrap();
+        assert_eq!(history.matches(" tool_call ").count(), 6);
+        assert!(!history.contains(" tool_result "));
+        assert!(store.eval("(let minds {})").await.is_err());
+
+        let first = crate::inference::next(store.root()).await.unwrap().unwrap();
+        store.save(first).unwrap();
+        assert_eq!(store.eval("x").await.unwrap(), "1");
+        drop(store);
+
+        let mut store = Store::open(&state).await.unwrap();
+        let archive = state.with_added_extension("snapshots");
+        let saved_archive = dir.path().join("previous");
+        fs::rename(&archive, &saved_archive).unwrap();
+        fs::write(&archive, "blocked").unwrap();
+        let primary = fs::read(&state).unwrap();
+        assert!(store.infer_until_idle().await.is_err());
+        assert_eq!(fs::read(&state).unwrap(), primary);
+        assert_eq!(
+            store
+                .eval("(get minds id)")
+                .await
+                .unwrap()
+                .matches(" tool_result ")
+                .count(),
+            1
+        );
+        assert!(store.eval("y").await.is_err());
+        fs::remove_file(&archive).unwrap();
+        fs::rename(saved_archive, archive).unwrap();
+        store.infer_until_idle().await.unwrap();
+        assert_eq!(store.eval("x").await.unwrap(), "1");
+        assert_eq!(store.eval("y").await.unwrap(), "8");
+        assert!(store.eval("partial").await.is_err());
+        let history = store.eval("(get minds id)").await.unwrap();
+        assert_eq!(history.matches(" tool_result ").count(), 6);
+        assert_eq!(history.matches("status error").count(), 3);
+        assert!(history.contains("reason end_turn"));
+        assert!(
+            crate::inference::next(store.root())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    });
+}

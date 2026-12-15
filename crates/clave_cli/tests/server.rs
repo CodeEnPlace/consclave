@@ -302,3 +302,27 @@ fn minds_snapshot_the_system_and_startup_text_at_creation() {
     assert_eq!(completed.matches(" startup ").count(), 1);
     assert!(completed.contains("reason end_turn"));
 }
+
+// r[verify minds.tool]
+#[test]
+fn clave_calls_commit_in_order_and_replay_results_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (server, peer) = start(&state);
+    success(run(&peer, "(let id (mind/new \"tool\"))"));
+    let batch = r#"(calls "(cond ((let x 1) x))" "x" "(cond ((let saved x) (cond ((let x (+ saved 1)) x))))" "x")"#;
+    let msg = clave_core::print(&clave_core::Value::String(batch.into()));
+    success(run(&peer, &format!("(mind/send id {msg})")));
+    assert_eq!(success(run(&peer, "x")), "2\n");
+    let history = success(run(&peer, "(get minds id)"));
+    assert_eq!(history.matches(" tool_call ").count(), 4);
+    assert_eq!(history.matches(" tool_result ").count(), 4);
+    assert!(history.contains("text \"1 1 2 2\""));
+    drop(server);
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "(get minds id)")), history);
+    success(run(&peer, r#"(mind/send id "x")"#));
+    let second = success(run(&peer, "(get minds id)"));
+    assert_eq!(second.matches(" tool_result ").count(), 5);
+    assert!(second.contains("text \"1 1 2 2\""));
+}
