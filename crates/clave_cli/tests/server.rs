@@ -216,6 +216,9 @@ fn server_drains_pending_minds_and_restarts_at_rest() {
         };
         assert!(ids.insert(id) && id.len() == 8);
         chrono::DateTime::parse_from_rfc3339(at).unwrap();
+        if kind == "startup" {
+            continue;
+        }
         let request = &payload[&clave_core::Value::sym("request_id")];
         if let Some(expected) = active {
             assert_eq!(request, expected);
@@ -262,4 +265,36 @@ fn prelude_mind_commands_drive_inference() {
     assert!(history.contains("reason end_turn"));
     assert!(success(run(&peer, r#"(mind/send "notfound" "hello")"#)).starts_with("(error "));
     assert_eq!(success(run(&peer, "(get-or minds id '())")), history);
+}
+
+// r[verify minds.startup]
+#[test]
+fn minds_snapshot_the_system_and_startup_text_at_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, peer) = start(&dir.path().join("state"));
+    assert_eq!(
+        success(run(&peer, "SYSTEM.md")),
+        "\"minimal system prompt\"\n"
+    );
+    assert_eq!(success(run(&peer, "(mind/on-startup)")), "\"\"\n");
+    success(run(
+        &peer,
+        r#"(let id (mind/new) SYSTEM.md "system one" project "follow the tests"
+        mind/on-startup (fn () project))"#,
+    ));
+    let initial = success(run(&peer, "(get minds id)"));
+    assert!(initial.contains("system \"system one\""));
+    assert!(initial.contains("context \"follow the tests\""));
+    assert!(!initial.contains(" usage "));
+    success(run(&peer, "(let mind/on-startup (fn () 12))"));
+    let rejected = run(&peer, "(mind/new)");
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("must return a string"));
+    assert_eq!(success(run(&peer, "(length (keys minds))")), "1\n");
+    drop(server);
+    let (_server, peer) = start(&dir.path().join("state"));
+    success(run(&peer, r#"(mind/send id "hello")"#));
+    let completed = success(run(&peer, "(get minds id)"));
+    assert_eq!(completed.matches(" startup ").count(), 1);
+    assert!(completed.contains("reason end_turn"));
 }

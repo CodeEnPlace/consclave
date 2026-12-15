@@ -23,6 +23,8 @@
       (ref 7)
       '?
       (ref 8)
+      'SYSTEM.md
+      "minimal system prompt"
       'and
       (ref 9)
       'append
@@ -77,30 +79,32 @@
       (ref 19)
       'mind/new
       (ref 20)
+      'mind/on-startup
+      (ref 21)
       'mind/record
       mind/record
       'mind/send
-      (ref 21)
+      (ref 22)
       'minds
       {}
       'nand
       nand
       'not
-      (ref 22)
-      'ok
       (ref 23)
-      'or
+      'ok
       (ref 24)
+      'or
+      (ref 25)
       'print
       print
       'read
       read
       'reduce
-      (ref 25)
+      (ref 26)
       'rest
       rest
       'reverse
-      (ref 26)
+      (ref 27)
       'set
       set
       'string->list
@@ -108,7 +112,7 @@
       'string->symbol
       string->symbol
       'string-append
-      (ref 27)
+      (ref 28)
       'symbol->string
       symbol->string
       'true
@@ -144,7 +148,7 @@
             lists)))
       ()
       ())
-    (map "core" (ref 28) "library" (ref 29) "state" (ref 30))
+    (map "core" (ref 29) "library" (ref 30) "state" (ref 31))
     (closure 0 '(macro (& forms) `((fn () ,@forms))) () ())
     (closure 19 '(fn (reason) (list 'error reason)) () ())
     (closure
@@ -200,8 +204,14 @@
           (true (member needle (rest values)))))
       ()
       ())
-    (closure 23 '(fn ((model "echo")) (mind/record 'configure model)) () ())
-    (closure 24 '(fn (id msg) (mind/record 'statement id msg)) () ())
+    (closure
+      24
+      '(fn ((model "echo"))
+        (mind/record 'configure model SYSTEM.md mind/on-startup))
+      ()
+      ())
+    (closure 23 '(fn () "") () ())
+    (closure 25 '(fn (id msg) (mind/record 'statement id msg)) () ())
     (closure 3 '(fn (x) (nand x x)) () ())
     (closure 18 '(fn (x) (list 'ok x)) () ())
     (closure 5 '(macro (a b) `(cond (,a true) (true ,b))) () ())
@@ -288,5 +298,5 @@
       'append
       'car
       'cdr)
-    (list 'minds 'mind/new 'mind/send))
+    (list 'minds 'mind/new 'mind/send 'SYSTEM.md 'mind/on-startup))
   (ref 0))

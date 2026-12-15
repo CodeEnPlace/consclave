@@ -44,6 +44,7 @@ struct Turn<'a> {
     model: Option<&'a str>,
     thinking_level: Option<&'a str>,
     statements: Vec<(&'a str, &'a str)>,
+    startup: Option<(&'a str, &'a str)>,
     pending: bool,
     paused: bool,
     ids: HashSet<String>,
@@ -83,6 +84,9 @@ impl<'a> Turn<'a> {
                     if let Some(v) = field("thinking_level") {
                         turn.thinking_level = Some(symbol(v)?);
                     }
+                }
+                "startup" if turn.startup.is_none() => {
+                    turn.startup = Some((text(field("system")?)?, text(field("context")?)?));
                 }
                 "statement" => {
                     let role = symbol(field("role")?)?;
@@ -134,6 +138,40 @@ fn event(id: &str, kind: &str, data: Map) -> Value {
     ])
 }
 
+// r[impl minds.startup]
+async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, String> {
+    let (system, hook) = match bindings {
+        [system, hook] => (system.clone(), Some(hook.clone())),
+        // Earlier preludes and hand-built histories supply no captured bindings.
+        [] => (
+            scope
+                .global("SYSTEM.md")
+                .unwrap_or_else(|| string("minimal system prompt")),
+            scope.global("mind/on-startup"),
+        ),
+        _ => return Err("expected a system prompt and a startup function".into()),
+    };
+    if !matches!(system, Value::String(_)) {
+        return Err("SYSTEM.md must be a string".into());
+    }
+    let context = match hook {
+        None => string(""),
+        Some(Value::Function(f)) if !f.is_macro() => {
+            let (_, value) = evaluate(scope.clone(), Value::list([Value::Function(f)])).await?;
+            if !matches!(value, Value::String(_)) {
+                return Err("mind/on-startup must return a string".into());
+            }
+            value
+        }
+        _ => return Err("mind/on-startup must be a function".into()),
+    };
+    Ok(event(
+        id,
+        "startup",
+        map([("system", system), ("context", context)]),
+    ))
+}
+
 pub(crate) fn host() -> Result<Scope, String> {
     Scope::initial().with_binding("mind/record", Value::Native("mind/record".into(), record))
 }
@@ -152,15 +190,16 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
         };
         let failed = |reason| Value::list([Value::sym("error"), string(reason)]);
         let (id, history, result) = match args.as_slice() {
-            [Value::Symbol(kind), Value::String(model)] if kind == "configure" => {
+            [Value::Symbol(kind), Value::String(model), bindings @ ..] if kind == "configure" => {
                 let id = loop {
                     let id = string(&random_id());
                     if !minds.contains_key(&id) {
                         break id;
                     }
                 };
+                let mut turn = Turn::default();
                 let config = event(
-                    &random_id(),
+                    &turn.fresh_id(),
                     "configure",
                     map([
                         ("provider", string("test")),
@@ -168,7 +207,9 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                         ("thinking_level", Value::sym("none")),
                     ]),
                 );
-                (id.clone(), Vector::unit(config), id)
+                let mut history = Vector::unit(config);
+                history.push_back(startup(&scope, &turn.fresh_id(), bindings).await?);
+                (id.clone(), history, id)
             }
             [
                 Value::Symbol(kind),
@@ -204,6 +245,30 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
     })
 }
 
+struct Request<'a> {
+    messages: Vec<(&'a str, &'a str)>,
+    model: Option<&'a str>,
+    thinking_level: Option<&'a str>,
+    paused: bool,
+}
+
+// r[impl minds.startup]
+impl<'a> Request<'a> {
+    fn new(turn: &Turn<'a>, system: &'a str, context: &'a str) -> Self {
+        let mut messages = vec![("system", system)];
+        if !context.is_empty() {
+            messages.push(("user", context));
+        }
+        messages.extend_from_slice(&turn.statements);
+        Self {
+            messages,
+            model: turn.model,
+            thinking_level: turn.thinking_level,
+            paused: turn.paused,
+        }
+    }
+}
+
 struct Response {
     summary: Option<String>,
     answer: Option<String>,
@@ -214,19 +279,15 @@ struct Response {
 
 // r[impl minds.provider]
 trait InferenceProvider {
-    async fn infer(&self, turn: &Turn<'_>) -> Response;
+    async fn infer(&self, turn: &Request<'_>) -> Response;
 }
 
 struct TestProvider;
 
 impl InferenceProvider for TestProvider {
-    async fn infer(&self, turn: &Turn<'_>) -> Response {
+    async fn infer(&self, turn: &Request<'_>) -> Response {
         let pause = turn.model == Some("pause-once") && !turn.paused;
-        let prompt = turn
-            .statements
-            .iter()
-            .rev()
-            .find(|(role, _)| *role == "user");
+        let prompt = turn.messages.iter().rev().find(|(role, _)| *role == "user");
         Response {
             summary: (turn.thinking_level != Some("none")).then(|| "Test provider echo.".into()),
             answer: if pause {
@@ -273,12 +334,35 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
         {
             continue;
         }
-        let response = match turn.provider {
-            Some("test") => TestProvider.infer(&turn).await,
-            _ => continue,
-        };
-        let request = string(&turn.fresh_id());
+        if turn.provider != Some("test") {
+            continue;
+        }
         let mut updated = events.clone();
+        let Some((system, context)) = turn.startup else {
+            let event_id = turn.fresh_id();
+            let initial = startup(scope, &event_id, &[])
+                .await
+                .unwrap_or_else(|reason| {
+                    event(
+                        &event_id,
+                        "finish",
+                        map([
+                            ("reason", Value::sym("startup_error")),
+                            ("detail", Value::String(reason)),
+                        ]),
+                    )
+                });
+            updated.push_back(initial);
+            let minds = minds.update(id.clone(), Value::List(updated));
+            return scope
+                .clone()
+                .with_binding("minds", Value::Map(minds))
+                .map(Some);
+        };
+        let response = TestProvider
+            .infer(&Request::new(&turn, system, context))
+            .await;
+        let request = string(&turn.fresh_id());
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));
@@ -310,4 +394,35 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
             .map(Some);
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify minds.startup]
+    #[test]
+    fn provider_request_places_project_context_before_conversation() {
+        let turn = Turn {
+            statements: vec![("user", "question"), ("assistant", "answer")],
+            ..Turn::default()
+        };
+        assert_eq!(
+            Request::new(&turn, "policy", "project").messages,
+            [
+                ("system", "policy"),
+                ("user", "project"),
+                ("user", "question"),
+                ("assistant", "answer")
+            ]
+        );
+        assert_eq!(
+            Request::new(&turn, "policy", "").messages,
+            [
+                ("system", "policy"),
+                ("user", "question"),
+                ("assistant", "answer")
+            ]
+        );
+    }
 }

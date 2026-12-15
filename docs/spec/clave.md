@@ -390,6 +390,13 @@ Marking must visit both keys and values of every reachable Map, including the re
 r[minds.commands]
 Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
 
+Set the defaults for new minds by rebinding the system prompt and project instructions. The hook takes zero arguments and must return a string. Both texts are captured at creation, so existing minds keep their original instructions. The bundled system prompt is `"minimal system prompt"`. The hook initially returns `""`.
+
+```lisp
+(let SYSTEM.md "You help maintain this codebase."
+     mind/on-startup (fn () "Run the integration tests before reporting success."))
+```
+
 Run the following expressions as separate `clave run` calls to create a mind, send a message, and inspect the completed turn.
 
 ```lisp
