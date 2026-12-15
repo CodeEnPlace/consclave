@@ -80,7 +80,7 @@
           (string-append "\n- " (symbol->string name) ": " (get-or entry 'description ""))))
     (apply string-append (cons "## Skills" (map bullet (keys skills)))))
   ; r[impl minds.commands]
-  mind/new (fn ((model "echo")) (mind/record 'configure model SYSTEM.md mind/on-startup))
+  mind/new (fn ((model "echo") (provider "test")) (mind/record 'configure model SYSTEM.md mind/on-startup provider))
   mind/send (fn (id msg) (mind/record 'statement id msg))
   minds {}
   clave-gc-keep '{"state" (minds mind/new mind/send SYSTEM.md mind/on-startup skills) "core" (true false nand <= type-of - * / floor list cons first rest get set del keys

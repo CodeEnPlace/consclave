@@ -1,4 +1,5 @@
 //! Provider calls live outside Lisp evaluation. Each completed request becomes one durable root update.
+mod remote;
 mod tool;
 use chrono::{DateTime, SecondsFormat, Utc};
 use clave_core::{Outcome, Scope, Value, evaluate};
@@ -44,6 +45,11 @@ fn valid_id(s: &str) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Message<'a> {
     Text(&'a str, &'a str),
+    Replay {
+        provider: &'a str,
+        data: &'a str,
+        count: usize,
+    },
     Call(Call<'a>),
     Result {
         call: Call<'a>,
@@ -69,6 +75,8 @@ struct Turn<'a> {
 impl<'a> Turn<'a> {
     fn read(events: &'a Vector<Value>) -> Option<Self> {
         let mut turn = Self::default();
+        let mut last_request = None;
+        let mut response_start = 0;
         for value in events {
             let Value::List(event) = value else {
                 return None;
@@ -85,6 +93,11 @@ impl<'a> Turn<'a> {
                 return None;
             };
             let field = |name| data.get(&Value::sym(name));
+            let request = field("request_id").and_then(text);
+            if last_request != request {
+                response_start = turn.messages.len();
+                last_request = request;
+            }
             if let Some(id) = field("request_id") {
                 turn.ids.insert(text(id)?.into());
             }
@@ -123,6 +136,7 @@ impl<'a> Turn<'a> {
                     }
                     let call = Call {
                         id,
+                        wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
                         request_id: text(field("request_id")?)?,
                         source: text(field("source")?)?,
                     };
@@ -147,6 +161,14 @@ impl<'a> Turn<'a> {
                     });
                 }
                 "finish" => {
+                    if let Some(data) = field("replay").and_then(text) {
+                        let count = turn.messages.len() - response_start;
+                        turn.messages.push(Message::Replay {
+                            provider: text(field("replay_provider")?)?,
+                            data,
+                            count,
+                        });
+                    }
                     let reason = symbol(field("reason")?)?;
                     turn.paused = reason == "pause_turn";
                     turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
@@ -244,11 +266,15 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                     }
                 };
                 let mut turn = Turn::default();
+                let (provider, bindings) = match bindings {
+                    [_, _, Value::String(provider)] => (provider.as_str(), &bindings[..2]),
+                    _ => ("test", bindings),
+                };
                 let config = event(
                     &turn.fresh_id(),
                     "configure",
                     map([
-                        ("provider", string("test")),
+                        ("provider", string(provider)),
                         ("model", string(model)),
                         ("thinking_level", Value::sym("none")),
                     ]),
@@ -323,18 +349,20 @@ struct Response {
     answer: Option<String>,
     usage: Map,
     reason: &'static str,
-    raw_reason: &'static str,
+    raw_reason: String,
+    wire_ids: Vec<String>,
+    replay: Option<String>,
 }
 
 // r[impl minds.provider]
 trait InferenceProvider {
-    async fn infer(&self, turn: &Request<'_>) -> Response;
+    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String>;
 }
 
 struct TestProvider;
 
 impl InferenceProvider for TestProvider {
-    async fn infer(&self, turn: &Request<'_>) -> Response {
+    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String> {
         let pause = turn.model == Some("pause-once") && !turn.paused;
         let prompt = turn.messages.iter().rev().find_map(|m| match m {
             Message::Text("user", prompt) => Some(*prompt),
@@ -346,7 +374,9 @@ impl InferenceProvider for TestProvider {
             (vec![], prompt.filter(|_| !pause).map(str::to_owned))
         };
         let tool_use = !calls.is_empty();
-        Response {
+        Ok(Response {
+            wire_ids: Vec::new(),
+            replay: None,
             summary: (turn.thinking_level != Some("none")).then(|| "Test provider echo.".into()),
             calls,
             answer,
@@ -371,8 +401,9 @@ impl InferenceProvider for TestProvider {
                 "pause"
             } else {
                 "stop"
-            },
-        }
+            }
+            .into(),
+        })
     }
 }
 
@@ -407,7 +438,8 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
         {
             continue;
         }
-        if turn.provider != Some("test") {
+        let remote = turn.provider.and_then(remote::Provider::named);
+        if turn.provider != Some("test") && remote.is_none() {
             continue;
         }
         let mut updated = events.clone();
@@ -432,43 +464,63 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
                 .with_binding("minds", Value::Map(minds))
                 .map(Some);
         };
-        let response = TestProvider
-            .infer(&Request::new(&turn, system, context))
-            .await;
+        let input = Request::new(&turn, system, context);
+        let response = match remote {
+            Some(provider) => provider.infer(&input).await,
+            None => TestProvider.infer(&input).await,
+        };
         let request = string(&turn.fresh_id());
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));
         };
-        if let Some(summary) = response.summary {
-            append("thinking", map([("text", Value::String(summary))]));
-        }
-        if let Some(answer) = response.answer {
-            append(
-                "statement",
+        match response {
+            Err(error) => append(
+                "finish",
                 map([
-                    ("role", Value::sym("assistant")),
-                    ("text", Value::String(answer)),
+                    ("reason", Value::sym("provider_error")),
+                    ("detail", string(&error)),
                 ]),
-            );
+            ),
+            Ok(response) => {
+                if let Some(summary) = response.summary {
+                    append("thinking", map([("text", Value::String(summary))]));
+                }
+                if let Some(answer) = response.answer {
+                    append(
+                        "statement",
+                        map([
+                            ("role", Value::sym("assistant")),
+                            ("text", Value::String(answer)),
+                        ]),
+                    );
+                }
+                let mut ids = response.wire_ids.into_iter();
+                for source in response.calls {
+                    let mut data = map([
+                        ("tool", string(tool::CLAVE.name)),
+                        ("source", Value::String(source)),
+                    ]);
+                    if let Some(id) = ids.next() {
+                        data.insert(Value::sym("provider_call_id"), string(&id));
+                    }
+                    append("tool_call", data);
+                }
+                append("usage", response.usage);
+                let mut finish = map([
+                    ("reason", Value::sym(response.reason)),
+                    ("raw_reason", string(&response.raw_reason)),
+                ]);
+                if let Some(replay) = response.replay {
+                    finish.insert(Value::sym("replay"), Value::String(replay));
+                    finish.insert(
+                        Value::sym("replay_provider"),
+                        string(remote.unwrap().name()),
+                    );
+                }
+                append("finish", finish);
+            }
         }
-        for source in response.calls {
-            append(
-                "tool_call",
-                map([
-                    ("tool", string(tool::CLAVE.name)),
-                    ("source", Value::String(source)),
-                ]),
-            );
-        }
-        append("usage", response.usage);
-        append(
-            "finish",
-            map([
-                ("reason", Value::sym(response.reason)),
-                ("raw_reason", string(response.raw_reason)),
-            ]),
-        );
         let minds = minds.update(id.clone(), Value::List(updated));
         return scope
             .clone()

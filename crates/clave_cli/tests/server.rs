@@ -20,8 +20,12 @@ impl Drop for Server {
 }
 
 fn start(state: &Path) -> (Server, String) {
+    start_with(state, Command::new(CLAVE))
+}
+
+fn start_with(state: &Path, mut command: Command) -> (Server, String) {
     let mut server = Server(
-        Command::new(CLAVE)
+        command
             .arg("serve")
             .arg(state)
             .stdout(Stdio::piped())
@@ -325,4 +329,78 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
     let second = success(run(&peer, "(get minds id)"));
     assert_eq!(second.matches(" tool_result ").count(), 5);
     assert!(second.contains("text \"1 1 2 2\""));
+}
+
+// r[verify minds.remote]
+fn live_provider(provider: &str, model: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, peer) = start(&dir.path().join("state"));
+    let seed = r#"(let SYSTEM.md "Your final answer must include marker ORCHID." mind/on-startup (fn () "Use the clave tool to evaluate exactly the symbol fixture-token before answering. Include its returned string in the final reply.") fixture-token "hazel-7359")"#;
+    success(run(&peer, seed));
+    success(run(
+        &peer,
+        &format!(r#"(let subject (mind/new "{model}" "{provider}"))"#),
+    ));
+    success(run(
+        &peer,
+        r#"(mind/send subject "Follow your setup instructions and report both markers.")"#,
+    ));
+    let history = success(run(&peer, "(get minds subject)"));
+    if let Some((_, failure)) = history.rsplit_once("detail ") {
+        panic!(
+            "provider failure: {}",
+            failure.split("request_id").next().unwrap_or("")
+        );
+    }
+    let call = history.find(" tool_call ").expect("missing tool call");
+    let result = history[call..]
+        .find(" tool_result ")
+        .expect("missing tool result")
+        + call;
+    let reply = &history[result..];
+    assert!(reply.contains("status ok"));
+    let answer = reply
+        .rsplit_once(" statement ")
+        .expect("missing assistant response")
+        .1;
+    assert!(answer.contains("ORCHID") && answer.contains("hazel-7359"));
+    assert!(answer.contains("end_turn"));
+}
+
+#[test]
+#[ignore = "live paid API; requires OPENAI_API_KEY"]
+fn live_oai() {
+    live_provider("oai", "gpt-4.1-mini");
+}
+
+#[test]
+#[ignore = "live paid API; requires ANTHROPIC_API_KEY"]
+fn live_anthropic() {
+    live_provider("anthropic", "claude-haiku-4-5");
+}
+
+#[test]
+#[ignore = "live paid API; requires MOONSHOT_API_KEY"]
+fn live_moonshot() {
+    live_provider("moonshot", "kimi-k2.6");
+}
+
+// r[verify minds.remote]
+#[test]
+fn missing_api_key_closes_only_the_affected_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = Command::new(CLAVE);
+    command.env_remove("OPENAI_API_KEY");
+    let (_server, peer) = start_with(&dir.path().join("state"), command);
+    success(run(
+        &peer,
+        r#"(let remote (mind/new "gpt-4.1-mini" "oai") local (mind/new))"#,
+    ));
+    success(run(&peer, r#"(mind/send remote "hello")"#));
+    let failed = success(run(&peer, "(get minds remote)"));
+    assert!(failed.contains("missing OPENAI_API_KEY") && failed.contains("provider_error"));
+    success(run(&peer, r#"(mind/send local "still serving")"#));
+    let completed = success(run(&peer, "(get minds local)"));
+    assert!(completed.contains("end_turn"));
+    assert_eq!(success(run(&peer, "(get minds remote)")), failed);
 }

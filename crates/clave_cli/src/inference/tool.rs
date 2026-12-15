@@ -6,6 +6,7 @@ use im::Vector;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Call<'a> {
     pub id: &'a str,
+    pub wire_id: &'a str,
     pub request_id: &'a str,
     pub source: &'a str,
 }

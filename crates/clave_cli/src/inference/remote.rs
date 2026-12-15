@@ -1,0 +1,455 @@
+//! Provider-specific wire formats terminate here. The scheduler owns execution and durable commits.
+use super::{InferenceProvider, Map, Message, Request, Response, Value};
+use serde_json::{Value as Json, json};
+use std::{collections::HashSet, time::Duration};
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Provider {
+    OpenAi,
+    Anthropic,
+    Moonshot,
+}
+
+impl Provider {
+    pub(super) fn named(name: &str) -> Option<Self> {
+        match name {
+            "openai" | "oai" => Some(Self::OpenAi),
+            "anthropic" => Some(Self::Anthropic),
+            "moonshot" => Some(Self::Moonshot),
+            _ => None,
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Moonshot => "moonshot",
+        }
+    }
+
+    fn connection(self) -> (&'static str, &'static str) {
+        match self {
+            Self::OpenAi => ("https://api.openai.com/v1/responses", "OPENAI_API_KEY"),
+            Self::Anthropic => ("https://api.anthropic.com/v1/messages", "ANTHROPIC_API_KEY"),
+            Self::Moonshot => (
+                "https://api.moonshot.ai/v1/chat/completions",
+                "MOONSHOT_API_KEY",
+            ),
+        }
+    }
+
+    fn body(self, request: &Request<'_>) -> Result<Json, String> {
+        let tool = &request.tools[0];
+        let schema = json!({"type":"object","properties":{(tool.required_string_argument):{"type":"string"}},"required":[tool.required_string_argument],"additionalProperties":false});
+        let function = json!({"name":tool.name,"description":tool.description,"parameters":schema});
+        let mut messages = Vec::new();
+        let mut system = Vec::new();
+        let mut history = Vec::new();
+        for &message in &request.messages {
+            if let Message::Replay {
+                provider, count, ..
+            } = message
+            {
+                if provider != self.name() {
+                    continue;
+                }
+                let start = history
+                    .len()
+                    .checked_sub(count)
+                    .ok_or("invalid provider replay")?;
+                if !history[start..]
+                    .iter()
+                    .all(|m| matches!(m, Message::Text("assistant", _) | Message::Call(_)))
+                {
+                    return Err("invalid provider replay range".into());
+                }
+                history.truncate(start);
+            }
+            history.push(message);
+        }
+        for message in history {
+            match message {
+                Message::Replay { data, .. } => {
+                    let items: Vec<Json> =
+                        serde_json::from_str(data).map_err(|_| "invalid provider replay")?;
+                    messages.extend(items);
+                }
+                Message::Text("system", text) if self == Self::Anthropic => system.push(text),
+                Message::Text(role, text) => {
+                    if self == Self::Anthropic {
+                        blocks(&mut messages, role)?.push(json!({"type":"text","text":text}));
+                    } else {
+                        messages.push(json!({"role":role,"content":text}));
+                    }
+                }
+                Message::Call(call) => {
+                    let args = json!({"source":call.source});
+                    match self {
+                        Self::OpenAi => messages.push(json!({"type":"function_call","name":tool.name,"arguments":args.to_string(),"call_id":call.wire_id})),
+                        Self::Anthropic => blocks(&mut messages,"assistant")?.push(json!({"type":"tool_use","id":call.wire_id,"name":tool.name,"input":args})),
+                        Self::Moonshot => {
+                            if messages.last().and_then(|m|m["role"].as_str()) != Some("assistant") {
+                                messages.push(json!({"role":"assistant","content":null}));
+                            }
+                            let last = messages.last_mut().unwrap();
+                            if last["tool_calls"].is_null() {last["tool_calls"]=json!([]);}
+                            last["tool_calls"].as_array_mut().ok_or("invalid tool call history")?.push(json!({"id":call.wire_id,"type":"function","function":{"name":tool.name,"arguments":args.to_string()}}));
+                        }
+                    }
+                }
+                Message::Result {
+                    call,
+                    status,
+                    output,
+                } => {
+                    let content = if status == "error" {
+                        format!("(error {})", clave_core::print(&super::string(output)))
+                    } else {
+                        output.into()
+                    };
+                    match self {
+                        Self::OpenAi => messages.push(json!({"type":"function_call_output","call_id":call.wire_id,"output":content})),
+                        Self::Anthropic => blocks(&mut messages,"user")?.push(json!({"type":"tool_result","tool_use_id":call.wire_id,"is_error":status=="error","content":output})),
+                        Self::Moonshot => messages.push(json!({"role":"tool","tool_call_id":call.wire_id,"content":content})),
+                    }
+                }
+            }
+        }
+        let mut body = match self {
+            Self::OpenAi => {
+                let mut tool = function;
+                tool["type"] = json!("function");
+                json!({"store":false,"input":messages,"include":["reasoning.encrypted_content"],"tools":[tool]})
+            }
+            Self::Anthropic => {
+                json!({"system":system.join("\n\n"),"messages":messages,"max_tokens":8192,"tools":[{"name":tool.name,"description":tool.description,"input_schema":schema}]})
+            }
+            Self::Moonshot => {
+                json!({"messages":messages,"tools":[{"type":"function","function":function}]})
+            }
+        };
+        let level = request.thinking_level.unwrap_or("none");
+        match self {
+            Self::OpenAi if level != "none" => body["reasoning"] = json!({"effort":level}),
+            Self::Anthropic if level != "none" => {
+                let budget = match level {
+                    "low" => 1024,
+                    "medium" => 2048,
+                    "high" => 4096,
+                    _ => return Err("unsupported Anthropic thinking level".into()),
+                };
+                body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
+            }
+            Self::Moonshot => {
+                body["thinking"] = json!({"type":if level=="none" {"disabled"} else {"enabled"}})
+            }
+            _ => (),
+        }
+        body["model"] = json!(request.model);
+        Ok(body)
+    }
+
+    fn response(self, data: &Json) -> Result<Response, String> {
+        let mut calls = Vec::new();
+        let mut ids = Vec::new();
+        let mut seen = HashSet::new();
+        let mut call = |id: &Json, name: &Json, args: Json| -> Result<(), String> {
+            let id = id
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing provider tool ID")?;
+            if name != "clave" || !seen.insert(id.to_owned()) {
+                return Err("unexpected tool name or duplicate ID".into());
+            }
+            let source = args["source"].as_str().ok_or("missing tool source")?;
+            ids.push(id.to_owned());
+            calls.push(source.to_owned());
+            Ok(())
+        };
+        let mut answer = Vec::new();
+        let raw;
+        let mut replay = Vec::new();
+        let mut refused = false;
+        match self {
+            Self::OpenAi => {
+                let status = field(data, "status")?;
+                raw = match status {
+                    "completed" => status,
+                    "incomplete" => field(&data["incomplete_details"], "reason")?,
+                    _ => return Err(format!("OpenAI response {status}")),
+                };
+                for item in array(data, "output")? {
+                    match field(item, "type")? {
+                        "function_call" if status != "completed" => (),
+                        "function_call" => call(
+                            &item["call_id"],
+                            &item["name"],
+                            arguments(&item["arguments"])?,
+                        )?,
+                        "message" => {
+                            for block in array(item, "content")? {
+                                match field(block, "type")? {
+                                    "output_text" => answer.push(field(block, "text")?),
+                                    "refusal" => {
+                                        refused = true;
+                                        answer.push(field(block, "refusal")?);
+                                    }
+                                    _ => return Err("unexpected OpenAI content".into()),
+                                }
+                            }
+                        }
+                        "reasoning" => (),
+                        _ => return Err("unexpected OpenAI output".into()),
+                    }
+                    replay.push(item.clone());
+                }
+            }
+            Self::Anthropic => {
+                raw = field(data, "stop_reason")?;
+                let blocks = array(data, "content")?;
+                for block in blocks {
+                    match field(block, "type")? {
+                        "text" => answer.push(field(block, "text")?),
+                        "tool_use" if raw != "tool_use" => (),
+                        "tool_use" => call(&block["id"], &block["name"], block["input"].clone())?,
+                        "thinking" | "redacted_thinking" => (),
+                        _ => return Err("unexpected Anthropic content".into()),
+                    }
+                }
+                replay.push(json!({"role":"assistant","content":blocks}));
+            }
+            Self::Moonshot => {
+                let choice = &data["choices"][0];
+                raw = field(choice, "finish_reason")?;
+                let msg = &choice["message"];
+                if msg["role"] != "assistant" {
+                    return Err("missing assistant message".into());
+                }
+                if let Some(text) = msg["content"].as_str().filter(|s| !s.is_empty()) {
+                    answer.push(text);
+                }
+                if raw == "tool_calls"
+                    && let Some(items) = msg["tool_calls"].as_array()
+                {
+                    for item in items {
+                        let f = &item["function"];
+                        call(&item["id"], &f["name"], arguments(&f["arguments"])?)?;
+                    }
+                }
+                replay.push(msg.clone());
+            }
+        }
+        let reason = match raw {
+            "completed" if refused => "refusal",
+            "completed" if !calls.is_empty() => "tool_use",
+            "stop" | "end_turn" | "completed" | "stop_sequence" => "end_turn",
+            "max_tokens" | "max_output_tokens" | "length" | "model_context_window_exceeded" => {
+                "max_tokens"
+            }
+            "tool_use" | "tool_calls" if !calls.is_empty() => "tool_use",
+            "tool_use" | "tool_calls" => {
+                return Err("provider requested tools without calls".into());
+            }
+            "pause_turn" => "pause_turn",
+            "refusal" | "content_filter" => "refusal",
+            _ => "unsupported",
+        };
+        // Truncated generations can contain partial calls. Only an explicit tool handoff authorizes execution.
+        if reason != "tool_use" {
+            calls.clear();
+            ids.clear();
+        }
+        let u = &data["usage"];
+        let mut usage = Map::new();
+        for (name, paths) in [
+            ("input_tokens", &["/input_tokens", "/prompt_tokens"][..]),
+            (
+                "output_tokens",
+                &["/output_tokens", "/completion_tokens"][..],
+            ),
+            (
+                "cached_input_tokens",
+                &[
+                    "/input_tokens_details/cached_tokens",
+                    "/prompt_tokens_details/cached_tokens",
+                    "/cache_read_input_tokens",
+                ][..],
+            ),
+            (
+                "reasoning_output_tokens",
+                &[
+                    "/output_tokens_details/reasoning_tokens",
+                    "/completion_tokens_details/reasoning_tokens",
+                ][..],
+            ),
+        ] {
+            if let Some(n) = paths.iter().find_map(|p| u.pointer(p)?.as_u64()) {
+                let total = if self == Self::Anthropic && name == "input_tokens" {
+                    n + u["cache_read_input_tokens"].as_u64().unwrap_or(0)
+                        + u["cache_creation_input_tokens"].as_u64().unwrap_or(0)
+                } else {
+                    n
+                };
+                usage.insert(Value::sym(name), Value::num(total as f64));
+            }
+        }
+        Ok(Response {
+            calls,
+            wire_ids: ids,
+            summary: None,
+            answer: (!answer.is_empty()).then(|| answer.join("\n")),
+            usage,
+            reason,
+            raw_reason: raw.into(),
+            replay: matches!(reason, "tool_use" | "pause_turn")
+                .then(|| Json::Array(replay).to_string()),
+        })
+    }
+}
+
+fn blocks<'a>(messages: &'a mut Vec<Json>, role: &str) -> Result<&'a mut Vec<Json>, String> {
+    if messages.last().and_then(|m| m["role"].as_str()) != Some(role) {
+        messages.push(json!({"role":role,"content":[]}));
+    }
+    messages.last_mut().unwrap()["content"]
+        .as_array_mut()
+        .ok_or_else(|| "invalid content block history".into())
+}
+fn arguments(raw: &Json) -> Result<Json, String> {
+    serde_json::from_str(raw.as_str().ok_or("missing tool arguments")?)
+        .map_err(|_| "invalid tool argument JSON".into())
+}
+fn field<'a>(object: &'a Json, key: &str) -> Result<&'a str, String> {
+    object[key]
+        .as_str()
+        .ok_or_else(|| format!("missing provider field {key}"))
+}
+fn array<'a>(object: &'a Json, key: &str) -> Result<&'a Vec<Json>, String> {
+    object[key]
+        .as_array()
+        .ok_or_else(|| format!("missing provider array {key}"))
+}
+
+// r[impl minds.remote]
+impl InferenceProvider for Provider {
+    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String> {
+        let (url, variable) = self.connection();
+        let key = std::env::var(variable)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("missing {variable}"))?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|_| "provider HTTP client unavailable")?;
+        let req = client.post(url).json(&self.body(turn)?);
+        let req = if *self == Self::Anthropic {
+            req.header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01")
+        } else {
+            req.bearer_auth(key)
+        };
+        let resp = req.send().await.map_err(|e| {
+            format!(
+                "{} request failed ({})",
+                self.name(),
+                if e.is_timeout() {
+                    "timeout"
+                } else {
+                    "transport"
+                }
+            )
+        })?;
+        if !resp.status().is_success() {
+            return Err(format!("{} returned HTTP {}", self.name(), resp.status()));
+        }
+        let data = resp
+            .json()
+            .await
+            .map_err(|_| "invalid provider JSON response")?;
+        self.response(&data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inference::{Turn, tool::Call};
+
+    #[test]
+    fn malformed_tool_batch_is_rejected_before_execution() {
+        let tool =
+            json!({"type":"tool_use","id":"duplicate","name":"clave","input":{"source":"42"}});
+        let reply = json!({"stop_reason":"tool_use","content":[tool,tool]});
+        assert!(Provider::Anthropic.response(&reply).is_err());
+        let incomplete = json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[
+            {"type":"function_call","call_id":"unfinished","name":"clave","arguments":"{}"}
+        ]});
+        let reply = Provider::OpenAi.response(&incomplete).unwrap();
+        assert_eq!(reply.reason, "max_tokens");
+        assert!(reply.calls.is_empty());
+    }
+
+    // r[verify minds.remote]
+    #[test]
+    fn openai_responses_round_trip_with_stateless_tool_continuation() {
+        let provider = Provider::OpenAi;
+        let turn = Turn {
+            messages: vec![Message::Text("user", "calculate")],
+            model: Some("gpt-4.1-mini"),
+            ..Turn::default()
+        };
+        let mut request = Request::new(&turn, "policy", "project");
+        let first = provider.body(&request).unwrap();
+        assert_eq!(
+            first["input"],
+            json!([{"role":"system","content":"policy"},{"role":"user","content":"project"},{"role":"user","content":"calculate"}])
+        );
+        assert_eq!(
+            first["tools"][0]["parameters"]["required"],
+            json!(["source"])
+        );
+        let response=provider.response(&json!({"status":"completed","usage":{"input_tokens":20,"output_tokens":4},"output":[
+            {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
+            {"type":"function_call","id":"fc_1","call_id":"call_1","name":"clave","arguments":"{\"source\":\"(* 6 7)\"}"}
+        ]})).unwrap();
+        assert_eq!(response.calls, ["(* 6 7)"]);
+        assert_eq!(response.reason, "tool_use");
+        assert_eq!(response.usage[&Value::sym("input_tokens")], Value::num(20.));
+        let call = Call {
+            id: "12345678",
+            request_id: "abcdefgh",
+            wire_id: &response.wire_ids[0],
+            source: &response.calls[0],
+        };
+        request.messages.extend([
+            Message::Call(call),
+            Message::Replay {
+                provider: "openai",
+                data: response.replay.as_deref().unwrap(),
+                count: 1,
+            },
+            Message::Result {
+                call,
+                status: "ok",
+                output: "42",
+            },
+        ]);
+        let next = provider.body(&request).unwrap();
+        assert_eq!(next["input"][3]["id"], "rs_1");
+        assert_eq!(next["input"][3]["encrypted_content"], "opaque");
+        assert_eq!(next["input"][4]["call_id"], "call_1");
+        assert_eq!(
+            next["input"][5],
+            json!({"type":"function_call_output","call_id":"call_1","output":"42"})
+        );
+        assert_eq!(next["input"].as_array().unwrap().len(), 6);
+        let switched = Provider::Anthropic.body(&request).unwrap().to_string();
+        assert!(!switched.contains("opaque"));
+        let reply=provider.response(&json!({"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"42"}]}]})).unwrap();
+        assert_eq!(reply.reason, "end_turn");
+        assert_eq!(reply.answer.as_deref(), Some("42"));
+    }
+}

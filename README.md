@@ -37,3 +37,17 @@ To round-trip a value from Rust, call `clave_core::write_source(&value)` and pas
 Use the [language guide and quick reference](docs/spec/clave.md) for syntax, examples, and primitive contracts. The [engine specification](docs/spec/engine.md) covers embedding, transactions, tail calls, and garbage collection. Both retain Tracey rule IDs and mark draft decisions with **Review**.
 
 To retain a global named `score` when you call `(gc)`, evaluate `(let next-registry (set clave-gc-keep 'score 'score))`, then `(let clave-gc-keep next-registry)` as the next top-level form. The separate forms let the first expression read the existing registry before the second rebinds its name.
+
+### Hosted minds
+
+Set the relevant key in the environment of `clave serve`. Choose a model when creating the mind.
+
+| Provider | Server variable | Example |
+| --- | --- | --- |
+| OpenAI | `OPENAI_API_KEY` | `(mind/new "gpt-4.1-mini" "oai")` |
+| Anthropic | `ANTHROPIC_API_KEY` | `(mind/new "claude-haiku-4-5" "anthropic")` |
+| Moonshot | `MOONSHOT_API_KEY` | `(mind/new "kimi-k2.6" "moonshot")` |
+
+For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then `clave run '(mind/send id "Use the clave tool to evaluate (* 6 7).")'`. Inspect the committed conversation with `clave run '(get minds id)'`. Existing state files retain their saved prelude. For older states, use `(mind/record 'configure "kimi-k2.6" SYSTEM.md mind/on-startup "moonshot")` to create a mind directly.
+
+To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
