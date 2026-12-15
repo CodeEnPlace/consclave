@@ -358,6 +358,8 @@ fn live_provider(provider: &str, model: &str) {
         .expect("missing tool result")
         + call;
     let reply = &history[result..];
+    assert!(history[..call].contains("channel tool_arguments"));
+    assert!(reply.contains("channel text"));
     assert!(reply.contains("status ok"));
     let answer = reply
         .rsplit_once(" statement ")
@@ -403,4 +405,45 @@ fn missing_api_key_closes_only_the_affected_turn() {
     let completed = success(run(&peer, "(get minds local)"));
     assert!(completed.contains("end_turn"));
     assert_eq!(success(run(&peer, "(get minds remote)")), failed);
+}
+
+// r[verify minds.streaming]
+#[test]
+fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let primary = dir.path().join("state");
+    let (server, peer) = start(&primary);
+    success(run(&peer, r#"(let id (mind/new "stream"))"#));
+    let client = peer.clone();
+    let writer = thread::spawn(move || run(&client, r#"(mind/send id "alpha beta gamma")"#));
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let interrupted = dir.path().join("interrupted");
+    loop {
+        let bytes = fs::read(&primary).unwrap();
+        let state = std::str::from_utf8(&bytes).unwrap();
+        if state.contains("'stream_delta")
+            && !state.contains("'finish ")
+            && !state.contains("'end_turn")
+        {
+            fs::write(&interrupted, bytes).unwrap();
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no partial checkpoint"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    success(writer.join().unwrap());
+    let history = success(run(&peer, "(get minds id)"));
+    assert_eq!(history.matches(" stream_delta ").count(), 3);
+    assert!(
+        history.contains("reason end_turn")
+            && history.contains("role assistant text \"alpha beta gamma\"")
+    );
+    drop(server);
+    let (_server, peer) = start(&interrupted);
+    let history = success(run(&peer, "(get minds id)"));
+    assert!(history.contains("stream_delta") && history.contains("reason interrupted"));
+    assert!(!history.contains("role assistant"));
 }

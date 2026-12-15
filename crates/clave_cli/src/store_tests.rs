@@ -102,14 +102,20 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
             .await
             .unwrap();
         // Persist the provider response. All six calls now exist, with zero results.
-        let queued = crate::inference::next(store.root()).await.unwrap().unwrap();
+        let queued = crate::inference::next(&store.root().clone(), |root| store.save(root))
+            .await
+            .unwrap()
+            .unwrap();
         store.save(queued).unwrap();
         let history = store.eval("(get minds id)").await.unwrap();
         assert_eq!(history.matches(" tool_call ").count(), 6);
         assert!(!history.contains(" tool_result "));
         assert!(store.eval("(let minds {})").await.is_err());
 
-        let first = crate::inference::next(store.root()).await.unwrap().unwrap();
+        let first = crate::inference::next(&store.root().clone(), |root| store.save(root))
+            .await
+            .unwrap()
+            .unwrap();
         store.save(first).unwrap();
         assert_eq!(store.eval("x").await.unwrap(), "1");
         drop(store);
@@ -143,7 +149,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         assert_eq!(history.matches("status error").count(), 3);
         assert!(history.contains("reason end_turn"));
         assert!(
-            crate::inference::next(store.root())
+            crate::inference::next(&store.root().clone(), |root| store.save(root))
                 .await
                 .unwrap()
                 .is_none()

@@ -114,7 +114,9 @@ impl Store {
 
     // r[impl minds.scheduler]
     pub async fn infer_until_idle(&mut self) -> Result<(), String> {
-        while let Some(next) = crate::inference::next(&self.root).await? {
+        while let Some(next) =
+            crate::inference::next(&self.root.clone(), |root| self.save(root)).await?
+        {
             self.save(next)?;
         }
         Ok(())

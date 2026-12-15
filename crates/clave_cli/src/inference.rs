@@ -1,4 +1,4 @@
-//! Provider calls live outside Lisp evaluation. Each completed request becomes one durable root update.
+//! Stream checkpoints and completed provider batches share the ordinary durable root.
 mod remote;
 mod tool;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -173,7 +173,7 @@ impl<'a> Turn<'a> {
                     turn.paused = reason == "pause_turn";
                     turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
                 }
-                "thinking" | "usage" => (),
+                "thinking" | "usage" | "stream_start" | "stream_delta" => (),
                 _ => return None,
             }
         }
@@ -354,15 +354,17 @@ struct Response {
     replay: Option<String>,
 }
 
+type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
+
 // r[impl minds.provider]
 trait InferenceProvider {
-    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String>;
+    async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String>;
 }
 
 struct TestProvider;
 
 impl InferenceProvider for TestProvider {
-    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String> {
+    async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String> {
         let pause = turn.model == Some("pause-once") && !turn.paused;
         let prompt = turn.messages.iter().rev().find_map(|m| match m {
             Message::Text("user", prompt) => Some(*prompt),
@@ -373,6 +375,24 @@ impl InferenceProvider for TestProvider {
         } else {
             (vec![], prompt.filter(|_| !pause).map(str::to_owned))
         };
+        for (index, source) in calls.iter().enumerate() {
+            emit(
+                "tool_arguments",
+                index,
+                &serde_json::json!({"source": source}).to_string(),
+            )?;
+        }
+        if let Some(text) = &answer {
+            for part in text
+                .split_inclusive(char::is_whitespace)
+                .filter(|part| !part.is_empty())
+            {
+                emit("text", 0, part)?;
+                if turn.model == Some("stream") {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            }
+        }
         let tool_use = !calls.is_empty();
         Ok(Response {
             wire_ids: Vec::new(),
@@ -407,8 +427,11 @@ impl InferenceProvider for TestProvider {
     }
 }
 
-// r[impl minds.scheduler] r[impl minds.events]
-pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
+// r[impl minds.scheduler] r[impl minds.events] r[impl minds.streaming]
+pub(crate) async fn next(
+    scope: &Scope,
+    mut save: impl FnMut(Scope) -> Result<(), String>,
+) -> Result<Option<Scope>, String> {
     if scope.global_is_locked("minds") {
         return Ok(None);
     }
@@ -428,6 +451,27 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
         let Some(mut turn) = Turn::read(events) else {
             continue;
         };
+        if let Some(Value::List(last)) = events.back()
+            && matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
+            && let Value::Map(payload) = &last[3]
+            && let Some(request) = payload.get(&Value::sym("request_id"))
+        {
+            let mut updated = events.clone();
+            updated.push_back(event(
+                &turn.fresh_id(),
+                "finish",
+                map([
+                    ("request_id", request.clone()),
+                    ("reason", Value::sym("interrupted")),
+                    ("detail", string("server restarted during inference")),
+                ]),
+            ));
+            let minds = minds.update(id.clone(), Value::List(updated));
+            return scope
+                .clone()
+                .with_binding("minds", Value::Map(minds))
+                .map(Some);
+        }
         if !turn.pending
             || turn.model.is_none()
             || turn.thinking_level.is_none()
@@ -465,11 +509,45 @@ pub(crate) async fn next(scope: &Scope) -> Result<Option<Scope>, String> {
                 .map(Some);
         };
         let input = Request::new(&turn, system, context);
-        let response = match remote {
-            Some(provider) => provider.infer(&input).await,
-            None => TestProvider.infer(&input).await,
-        };
         let request = string(&turn.fresh_id());
+        updated.push_back(event(
+            &turn.fresh_id(),
+            "stream_start",
+            map([("request_id", request.clone())]),
+        ));
+        let checkpoint = |events: &Vector<Value>| {
+            scope.clone().with_binding(
+                "minds",
+                Value::Map(minds.update(id.clone(), Value::List(events.clone()))),
+            )
+        };
+        save(checkpoint(&updated)?)?;
+        let mut storage_error = None;
+        let mut emit = |channel: &str, index: usize, delta: &str| {
+            if delta.is_empty() {
+                return Ok(());
+            }
+            updated.push_back(event(
+                &turn.fresh_id(),
+                "stream_delta",
+                map([
+                    ("request_id", request.clone()),
+                    ("channel", Value::sym(channel)),
+                    ("index", Value::num(index as f64)),
+                    ("text", string(delta)),
+                ]),
+            ));
+            checkpoint(&updated)
+                .and_then(&mut save)
+                .inspect_err(|e| storage_error = Some(e.clone()))
+        };
+        let response = match remote {
+            Some(provider) => provider.infer(&input, &mut emit).await,
+            None => TestProvider.infer(&input, &mut emit).await,
+        };
+        if let Some(error) = storage_error {
+            return Err(error);
+        }
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));

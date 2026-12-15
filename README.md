@@ -51,3 +51,5 @@ Set the relevant key in the environment of `clave serve`. Choose a model when cr
 For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then `clave run '(mind/send id "Use the clave tool to evaluate (* 6 7).")'`. Inspect the committed conversation with `clave run '(get minds id)'`. Existing state files retain their saved prelude. For older states, use `(mind/record 'configure "kimi-k2.6" SYSTEM.md mind/on-startup "moonshot")` to create a mind directly.
 
 To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
+
+During inference the server writes `stream_delta` events to the state file as text and tool arguments arrive. Group them by `request_id`, `channel` and `index` to reconstruct each part. A completed `statement` contains the full reply. A subsequent `clave run` reads the history after the server finishes draining inference.

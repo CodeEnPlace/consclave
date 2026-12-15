@@ -1,5 +1,6 @@
 //! Provider-specific wire formats terminate here. The scheduler owns execution and durable commits.
-use super::{InferenceProvider, Map, Message, Request, Response, Value};
+mod stream;
+use super::{Emit, InferenceProvider, Map, Message, Request, Response, Value};
 use serde_json::{Value as Json, json};
 use std::{collections::HashSet, time::Duration};
 
@@ -333,7 +334,7 @@ fn array<'a>(object: &'a Json, key: &str) -> Result<&'a Vec<Json>, String> {
 
 // r[impl minds.remote]
 impl InferenceProvider for Provider {
-    async fn infer(&self, turn: &Request<'_>) -> Result<Response, String> {
+    async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String> {
         let (url, variable) = self.connection();
         let key = std::env::var(variable)
             .ok()
@@ -344,7 +345,12 @@ impl InferenceProvider for Provider {
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|_| "provider HTTP client unavailable")?;
-        let req = client.post(url).json(&self.body(turn)?);
+        let mut body = self.body(turn)?;
+        body["stream"] = json!(true);
+        if *self == Self::Moonshot {
+            body["stream_options"] = json!({"include_usage":true});
+        }
+        let req = client.post(url).json(&body);
         let req = if *self == Self::Anthropic {
             req.header("x-api-key", key)
                 .header("anthropic-version", "2023-06-01")
@@ -365,11 +371,7 @@ impl InferenceProvider for Provider {
         if !resp.status().is_success() {
             return Err(format!("{} returned HTTP {}", self.name(), resp.status()));
         }
-        let data = resp
-            .json()
-            .await
-            .map_err(|_| "invalid provider JSON response")?;
-        self.response(&data)
+        stream::read(*self, resp, emit).await
     }
 }
 
