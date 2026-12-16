@@ -184,6 +184,7 @@ impl Scope {
 // r[impl scope.root]
 #[derive(Clone)]
 pub struct Scope {
+    host_context: Option<Rc<dyn std::any::Any>>,
     pub(super) driver: Option<super::volatile::Driver>,
     pub(super) waiting: Option<Rc<super::volatile::Waitpoint>>,
     pub(super) updates: Option<super::volatile::Updates>,
@@ -223,6 +224,7 @@ impl Scope {
             )),
             locals: Locals::default(),
             evaluation_depth: 0,
+            host_context: None,
             driver: None,
             updates: None,
             current_root: None,
@@ -230,6 +232,15 @@ impl Scope {
             registry: Default::default(),
             cursor: None,
         }
+    }
+
+    pub fn with_host_context<T: 'static>(mut self, context: T) -> Self {
+        self.host_context = Some(Rc::new(context));
+        self
+    }
+
+    pub fn host_context<T: 'static>(&self) -> Option<&T> {
+        self.host_context.as_ref()?.downcast_ref()
     }
 
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
@@ -863,6 +874,7 @@ impl Scope {
             root: Rc::new(Root::new(values)),
             locals: Locals::default(),
             evaluation_depth: 0,
+            host_context: host.host_context.clone(),
             driver: host.driver.clone(),
             updates: host.updates.clone(),
             current_root: host.current_root.clone(),

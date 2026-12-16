@@ -1,3 +1,4 @@
+mod hands;
 mod inference;
 mod network;
 mod snapshots;
