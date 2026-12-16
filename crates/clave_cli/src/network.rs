@@ -36,7 +36,10 @@ struct Request {
 }
 
 #[derive(Debug)]
-struct Protocol(mpsc::Sender<Request>);
+struct Protocol {
+    evaluations: mpsc::Sender<Request>,
+    inspections: mpsc::Sender<Request>,
+}
 
 // r[impl server.transport]
 impl ProtocolHandler for Protocol {
@@ -52,7 +55,13 @@ impl ProtocolHandler for Protocol {
         let result = match String::from_utf8(bytes) {
             Ok(source) => {
                 let (reply, receiver) = oneshot::channel();
-                self.0
+                let inspection = matches!(clave_core::read(&source), Ok(clave_core::Value::List(fields)) if fields.front() == Some(&clave_core::Value::sym("peek")));
+                let queue = if inspection {
+                    &self.inspections
+                } else {
+                    &self.evaluations
+                };
+                queue
                     .send(Request {
                         source,
                         reply,
@@ -88,7 +97,6 @@ impl ProtocolHandler for Protocol {
 
 // r[impl server.session] r[impl server.identity] r[impl server.transport]
 pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
-    store.infer_until_idle().await?;
     let state_path = store.path();
     let secret = identity::key(state_path)
         .map_err(|e| format!("identity key for {}: {e}", state_path.display()))?;
@@ -97,9 +105,16 @@ pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
         .bind()
         .await
         .map_err(message)?;
-    let (sender, mut requests) = mpsc::channel(32);
+    let (evaluations, mut requests) = mpsc::channel::<Request>(32);
+    let (inspections, mut previews) = mpsc::channel::<Request>(32);
     let router = Router::builder(endpoint)
-        .accept(ALPN, Protocol(sender))
+        .accept(
+            ALPN,
+            Protocol {
+                evaluations,
+                inspections,
+            },
+        )
         .spawn();
     let endpoint = router.endpoint();
     let _local_hint = identity::publish_local(endpoint)
@@ -109,31 +124,49 @@ pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
     io::stdout().flush().map_err(message)?;
     let stop = tokio::signal::ctrl_c();
     tokio::pin!(stop);
-    loop {
-        let request = tokio::select! {
-            request = requests.recv() => match request {
-                Some(request) => request,
-                None => break,
-            },
-            result = &mut stop => { result.map_err(message)?; break; }
-        };
-        let before = store.root().clone();
-        let result = store.eval(&request.source).await;
-        let _ = request.reply.send(result);
-        let drain = if store.is_poisoned() {
-            Err("state durability uncertain; server stopped".into())
-        } else if !before.same_root(store.root()) {
-            store.infer_until_idle().await
-        } else {
-            Ok(())
-        };
-        if let Err(reason) = drain {
-            let _ = timeout(IO_TIMEOUT, request.delivered).await;
-            router.shutdown().await.map_err(message)?;
-            return Err(reason);
+    let published = store.published();
+    let worker = async {
+        store.infer_until_idle().await?;
+        while let Some(request) = requests.recv().await {
+            let before = store.root().clone();
+            let result = store.eval(&request.source).await;
+            let _ = request.reply.send(result);
+            let drain = if store.is_poisoned() {
+                Err("state durability uncertain; server stopped".into())
+            } else if !before.same_root(store.root()) {
+                store.infer_until_idle().await
+            } else {
+                Ok(())
+            };
+            if let Err(reason) = drain {
+                let _ = timeout(IO_TIMEOUT, request.delivered).await;
+                return Err(reason);
+            }
         }
-    }
-    router.shutdown().await.map_err(message)
+        Ok(())
+    };
+    // r[impl observation.history]
+    let inspector = async {
+        use clave_core::{Value, eval, print, read};
+        while let Some(request) = previews.recv().await {
+            let root = published.borrow().clone();
+            let result = match read(&request.source) {
+                Ok(form) => eval::inspect(root, form)
+                    .await
+                    .map(|(_, value)| print(&value)),
+                Err(reason) => Err(reason),
+            }
+            .map_err(|reason| print(&Value::list([Value::sym("error"), Value::String(reason)])));
+            let _ = request.reply.send(result);
+        }
+    };
+    let result = tokio::select! {
+        result = worker => result,
+        () = inspector => Ok(()),
+        signal = &mut stop => signal.map_err(message),
+    };
+    router.shutdown().await.map_err(message)?;
+    result
 }
 
 // r[impl server.transport]
@@ -151,7 +184,7 @@ pub(crate) async fn run(peer: &str, source: &str) -> Result<ExitCode, String> {
     output.map_err(message)
 }
 
-async fn exchange(endpoint: &Endpoint, id: EndpointId, source: &str) -> Reply {
+pub(crate) async fn exchange(endpoint: &Endpoint, id: EndpointId, source: &str) -> Reply {
     let conn = endpoint
         .connect(identity::address(id), ALPN)
         .await

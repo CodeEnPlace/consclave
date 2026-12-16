@@ -26,15 +26,15 @@ pub(super) const CLAVE: ToolDefinition = ToolDefinition {
 
 // r[impl minds.tool]
 pub(crate) fn protect(before: &Scope, after: &Scope) -> Result<(), String> {
-    let Some(Value::Map(old)) = before.global("minds") else {
+    let Some(Value::Map(old)) = before.global("minds").map(Value::into_datum) else {
         return Ok(());
     };
-    let current = after.global("minds");
+    let current = after.global("minds").map(Value::into_datum);
     if matches!(&current, Some(Value::Map(m)) if old.ptr_eq(m)) {
         return Ok(());
     }
     for (id, history) in &old {
-        let Value::List(events) = history else {
+        let Value::List(events) = history.datum() else {
             continue;
         };
         let unchanged = matches!(&current, Some(Value::Map(m)) if m.get(id) == Some(history));
@@ -53,12 +53,45 @@ pub(super) async fn execute(
     call: Call<'_>,
     result_id: &str,
 ) -> Result<Scope, String> {
-    let evaluation = eval::run(scope.clone(), call.source)
-        .await
-        .and_then(|(root, value)| {
-            protect(scope, &root)?;
-            Ok((root, write_source(&value)?))
-        });
+    // r[impl observation.history]
+    let (index, event_fields) = events
+        .iter()
+        .enumerate()
+        .find_map(|(i, event)| {
+            let Value::List(fields) = event.datum() else {
+                return None;
+            };
+            (fields.front().and_then(text) == Some(call.id)).then_some((i, fields))
+        })
+        .ok_or("missing pending invocation")?;
+    let Some(Value::Map(data)) = event_fields.get(3).map(Value::datum) else {
+        return Err("invalid pending invocation".into());
+    };
+    let evaluation = match data.get(&Value::sym("source")) {
+        Some(source @ Value::Source(_)) => eval::recorded(scope.clone(), source.clone()).await,
+        _ => match clave_core::read(call.source) {
+            Err(reason) => Err(reason),
+            Ok(parsed) => {
+                // Restored pending entries acquire a new process-local occurrence before dispatch.
+                let data = data
+                    .update(Value::sym("source"), Value::source(parsed))
+                    .update(Value::sym("source_text"), string(call.source));
+                let event = event_fields.update(3, Value::Map(data));
+                let history = events.update(index, Value::List(event));
+                let Some(Value::Map(minds)) = scope.global("minds").map(Value::into_datum) else {
+                    return Err("missing minds".into());
+                };
+                return scope.clone().with_binding(
+                    "minds",
+                    Value::Map(minds.update(mind_id.clone(), Value::List(history))),
+                );
+            }
+        },
+    }
+    .and_then(|(root, value)| {
+        protect(scope, &root)?;
+        Ok((root, write_source(&value)?))
+    });
     let (root, status, output) = match evaluation {
         Ok((root, output)) => (root, "ok", output),
         Err(reason) => (scope.clone(), "error", reason),
@@ -74,7 +107,7 @@ pub(super) async fn execute(
             ("output", Value::String(output)),
         ]),
     ));
-    let Some(Value::Map(minds)) = root.global("minds") else {
+    let Some(Value::Map(minds)) = root.global("minds").map(Value::into_datum) else {
         return Err("lost pending tool history".into());
     };
     root.with_binding(
@@ -85,7 +118,7 @@ pub(super) async fn execute(
 
 pub(super) async fn next(scope: &Scope, minds: &Map) -> Result<Option<Scope>, String> {
     for (id, history) in minds {
-        let Value::List(events) = history else {
+        let Value::List(events) = history.datum() else {
             continue;
         };
         if !text(id).is_some_and(super::valid_id) {

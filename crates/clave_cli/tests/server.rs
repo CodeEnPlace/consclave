@@ -323,8 +323,22 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
     assert_eq!(history.matches(" tool_call ").count(), 4);
     assert_eq!(history.matches(" tool_result ").count(), 4);
     assert!(history.contains("text \"1 1 2 2\""));
+    // r[verify observation.history] r[verify peek.source]
+    let selector = "(do (let history (get-or minds id '()) calls (filter (fn (event) (= (get-or event 2 ()) 'tool_call)) history) payload (get-or (first calls) 3 {})) (get-or payload 'source ()))";
+    let guide = "(do (let history (get-or minds id '()) calls (filter (fn (event) (= (get-or event 2 ()) 'tool_call)) history) payload (get-or (first calls) 3 {})) (peek (get-or payload 'source ())))";
+    assert_eq!(success(run(&peer, guide)), "1\n");
+    success(run(&peer, &format!("(let target {selector})")));
+    assert_eq!(success(run(&peer, "(peek target)")), "1\n");
+    assert_eq!(
+        success(run(&peer, "(peek (read \"x\"))")),
+        "(error \"no associated evaluation\")\n"
+    );
     drop(server);
     let (_server, peer) = start(&state);
+    assert_eq!(
+        success(run(&peer, "(peek target)")),
+        "(error \"no associated evaluation\")\n"
+    );
     assert_eq!(success(run(&peer, "(get minds id)")), history);
     success(run(&peer, r#"(mind/send id "x")"#));
     let second = success(run(&peer, "(get minds id)"));

@@ -156,3 +156,87 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         );
     });
 }
+
+// r[verify observation.history] r[verify peek.observation]
+#[tokio::test]
+async fn network_peek_reads_suspended_tool_before_settlement() {
+    use clave_core::{Sample, SettlingSource};
+    use futures::{FutureExt, future::LocalBoxFuture};
+    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    use std::rc::Rc;
+    use tokio::sync::{Notify, watch};
+
+    struct Output(Rc<Notify>, watch::Receiver<bool>);
+    impl SettlingSource for Output {
+        fn sample(&self) -> Result<Sample, String> {
+            let done = *self.1.borrow();
+            Ok(Sample {
+                value: Value::num(if done { 12. } else { 7. }),
+                volatile: !done,
+            })
+        }
+
+        fn settled(&self) -> LocalBoxFuture<'static, Result<Value, String>> {
+            self.0.notify_one();
+            let mut done = self.1.clone();
+            async move {
+                done.wait_for(|done| *done)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::num(12.))
+            }
+            .boxed_local()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    let started = Rc::new(Notify::new());
+    let (finish, receiver) = watch::channel(false);
+    let host = Value::Settling("output".into(), Rc::new(Output(started.clone(), receiver)));
+    store
+        .save(store.root.clone().with_binding("output", host).unwrap())
+        .unwrap();
+    store.eval("(let id (mind/new \"tool\"))").await.unwrap();
+    store.eval(r#"(mind/send id "output")"#).await.unwrap();
+    let published = store.published();
+    let client = async {
+        started.notified().await;
+        let key = fs::read(path.with_added_extension("key")).unwrap();
+        let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        let root = published.borrow().clone();
+        let Value::Map(minds) = root.global("minds").unwrap() else {
+            panic!("missing minds")
+        };
+        let Value::List(history) = &minds[&root.global("id").unwrap()] else {
+            panic!("missing history")
+        };
+        let index = history.iter().position(|event| matches!(event, Value::List(fields) if fields.get(2) == Some(&Value::sym("tool_call")))).unwrap();
+        let preview = format!(
+            "(peek (get-or (get-or (get-or (get-or minds id ()) {index} ()) 3 {{}}) 'source ()))"
+        );
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, &preview)
+                .await
+                .unwrap(),
+            "7"
+        );
+        finish.send(true).unwrap();
+        let history = crate::network::exchange(&endpoint, peer, "(get minds id)")
+            .await
+            .unwrap();
+        assert!(history.contains("output \"12\""), "{history}");
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, &preview)
+                .await
+                .unwrap(),
+            "12"
+        );
+    };
+    tokio::select! {
+        result = crate::network::serve(store) => panic!("server exited: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(20), client) => result.unwrap(),
+    }
+}
