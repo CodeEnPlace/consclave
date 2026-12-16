@@ -2,7 +2,7 @@ use crate::{
     Fault, Value,
     eval::{
         Function, Scope, fresh_id,
-        scope::{Frame, Group},
+        scope::{Frame, Group, Locals},
     },
 };
 use std::{
@@ -183,7 +183,7 @@ impl Node {
                 frames,
                 supplied,
             } => {
-                let mut locals = im::Vector::new();
+                let mut locals = Locals::default();
                 for frame in frames {
                     let mut keys = Vec::new();
                     for (key, value) in frame {

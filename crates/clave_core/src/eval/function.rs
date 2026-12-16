@@ -27,14 +27,7 @@ impl Function {
     pub(super) fn relink(&self, relink: &mut Relink<'_>) -> Option<Self> {
         let body = relink.list(&self.body);
         let supplied = relink.list(&self.supplied);
-        let mut locals = None;
-        for (index, frame) in self.locals.iter().enumerate() {
-            if let Some(frame) = frame.relink(relink) {
-                locals
-                    .get_or_insert_with(|| self.locals.clone())
-                    .set(index, frame);
-            }
-        }
+        let locals = self.locals.relink(relink);
         let mut signature = None;
         for (index, (_, default)) in self.signature.optional.iter().enumerate() {
             if let Some(default) = relink.value(default) {
@@ -62,7 +55,7 @@ impl Function {
         work.extend(self.body.iter().cloned());
         work.extend(self.supplied.iter().cloned());
         work.extend(self.signature.optional.iter().map(|(_, form)| form.clone()));
-        for frame in &self.locals {
+        for frame in self.locals.inner_first() {
             frame.bindings.trace(work);
         }
     }

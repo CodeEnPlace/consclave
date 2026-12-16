@@ -160,7 +160,7 @@ impl Graph {
                     None => self.expr(&code)?,
                 };
                 let mut frames = Vec::new();
-                for frame in &f.locals {
+                for frame in f.locals.inner_first().collect::<Vec<_>>().into_iter().rev() {
                     let mut bindings = Vec::new();
                     for (name, v) in frame.source_bindings()? {
                         bindings.extend([self.expr(&name)?, self.expr(&v)?]);

@@ -2,7 +2,7 @@ mod trace;
 
 use super::{evaluate, fresh_id, retention::Relink};
 use crate::{Fault, Outcome, Value, builtins};
-use im::{OrdMap, OrdSet, Vector};
+use im::{OrdMap, OrdSet};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -96,7 +96,51 @@ impl Frame {
     }
 }
 
-pub(super) type Locals = Vector<Frame>;
+// r[impl observation.identity]
+#[derive(Clone, Default)]
+pub(super) struct Locals(Option<Rc<FrameLink>>);
+
+#[derive(Clone)]
+struct FrameLink {
+    frame: Frame,
+    parent: Locals,
+}
+
+impl Locals {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn back(&self) -> Option<&Frame> {
+        self.0.as_ref().map(|link| &link.frame)
+    }
+
+    fn back_mut(&mut self) -> Option<&mut Frame> {
+        self.0.as_mut().map(|link| &mut Rc::make_mut(link).frame)
+    }
+
+    pub(super) fn push_back(&mut self, frame: Frame) {
+        let parent = self.clone();
+        self.0 = Some(Rc::new(FrameLink { frame, parent }));
+    }
+
+    pub(super) fn inner_first(&self) -> impl Iterator<Item = &Frame> {
+        std::iter::successors(self.0.as_deref(), |link| link.parent.0.as_deref())
+            .map(|link| &link.frame)
+    }
+
+    pub(super) fn relink(&self, relink: &mut Relink<'_>) -> Option<Self> {
+        let link = self.0.as_ref()?;
+        let parent = link.parent.relink(relink);
+        let frame = link.frame.relink(relink);
+        if parent.is_none() && frame.is_none() {
+            return None;
+        }
+        let mut locals = parent.unwrap_or_else(|| link.parent.clone());
+        locals.push_back(frame.unwrap_or_else(|| link.frame.clone()));
+        Some(locals)
+    }
+}
 
 // r[impl scope.root]
 #[derive(Clone)]
@@ -135,13 +179,23 @@ impl Scope {
                     pending: OrdMap::new(),
                 },
             }),
-            locals: Locals::new(),
+            locals: Locals::default(),
             evaluation_depth: 0,
         }
     }
 
     pub fn same_root(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.root, &other.root)
+    }
+
+    /// Compare immutable global and lexical environments retained by two evaluations.
+    pub fn same_bindings(&self, other: &Self) -> bool {
+        self.same_root(other)
+            && match (&self.locals.0, &other.locals.0) {
+                (Some(left), Some(right)) => Rc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 
     /// Inspect a committed global without invoking an External resolver.
@@ -202,8 +256,7 @@ impl Scope {
         let key = Value::sym(name);
         let slot = self
             .locals
-            .iter()
-            .rev()
+            .inner_first()
             .find_map(|frame| frame.bindings.get(&key))
             .or_else(|| self.root.bindings.get(&key));
         match slot {
@@ -623,7 +676,7 @@ impl Scope {
                     pending: OrdMap::new(),
                 },
             }),
-            locals: Locals::new(),
+            locals: Locals::default(),
             evaluation_depth: 0,
         })
     }

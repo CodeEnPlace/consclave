@@ -489,3 +489,41 @@ fn host_natives_receive_operand_forms() {
         );
     });
 }
+
+// r[verify observation.identity]
+#[test]
+fn callee_bindings_have_distinct_versions_and_preserve_the_parent() {
+    block_on(async {
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captures = seen.clone();
+        let scope = Scope::initial()
+            .with_binding(
+                "capture",
+                Value::External(
+                    "capture".into(),
+                    Rc::new(move |scope| {
+                        captures.borrow_mut().push(scope);
+                        Box::pin(async { Ok(Value::num(0.)) })
+                    }),
+                ),
+            )
+            .unwrap();
+        let (scope, _) = run(
+            scope,
+            "(let inspect (fn (n) capture capture (let n 2) capture))",
+        )
+        .await
+        .unwrap();
+        let (after, _) = run(scope.clone(), "(list (inspect 1) (inspect 1))")
+            .await
+            .unwrap();
+        let frames = seen.take();
+        assert!(scope.same_bindings(&after));
+        assert_eq!(frames.len(), 6);
+        assert!(frames[0].same_bindings(&frames[1]));
+        assert!(!frames[0].same_bindings(&frames[2]));
+        assert!(!frames[0].same_bindings(&frames[3]));
+        assert_eq!(run(frames[0].clone(), "n").await.unwrap().1, Value::num(1.));
+        assert_eq!(run(frames[2].clone(), "n").await.unwrap().1, Value::num(2.));
+    });
+}
