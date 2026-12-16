@@ -440,7 +440,7 @@ Submit the forms separately. The four calls return `1 1 2 2`. Each `cond` select
 ## Observing an evaluation with `peek`
 
 r[peek.source]
-`(peek source)` evaluates its operand to the source occurrence of a registered call, such as the source stored in a mind's tool-call entry. Keeping an alias preserves the association. Parsing or constructing another equal expression creates a different occurrence. An unassociated source yields `(error "no associated evaluation")`. Each function call gets its own frame, even when another call uses identical arguments. For `(let id (fn (n) n))`, the same body occurrence of `n` gives `1` in `(id 1)` and `2` in `(id 2)`. Aliasing the function with `(let alias id)` preserves its identity, so `(= alias id)` yields `true`. Evaluating another `(fn (n) n)` creates a distinct function.
+`(peek expression)` observes an expression using the available values of its dependencies. A registered source occurrence, such as one stored in a mind tool-call entry, selects that recorded call. Keeping an alias preserves the association. Parsing or constructing another equal expression creates a different occurrence. Peeking ordinary data returns its current value. Each function call gets its own frame, even when another call uses identical arguments. For `(let id (fn (n) n))`, the same body occurrence of `n` gives `1` in `(id 1)` and `2` in `(id 2)`. Aliasing the function with `(let alias id)` preserves its identity, so `(= alias id)` yields `true`. Evaluating another `(fn (n) n)` creates a distinct function.
 
 r[eval.fresh]
 Every explicit `eval` starts a fresh invocation in its caller’s scope, including when the same stored expression is evaluated twice in that scope. Each invocation of `gensym` produces a fresh symbol. Binding its result once lets aliases share that symbol.
@@ -468,3 +468,14 @@ To inspect the first tool call from the preceding example, submit the following 
        payload (get-or (first calls) 3 {}))
   (peek (get-or payload 'source ())))
 ```
+
+### Watching a binding
+
+r[volatile.binding]
+A `let` can bind an in-progress value. For a host supplying `slow-print`, submit `(let x (string-append (slow-print 500 "hello, ") (slow-print 500 "world!")))`. While it runs, a second client can submit `(peek x)`. The first call's partial output and the second call's source can appear together. Once the second starts, the preview can produce strings such as `"hello, wo"`. At completion, both `x` and `(peek x)` yield `"hello, world!"`.
+
+r[volatile.alias]
+Binding `y` to pending `x` shares its invocation. Rebinding `x` to 42 leaves `y` observing the original work. A terminal fault stays with that invocation and subsequent ordinary reads and peeks report the same fault. A successful terminal value can be read directly.
+
+r[volatile.demand]
+Only dependencies of the requested result delay its delivery. For example `(do (let x (slow-print 500 "hello")) 42)` can return 42 while the work continues. Ordinary code needs no explicit await. Calls preserve left-to-right demand and each effect starts once.

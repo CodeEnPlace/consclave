@@ -189,11 +189,22 @@ r[observation.cache]
 Retain completed work and its scope transitions within a recorded invocation so previews can revisit it. Ordinary evaluations perform fresh execution without consulting a cross-invocation result cache. Sample ordinary Externals once per occurrence. Retain a settling External's live source until it reports a final sample, then reuse that result. Preserve already started effects and fresh allocations when revisiting an invocation. Stability depends on the observations used, including control dependencies, and propagates through nested forms, function calls and Native operands.
 
 r[observation.preview]
-Ordinary Rust evaluation suspends at a volatile read until settlement, preserving sequencing and transaction boundaries. A preview uses available samples immediately and revisits dependencies in the recorded frames. Reuse completed work. Isolate preview writes, allow safe computations, and residualize an unreached effect with its surrounding expression. Host callbacks require an explicit preview-safe classification before speculative invocation.
+Ordinary Rust evaluation suspends at a volatile read until settlement, preserving sequencing within the invocation. A preview uses available samples immediately and revisits dependencies in the recorded frames. Reuse completed work. Isolate preview writes, allow safe computations, and residualize an unreached effect with its surrounding expression. Host callbacks require an explicit preview-safe classification before speculative invocation.
 
 r[observation.history]
-Register a mind tool-call source occurrence after recording the invocation and before executing it. Concurrent inspection must be able to observe a suspended call. Durable history keeps its ordinary invocation and result data. **Review.** Live associations are process-local and a reloaded source without a registered evaluation yields the ordinary missing-association error.
+Register a mind tool-call source occurrence after recording the invocation and before executing it. Concurrent inspection must be able to observe a suspended call. Durable history keeps its ordinary invocation and result data. **Review.** Live associations are process-local and a reloaded source is ordinary data.
 
 For embedded hosts, `Value::External` supplies one sampled value per occurrence. `Value::Settling` supplies a `SettlingSource` with an immediate `sample()` and a settlement future. Its `Sample` carries the current value and the volatility flag. Ordinary state writes and failures follow the same transaction rules in either case. A Native can opt into preview execution when its callback can safely run on provisional arguments. This permission follows the callback value through aliases. Preview-safe callbacks must return without waiting for external work themselves. Use `Value::datum()` to inspect the underlying Lisp type of a raw operand and pass the original occurrence to `evaluate` when demanding its value.
 
 `Value::source(form)` gives an embedded host an entry handle, including for a scalar expression. `eval::recorded(scope, entry)` starts its recorded execution. Ordinary `eval` of stored code uses the caller’s current scope. The UI selects a recorded entry by its stored source. It never has to guess which scope ran equal-looking code. The interpreter retains the entry scope and follows recorded calls into their frames. Completion makes the final result available without another traversal.
+
+## Publishing volatile bindings
+
+r[volatile.continuation]
+Represent pending work with a shared invocation that can be sampled or driven to terminal success or fault. Preserve the execution position and previously demanded inputs. Propagate dependencies through ordinary expressions. A preview may privately compute with samples and residualize delayed effects. Independent evaluations continue to start fresh.
+
+r[volatile.publication]
+Publish a successful binding group with its volatile handles before waiting for its result. An initializer's later fault settles its own handle. It cannot undo publication or overwrite subsequent rebindings. Ordinary synchronous faults before publication retain transaction rollback. Mind tools and ordinary REPL replies consume terminal results, while concurrent clients can inspect bindings, alias them and rebind names.
+
+r[volatile.snapshot]
+**Review.** A snapshot records an unfinished invocation as an interrupted terminal fault for recovery. Restoring it must never replay its effects. Save terminal outcomes durably; update aliases through their shared invocation and preserve newer bindings. Process-local callers observe live progress independently of snapshot formatting.
