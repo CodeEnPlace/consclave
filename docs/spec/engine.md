@@ -235,3 +235,13 @@ A long-running `clave hand --peer <core-id>` registers with the selected core ov
 
 r[hands.hostname]
 **Review.** When a distinct hand joins or changes its advertised hostname, other connected hands attempt a bounded peer reachability check using that hostname. New hands also check existing peers. Scope checks to the registered peers. Report the observer, target, hostname and outcome. A successful ping records reachability from that observer. A failed check leaves the iroh registration intact.
+
+r[hands.execution]
+Each hand persists across command exits and processes its queue FIFO by arrival at the core. Separate hands can run concurrently. An offline hand fails immediately. Each invocation starts a fresh Bash process in the hand’s working directory. The hand executes commands enabled by its local operator. **Review.** Command approval uses exact source strings configured at hand startup.
+
+r[hands.timeout]
+Start the execution budget at Bash launch. The default is 10 seconds and the maximum is 300. On expiry terminate the invocation, reap Bash, then start the next queued invocation. Keep the hand running. Collect all combined stdout and stderr without truncation.
+
+r[hands.disconnect]
+On disconnect settle all outstanding invocations for that connection as disconnected with output received so far. Drop queued work and keep the hand available for reconnection. Never replay a command automatically.
+

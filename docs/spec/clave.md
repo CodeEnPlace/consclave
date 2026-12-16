@@ -499,3 +499,6 @@ Peeking a forward reference in a recursive `let` keeps the preview’s initializ
 
 r[hands.discovery]
 Read `hands` to get a fresh map of connected iroh hand IDs to descriptions of the form `"user@hostname:path"`. Use `(keys hands)` to list the IDs. The path is the hand process's working directory. With no connected hands the map is empty. A previously sampled map retains its original entries.
+
+r[hands.bash]
+Call `(bash hand-id command)` or supply a timeout in seconds as the third argument. The underlying native is `(run-bash-on-hand hand-id timeout command)`. Ordinary demand waits for completion. A preview of an active invocation returns `{status running output "..."}`. Terminal statuses are `exited`, `timeout`, and `disconnected`. An exited result also contains `exit_code`, including nonzero exits. An alias or preview shares the existing invocation.
