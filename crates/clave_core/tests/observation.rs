@@ -328,3 +328,19 @@ fn recorded_non_tail_recursion_aborts_with_a_fault() {
         );
     })
 }
+
+// r[verify observation.cache]
+#[test]
+fn evaluating_an_aliased_parsed_list_reuses_its_result() {
+    block_on(async {
+        let scope = Scope::initial();
+        let form = read("(gensym)").unwrap();
+        let (_, first) = eval::evaluate(scope.clone(), form.clone()).await.unwrap();
+        let (_, second) = eval::evaluate(scope.clone(), form).await.unwrap();
+        assert_eq!(first, second);
+        let (_, fresh) = eval::evaluate(scope, read("(gensym)").unwrap())
+            .await
+            .unwrap();
+        assert_ne!(first, fresh);
+    });
+}

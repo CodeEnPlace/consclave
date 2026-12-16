@@ -104,7 +104,11 @@ pub(super) async fn identified(scope: Scope, form: Rc<crate::SourceForm>) -> Out
     match lookup(scope.clone(), &form).await {
         Lookup::Hit(result) => result,
         Lookup::Miss(writer) => {
-            let result = evaluate(scope, form.value.clone()).await;
+            let result = if scope.cursor.is_some() {
+                occurrence(scope, form.value.clone()).await
+            } else {
+                super::plain(scope, form.value.clone()).await
+            };
             writer.finish(&result);
             result
         }

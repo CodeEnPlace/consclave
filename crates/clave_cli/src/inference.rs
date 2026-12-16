@@ -23,14 +23,14 @@ fn map<const N: usize>(fields: [(&str, Value); N]) -> Map {
 }
 
 fn text(v: &Value) -> Option<&str> {
-    match v {
+    match v.datum() {
         Value::String(s) => Some(s),
         _ => None,
     }
 }
 
 fn symbol(v: &Value) -> Option<&str> {
-    match v {
+    match v.datum() {
         Value::Symbol(s) => Some(s),
         _ => None,
     }
@@ -78,7 +78,7 @@ impl<'a> Turn<'a> {
         let mut last_request = None;
         let mut response_start = 0;
         for value in events {
-            let Value::List(event) = value else {
+            let Value::List(event) = value.datum() else {
                 return None;
             };
             if event.len() != 4 {
@@ -89,7 +89,7 @@ impl<'a> Turn<'a> {
             if !valid_id(id) || at.offset().local_minus_utc() != 0 || !turn.ids.insert(id.into()) {
                 return None;
             }
-            let Value::Map(data) = &event[3] else {
+            let Value::Map(data) = event[3].datum() else {
                 return None;
             };
             let field = |name| data.get(&Value::sym(name));
@@ -138,7 +138,9 @@ impl<'a> Turn<'a> {
                         id,
                         wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
                         request_id: text(field("request_id")?)?,
-                        source: text(field("source")?)?,
+                        source: field("source_text")
+                            .or_else(|| field("source"))
+                            .and_then(text)?,
                     };
                     turn.calls.push_back(call);
                     turn.messages.push(Message::Call(call));
@@ -209,10 +211,17 @@ fn event(id: &str, kind: &str, data: Map) -> Value {
 // The caller has created or validated this stream envelope. Mutating through the persistent
 // vector copies its path while keeping the event identity and all earlier roots intact.
 fn stream_payload(history: &mut Vector<Value>) -> &mut Map {
-    let Some(Value::List(last)) = history.back_mut() else {
+    fn mutable_datum(value: &mut Value) -> &mut Value {
+        if matches!(value, Value::Source(_)) {
+            *value = value.clone().into_datum();
+        }
+        value
+    }
+    let Value::List(last) = mutable_datum(history.back_mut().expect("expected stream event"))
+    else {
         unreachable!("expected stream event")
     };
-    let Value::Map(data) = &mut last[3] else {
+    let Value::Map(data) = mutable_datum(&mut last[3]) else {
         unreachable!("expected stream payload")
     };
     data
@@ -231,14 +240,14 @@ async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, S
         ),
         _ => return Err("expected a system prompt and a startup function".into()),
     };
-    if !matches!(system, Value::String(_)) {
+    if !matches!(system.datum(), Value::String(_)) {
         return Err("SYSTEM.md must be a string".into());
     }
-    let context = match hook {
+    let context = match hook.map(Value::into_datum) {
         None => string(""),
         Some(Value::Function(f)) if !f.is_macro() => {
             let (_, value) = evaluate(scope.clone(), Value::list([Value::Function(f)])).await?;
-            if !matches!(value, Value::String(_)) {
+            if !matches!(value.datum(), Value::String(_)) {
                 return Err("mind/on-startup must return a string".into());
             }
             value
@@ -263,9 +272,9 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
         for form in forms {
             let (next, value) = evaluate(scope, form).await?;
             scope = next;
-            args.push(value);
+            args.push(value.into_datum());
         }
-        let Some(Value::Map(mut minds)) = scope.global("minds") else {
+        let Some(Value::Map(mut minds)) = scope.global("minds").map(Value::into_datum) else {
             return Err("mind/record requires a global minds map".into());
         };
         let failed = |reason| Value::list([Value::sym("error"), string(reason)]);
@@ -293,7 +302,7 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                 );
                 let mut history = Vector::unit(config);
                 history.push_back(startup(&scope, &turn.fresh_id(), bindings).await?);
-                (id.clone(), history, id)
+                (id.clone(), history.into(), id)
             }
             [
                 Value::Symbol(kind),
@@ -303,7 +312,7 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                 let Some(history) = minds.get(id) else {
                     return Ok((scope, failed("unknown mind")));
                 };
-                let Value::List(events) = history else {
+                let Value::List(events) = history.datum() else {
                     return Ok((scope, failed("invalid mind history")));
                 };
                 let Some(mut turn) = Turn::read(events) else {
@@ -444,14 +453,14 @@ pub(crate) async fn next(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
 ) -> Result<Option<Scope>, String> {
-    let Some(Value::Map(minds)) = scope.global("minds") else {
+    let Some(Value::Map(minds)) = scope.global("minds").map(Value::into_datum) else {
         return Ok(None);
     };
     if let Some(next) = tool::next(scope, &minds).await? {
         return Ok(Some(next));
     }
     for (id, history) in &minds {
-        let Value::List(events) = history else {
+        let Value::List(events) = history.datum() else {
             continue;
         };
         if !text(id).is_some_and(valid_id) {
@@ -460,8 +469,8 @@ pub(crate) async fn next(
         let Some(mut turn) = Turn::read(events) else {
             continue;
         };
-        if let Some(Value::List(last)) = events.back()
-            && let Value::Map(payload) = &last[3]
+        if let Some(Value::List(last)) = events.back().map(Value::datum)
+            && let Value::Map(payload) = last[3].datum()
             && (matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
                 || (symbol(&last[2]) == Some("stream")
                     && payload.get(&Value::sym("status")).and_then(symbol) == Some("active")))
@@ -537,7 +546,7 @@ pub(crate) async fn next(
         let checkpoint = |events: &Vector<Value>| {
             scope.clone().with_binding(
                 "minds",
-                Value::Map(minds.update(id.clone(), Value::List(events.clone()))),
+                Value::Map(minds.update(id.clone(), Value::List(events.clone().into()))),
             )
         };
         save(checkpoint(&updated)?)?;
@@ -602,7 +611,13 @@ pub(crate) async fn next(
                 for source in response.calls {
                     let mut data = map([
                         ("tool", string(tool::CLAVE.name)),
-                        ("source", Value::String(source)),
+                        (
+                            "source",
+                            clave_core::read(&source)
+                                .map(Value::source)
+                                .unwrap_or_else(|_| string(&source)),
+                        ),
+                        ("source_text", Value::String(source)),
                     ]);
                     if let Some(id) = ids.next() {
                         data.insert(Value::sym("provider_call_id"), string(&id));

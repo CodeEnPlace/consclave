@@ -34,13 +34,14 @@ pub async fn run(scope: Scope, source: &str) -> Outcome {
 // r[impl eval.transaction]
 // r[impl value.persistence]
 pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
-    if scope.cursor.is_none()
-        && let Value::Source(form) = form
-    {
-        return Box::pin(observation::identified(scope, form));
-    }
     if scope.cursor.is_some() {
         return Box::pin(observation::occurrence(scope, form));
+    }
+    if let Value::List(list) = &form
+        && (std::rc::Rc::strong_count(&list.identity) > 1
+            || std::rc::Rc::weak_count(&list.identity) > 0)
+    {
+        return plain(scope, form.identify_code());
     }
     plain(scope, form)
 }
@@ -101,7 +102,8 @@ async fn trampoline(
         if let Step::Evaluate(Value::Source(form)) = step {
             if scope.cursor.as_ref().is_some_and(|c| c.preview)
                 || (std::rc::Rc::strong_count(&form) == 1
-                    && std::rc::Rc::strong_count(&form.identity) == 1)
+                    && std::rc::Rc::strong_count(&form.identity) == 1
+                    && std::rc::Rc::weak_count(&form.identity) == 0)
             {
                 step = Step::Evaluate(form.value.clone());
             } else {

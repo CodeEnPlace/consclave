@@ -27,7 +27,7 @@ pub trait SettlingSource {
 #[derive(Clone)]
 pub struct SourceForm {
     pub(crate) identity: Rc<()>,
-    pub value: Value,
+    pub(crate) value: Value,
 }
 
 impl std::ops::Deref for SourceForm {

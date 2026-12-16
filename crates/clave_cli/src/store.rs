@@ -12,6 +12,7 @@ pub struct Store {
     path: PathBuf,
     _lock: File,
     root: Scope,
+    published: tokio::sync::watch::Sender<Scope>,
     persisted: bool,
     poisoned: bool,
 }
@@ -84,6 +85,7 @@ impl Store {
         Ok(Self {
             path,
             _lock: lock,
+            published: tokio::sync::watch::channel(root.clone()).0,
             root,
             persisted,
             poisoned: false,
@@ -106,8 +108,13 @@ impl Store {
         &self.root
     }
 
+    pub fn published(&self) -> tokio::sync::watch::Receiver<Scope> {
+        self.published.subscribe()
+    }
+
     fn save(&mut self, candidate: Scope) -> Result<(), String> {
         self.commit(&candidate.write_state()?)?;
+        self.published.send_replace(candidate.clone());
         self.root = candidate;
         Ok(())
     }
