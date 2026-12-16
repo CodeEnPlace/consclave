@@ -141,8 +141,15 @@ impl Waitpoint {
 }
 
 pub(super) fn capture(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    capture_with_trace(scope, form, Rc::default())
+}
+
+pub(super) fn capture_with_trace(
+    scope: Scope,
+    form: Value,
+    node: Rc<Node>,
+) -> LocalBoxFuture<'static, Outcome> {
     async move {
-        let node = Rc::<Node>::default();
         let (first, signal) = futures::channel::oneshot::channel();
         let waiting = Rc::new(Waitpoint {
             first: RefCell::new(Some(first)),
@@ -191,6 +198,33 @@ pub(super) fn capture(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outc
                 Ok((blocked, Value::Volatile(job)))
             }
         }
+    }
+    .boxed_local()
+}
+
+/// Terminal callers receive both the output and any writes made while producing it.
+pub(super) fn terminal(
+    scope: Scope,
+    form: Value,
+    submit: fn(Scope, Value) -> LocalBoxFuture<'static, Outcome>,
+) -> LocalBoxFuture<'static, Outcome> {
+    async move {
+        let previous = scope.updates.clone();
+        let writes = Rc::new(RefCell::new(Vec::new()));
+        let collect = Rc::downgrade(&writes);
+        let scope = scope.with_updates(Rc::new(move |before, after| {
+            if let Some(writes) = collect.upgrade() {
+                writes.borrow_mut().push((before, after));
+            }
+            Ok(())
+        }));
+        let (mut next, value) = submit(scope, form).await?;
+        let value = settle(value).await?;
+        for (before, after) in writes.take() {
+            next = next.merge_updates(&before, &after);
+        }
+        next.updates = previous;
+        Ok((next, value))
     }
     .boxed_local()
 }

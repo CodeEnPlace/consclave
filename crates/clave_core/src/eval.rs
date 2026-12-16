@@ -1,7 +1,7 @@
 //! Persistent evaluation with a trampoline for calls in tail position.
 
 mod observation;
-pub use observation::{inspect, recorded};
+pub use observation::{inspect, recorded, submit_recorded};
 mod volatile;
 pub use volatile::{Invocation, settle, submit};
 mod forms;
@@ -30,11 +30,7 @@ fn fresh_id() -> u64 {
 
 pub async fn run(scope: Scope, source: &str) -> Outcome {
     let form = crate::read(source)?;
-    if scope.driver.is_some() {
-        let (scope, value) = submit(scope, form).await?;
-        return Ok((scope, settle(value).await?));
-    }
-    evaluate(scope, form).await
+    volatile::terminal(scope, form, submit).await
 }
 
 // r[impl error.abort]

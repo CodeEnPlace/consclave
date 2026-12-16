@@ -433,3 +433,53 @@ fn delayed_global_reads_use_the_latest_root_in_previews_and_terminal_results() {
         );
     });
 }
+
+// r[verify volatile.demand] r[verify observation.history]
+#[test]
+fn terminal_entry_points_without_an_executor_keep_resumed_writes_and_independent_replies() {
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(5),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let scope = Scope::initial()
+            .with_binding("gate", Value::Settling("gate".into(), output))
+            .unwrap();
+        let source = Value::source(read("(cond (gate (let reached 9)))").unwrap());
+        let scope = scope.with_binding("entry", source.clone()).unwrap();
+        for pending in [
+            eval::run(scope.clone(), "((fn () (let ignored gate) 42))").boxed_local(),
+            eval::recorded(
+                scope.clone(),
+                Value::source(read("((fn () (let ignored gate) 42))").unwrap()),
+            ),
+        ] {
+            assert_eq!(
+                pending
+                    .now_or_never()
+                    .expect("independent result waited")
+                    .unwrap()
+                    .1,
+                Value::num(42.)
+            );
+        }
+        let mut result = eval::recorded(scope.clone(), source.clone());
+        assert!(futures::poll!(&mut result).is_pending());
+        finish.send(Value::num(7.)).unwrap();
+        assert_eq!(
+            result.await.unwrap().0.global("reached"),
+            Some(Value::num(9.))
+        );
+        assert_eq!(
+            eval::recorded(scope, source)
+                .await
+                .unwrap()
+                .0
+                .global("reached"),
+            Some(Value::num(9.))
+        );
+    });
+}

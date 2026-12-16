@@ -264,7 +264,27 @@ fn key(source: &Value) -> Result<(&Rc<crate::SourceForm>, usize), Fault> {
 }
 
 // r[impl observation.history]
-pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome> {
+pub fn recorded(scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome> {
+    async move {
+        let (_, id) = key(&source)?;
+        let result = super::volatile::terminal(scope.clone(), source, submit_recorded).await?;
+        let saved = scope.registry.0.borrow().get(&id).and_then(|entry| {
+            entry
+                .original
+                .matches(&scope)
+                .then(|| entry.retry_scope.clone())
+                .flatten()
+        });
+        let (mut next, value) = result;
+        if let Some(saved) = saved {
+            next = next.at_wait(&saved);
+        }
+        Ok((next, value))
+    }
+    .boxed_local()
+}
+
+pub fn submit_recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome> {
     async move {
         let (form, id) = key(&source)?;
         let registry = scope.registry.clone();
@@ -275,7 +295,7 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
             .map(|entry| (entry.original.matches(&scope), entry.completion.clone()));
         if let Some((original, completion)) = previous {
             if !original {
-                return evaluate(scope, form.value.clone()).await;
+                return super::volatile::submit(scope, form.value.clone()).await;
             }
             let value = completion.await?;
             let transition = registry.0.borrow()[&id].retry_scope.clone();
@@ -309,12 +329,19 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
                 active: Some((detached(scope.clone()), Rc::clone(&node))),
             },
         );
-        scope.cursor = Some(Cursor::new(node, false));
-        let result = if scope.driver.is_some() {
-            super::volatile::capture(scope, form.value.clone()).await
-        } else {
-            occurrence(scope, form.value.clone()).await
-        };
+        let previous_updates = scope.updates.clone();
+        let weak = Rc::downgrade(&registry.0);
+        scope = scope.with_updates(Rc::new(move |before, after| {
+            if let Some(registry) = weak.upgrade()
+                && let Some(entry) = registry.borrow_mut().get_mut(&id)
+                && entry.original.live()
+            {
+                let base = entry.retry_scope.as_ref().unwrap_or(&before);
+                entry.retry_scope = Some(detached(base.merge_updates(&before, &after)));
+            }
+            Ok(())
+        }));
+        let result = super::volatile::capture_with_trace(scope, form.value.clone(), node).await;
         {
             let mut entries = registry.0.borrow_mut();
             let entry = entries.get_mut(&id).unwrap();
@@ -334,6 +361,7 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
         );
         result.map(|(mut scope, value)| {
             scope.cursor = None;
+            scope.updates = previous_updates;
             (scope, value)
         })
     }
