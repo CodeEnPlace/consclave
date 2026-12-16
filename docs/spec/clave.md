@@ -442,14 +442,15 @@ Submit the forms separately. The four calls return `1 1 2 2`. Each `cond` select
 r[peek.source]
 `(peek source)` evaluates its operand to the source occurrence of a registered call, such as the source stored in a mind's tool-call entry. Keeping an alias preserves the association. Parsing or constructing another equal expression creates a different occurrence. An unassociated source yields `(error "no associated evaluation")`. Each function call gets its own frame, even when another call uses identical arguments. For `(let id (fn (n) n))`, the same body occurrence of `n` gives `1` in `(id 1)` and `2` in `(id 2)`. Aliasing the function with `(let alias id)` preserves its identity, so `(= alias id)` yields `true`. Evaluating another `(fn (n) n)` creates a distinct function.
 
-A stored expression can also be evaluated directly. This example binds two names to the same code and constructs another expression with the same spelling. In the unchanged caller scope, the shared expression reuses the generated symbol. The newly constructed expression generates a fresh symbol.
+r[eval.fresh]
+Every explicit `eval` starts a fresh invocation in its caller’s scope, including when the same stored expression is evaluated twice in that scope. Each invocation of `gensym` produces a fresh symbol. Binding its result once lets aliases share that symbol.
 
 ```lisp
 (do
-  (let form '(gensym) alias form)
-  (list (= (eval form) (eval alias))
-        (= (eval form) (eval (list 'gensym)))))
-; (true false)
+  (let form '(gensym) saved (eval form) alias saved)
+  (list (= (eval form) (eval form))
+        (= saved alias)))
+; (false true)
 ```
 
 r[peek.observation]

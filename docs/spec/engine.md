@@ -183,10 +183,10 @@ r[minds.streaming]
 ## Evaluation records and volatility
 
 r[observation.identity]
-Key each evaluated occurrence by immutable scope identity and source occurrence identity. Share immutable parent frames and retain the actual callee frame for each invocation. Equal source text, equal bindings, or an address into temporary storage cannot establish identity. Copies of a source reference preserve identity. Internal occurrence identity preserves existing language equality, including function identity.
+Each ordinary evaluation creates a new invocation, even when both the immutable input scope and the source occurrence are identical. Share immutable parent frames and retain the actual callee frame for each invocation. Equal source text, equal bindings, or an address into temporary storage cannot establish identity. Copies of a source reference preserve identity. Internal occurrence identity preserves existing language equality, including function identity.
 
 r[observation.cache]
-Retain stable results with their scope transitions. Sample ordinary Externals once per occurrence. Retain a settling External's live source until it reports a final sample, then reuse that result. Preserve already started effects and fresh allocations when revisiting an invocation. Stability depends on the observations used, including control dependencies, and propagates through nested forms, function calls and Native operands.
+Retain completed work and its scope transitions within a recorded invocation so previews can revisit it. Ordinary evaluations perform fresh execution without consulting a cross-invocation result cache. Sample ordinary Externals once per occurrence. Retain a settling External's live source until it reports a final sample, then reuse that result. Preserve already started effects and fresh allocations when revisiting an invocation. Stability depends on the observations used, including control dependencies, and propagates through nested forms, function calls and Native operands.
 
 r[observation.preview]
 Ordinary Rust evaluation suspends at a volatile read until settlement, preserving sequencing and transaction boundaries. A preview uses available samples immediately and revisits dependencies in the recorded frames. Reuse completed work. Isolate preview writes, allow safe computations, and residualize an unreached effect with its surrounding expression. Host callbacks require an explicit preview-safe classification before speculative invocation.
