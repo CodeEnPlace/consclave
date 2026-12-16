@@ -30,8 +30,7 @@ pub(crate) fn protect(before: &Scope, after: &Scope) -> Result<(), String> {
         return Ok(());
     };
     let current = after.global("minds");
-    let locked = after.global_is_locked("minds");
-    if !locked && matches!(&current, Some(Value::Map(m)) if old.ptr_eq(m)) {
+    if matches!(&current, Some(Value::Map(m)) if old.ptr_eq(m)) {
         return Ok(());
     }
     for (id, history) in &old {
@@ -39,8 +38,8 @@ pub(crate) fn protect(before: &Scope, after: &Scope) -> Result<(), String> {
             continue;
         };
         let unchanged = matches!(&current, Some(Value::Map(m)) if m.get(id) == Some(history));
-        if (!unchanged || locked) && Turn::read(events).is_some_and(|t| !t.calls.is_empty()) {
-            return Err("cannot change or lock a mind history with outstanding tool calls".into());
+        if !unchanged && Turn::read(events).is_some_and(|t| !t.calls.is_empty()) {
+            return Err("cannot change a mind history with outstanding tool calls".into());
         }
     }
     Ok(())

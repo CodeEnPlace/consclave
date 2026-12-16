@@ -14,7 +14,6 @@ pub(super) enum SpecialForm {
     Quasiquote,
     Cond,
     Let,
-    Lock,
     Function,
     Macro,
     Gc,
@@ -29,7 +28,6 @@ impl SpecialForm {
             "quasiquote" => Self::Quasiquote,
             "cond" => Self::Cond,
             "let" => Self::Let,
-            "lock" => Self::Lock,
             "fn" => Self::Function,
             "macro" => Self::Macro,
             "gc" => Self::Gc,
@@ -37,11 +35,7 @@ impl SpecialForm {
         })
     }
 
-    pub(super) async fn run(
-        self,
-        mut scope: Scope,
-        forms: &[Value],
-    ) -> Result<(Scope, Step), Fault> {
+    pub(super) async fn run(self, scope: Scope, forms: &[Value]) -> Result<(Scope, Step), Fault> {
         match self {
             Self::RestoreValue => {
                 let value = super::source::restore(&scope, forms)?;
@@ -53,10 +47,6 @@ impl SpecialForm {
                 .map(returned),
             Self::Cond => condition(scope, forms).await,
             Self::Let => scope.bind_group(forms).await.map(returned),
-            Self::Lock => {
-                let value = scope.lock(unary("lock", forms)?)?;
-                Ok((scope, Step::Return(value)))
-            }
             Self::Function | Self::Macro => {
                 let value = function::construct(&scope, forms, matches!(self, Self::Macro))?;
                 Ok((scope, Step::Return(value)))

@@ -46,18 +46,16 @@ fn independent_invocations_restore_bindings_closures_and_the_prelude() {
 
 // r[verify cli.abort] r[verify cli.form] r[verify cli.state] r[verify limits.evaluation-depth]
 #[test]
-fn failures_leave_state_intact_and_locks_survive_reload() {
+fn failures_leave_state_intact_after_reload() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("db");
     assert!(!probe(&state, "missing").status.success());
     assert!(!state.exists());
     success(probe(&state, "(let loop (fn () (- 1 (loop))))"));
-    success(probe(&state, "(lock loop)"));
     let committed = fs::read(&state).unwrap();
     for (source, reason) in [
         ("", "form"),
         ("(let x 2) x", "form"),
-        ("(let loop 2)", "locked"),
         ("(loop)", "evaluation nesting limit exceeded"),
     ] {
         let out = probe(&state, source);
@@ -107,4 +105,15 @@ fn overlapping_processes_keep_each_successful_update() {
         success(probe(&state, "(list x0 x1 x2 x3 x4 x5)")),
         "(0 1 2 3 4 5)\n"
     );
+}
+
+#[test]
+fn legacy_binding_locks_expire_and_lock_is_an_ordinary_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    fs::write(&state, "'{bindings {x 1} locks (x lock)}").unwrap();
+    assert!(!probe(&state, "(lock x)").status.success());
+    success(probe(&state, "(let x 2 lock (fn (v) v))"));
+    assert_eq!(success(probe(&state, "(lock x)")), "2\n");
+    assert!(!fs::read_to_string(state).unwrap().contains("locks"));
 }

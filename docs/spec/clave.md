@@ -121,12 +121,6 @@ Shadowing must occur across distinct `let` forms. A binding group must not use d
 r[form.do]
 The prelude must define `do` by wrapping its forms in an immediately invoked zero-argument function. Even at top level, `(do (let x 1) x)` returns 1 and leaves the enclosing binding of `x` as it was on entry.
 
-r[scope.lock]
-The `(lock key)` special form must prevent subsequent rebinding of the protected key.
-
-r[eval.lock-frame]
-**Review.** `(lock key)` takes an unevaluated symbol, returns it, and protects that name in the innermost frame. A lock can reserve an absent name. A local lock expires with its frame. A root lock survives collection, even if the protected binding is removed.
-
 ## Call functions
 
 A function can be passed as a value. Supplying fewer than its required arguments gives you another function. Once the required arguments arrive, omitted optional arguments take their defaults.

@@ -5,11 +5,9 @@ use std::{cell::Cell, rc::Rc};
 // r[verify scope.root]
 // r[verify scope.let-value]
 // r[verify scope.shadow]
-// r[verify scope.lock]
 // r[verify value.persistence]
 // r[verify error.abort]
 // r[verify eval.transaction]
-// r[verify eval.lock-frame]
 #[test]
 fn evaluation_keeps_earlier_roots_and_discards_failed_changes() {
     block_on(async {
@@ -24,24 +22,18 @@ fn evaluation_keeps_earlier_roots_and_discards_failed_changes() {
         assert_eq!(run(bound.clone(), "x").await.unwrap().1, Value::num(1.0));
         assert!(run(original, "x").await.is_err());
 
-        let (locked, _) = run(bound, "(lock x)").await.unwrap();
-        let before = locked.clone();
+        let before = bound.clone();
         assert!(
-            run(locked.clone(), "(list (let y 2) (let x 3))")
+            run(bound.clone(), "(list (let y 2) missing)")
                 .await
                 .is_err()
         );
-        assert!(run(locked.clone(), "y").await.is_err());
-        let (after, local) = run(locked, "((fn () (let x 5)))").await.unwrap();
+        assert!(run(bound.clone(), "y").await.is_err());
+        let (after, local) = run(bound, "((fn () (let x 5)))").await.unwrap();
         assert!(before.same_root(&after));
         assert_eq!(print(&local), "{x 5}");
         assert_eq!(run(after, "x").await.unwrap().1, Value::num(1.0));
-        assert!(run(before.clone(), "(let a 1 a 2)").await.is_err());
-        assert!(
-            run(before, "((fn (x) (lock x) (let x 2)) 1)")
-                .await
-                .is_err()
-        );
+        assert!(run(before, "(let a 1 a 2)").await.is_err());
     });
 }
 
@@ -368,7 +360,6 @@ fn tail_calls_cross_mutual_recursion_apply_eval_and_macro_expansions() {
 fn collection_follows_registry_keys_values_code_data_and_current_bindings() {
     block_on(async {
         let (scope, _) = run(Scope::initial(), "(let clave-gc-keep {foo bar} foo (fn () old-dep) bar {data (another)} old-dep 1 new-dep 2 data 3 another 4 garbage 5 protected 6)").await.unwrap();
-        let (scope, _) = run(scope, "(lock protected)").await.unwrap();
         let (scope, _) = run(scope, "(let foo ((fn (local) (fn () (eval local))) (quote new-dep)) clave-gc-keep {foo bar eval eval})").await.unwrap();
         let before = scope.clone();
         let (scope, _) = run(scope, "(gc)").await.unwrap();
@@ -384,7 +375,7 @@ fn collection_follows_registry_keys_values_code_data_and_current_bindings() {
         assert!(run(scope.clone(), "old-dep").await.is_err());
         assert!(run(scope.clone(), "garbage").await.is_err());
         assert!(run(scope.clone(), "protected").await.is_err());
-        assert!(run(scope, "(let protected 7)").await.is_err());
+        assert!(run(scope, "(let protected 7)").await.is_ok());
         assert_eq!(run(before, "garbage").await.unwrap().1, Value::num(5.0));
         let (invalid, _) = run(Scope::initial(), "(let clave-gc-keep 1)")
             .await

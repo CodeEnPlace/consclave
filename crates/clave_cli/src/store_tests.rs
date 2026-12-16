@@ -95,7 +95,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
             .await
             .unwrap();
         let batch = r#"(calls "(cond ((let old x) (cond ((let x (+ old 1)) x))))"
-                "(cond ((let y 8) y))" "(let partial 77 fault missing)" "(let minds {})" "(lock minds)" "x")"#;
+                "(cond ((let y 8) y))" "(let partial 77 fault missing)" "(let minds {})" "missing-tool-binding" "x")"#;
         let message = print(&Value::String(batch.into()));
         store
             .eval(&format!("(mind/send id {message})"))

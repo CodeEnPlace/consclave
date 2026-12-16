@@ -444,9 +444,6 @@ pub(crate) async fn next(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
 ) -> Result<Option<Scope>, String> {
-    if scope.global_is_locked("minds") {
-        return Ok(None);
-    }
     let Some(Value::Map(minds)) = scope.global("minds") else {
         return Ok(None);
     };

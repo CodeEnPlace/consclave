@@ -14,7 +14,6 @@ const GC_REGISTRY: &str = "clave-gc-keep";
 #[derive(Clone, Default)]
 struct Root {
     bindings: Bindings,
-    locked: OrdSet<Value>,
 }
 
 #[derive(Clone, Default)]
@@ -85,7 +84,6 @@ impl Bindings {
 pub(super) struct Frame {
     id: u64,
     pub(super) bindings: Bindings,
-    locked: OrdSet<Value>,
 }
 
 impl Frame {
@@ -94,7 +92,6 @@ impl Frame {
         Some(Self {
             id: self.id,
             bindings,
-            locked: self.locked.clone(),
         })
     }
 }
@@ -137,7 +134,6 @@ impl Scope {
                         .collect(),
                     pending: OrdMap::new(),
                 },
-                locked: OrdSet::new(),
             }),
             locals: Locals::new(),
             evaluation_depth: 0,
@@ -156,15 +152,10 @@ impl Scope {
             .and_then(|slot| slot.ready())
     }
 
-    pub fn global_is_locked(&self, name: &str) -> bool {
-        self.root.locked.contains(&Value::sym(name))
-    }
-
     /// Install a host binding in the root while preserving any earlier root.
     pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
         let name = name.into();
         let key = Value::sym(name.clone());
-        ensure_unlocked(&self.root.locked, &key)?;
         // r[impl writer.host-symbol]
         let value = match value {
             Value::Native(_, native) => Value::Native(name, native),
@@ -179,7 +170,6 @@ impl Scope {
         self.locals.push_back(Frame {
             id: fresh_id(),
             bindings: Bindings::default(),
-            locked: OrdSet::new(),
         });
     }
 
@@ -189,7 +179,6 @@ impl Scope {
             .back_mut()
             .expect("function call must open a local frame");
         let key = Value::sym(name);
-        ensure_unlocked(&frame.locked, &key)?;
         frame.bindings.define(key, value);
         Ok(())
     }
@@ -207,28 +196,6 @@ impl Scope {
         } else {
             &mut Rc::make_mut(&mut self.root).bindings
         }
-    }
-
-    fn locks(&self) -> &OrdSet<Value> {
-        self.locals
-            .back()
-            .map(|frame| &frame.locked)
-            .unwrap_or(&self.root.locked)
-    }
-
-    // r[impl scope.lock]
-    // r[impl eval.lock-frame]
-    pub(super) fn lock(&mut self, key: Value) -> Result<Value, Fault> {
-        if !matches!(&key, Value::Symbol(_)) {
-            return Err("lock expects a symbol".into());
-        }
-        let locked = if let Some(frame) = self.locals.back_mut() {
-            &mut frame.locked
-        } else {
-            &mut Rc::make_mut(&mut self.root).locked
-        };
-        locked.insert(key.clone());
-        Ok(key)
     }
 
     pub(super) async fn lookup(self, name: &str) -> Result<(Self, Option<Value>), Fault> {
@@ -272,7 +239,6 @@ impl Scope {
             if !seen.insert(name) {
                 return Err(format!("duplicate binding {name}"));
             }
-            ensure_unlocked(self.locks(), &pair[0])?;
             names.push(pair[0].clone());
             slots.push(State::Pending(pair[1].clone()));
         }
@@ -351,13 +317,6 @@ impl Scope {
         }
         Ok((self, Value::list([])))
     }
-}
-
-fn ensure_unlocked(locked: &OrdSet<Value>, key: &Value) -> Result<(), Fault> {
-    if locked.contains(key) {
-        return Err(format!("locked binding {}", crate::print(key)));
-    }
-    Ok(())
 }
 
 enum Slot {
@@ -601,7 +560,6 @@ impl Frame {
         Ok(Self {
             id: fresh_id(),
             bindings,
-            locked: OrdSet::new(),
         })
     }
 }
@@ -630,23 +588,13 @@ impl Group {
 }
 
 impl Scope {
-    /// Serialize the committed root, including locks on names without bindings.
+    /// Serialize the committed root bindings.
     // r[impl cli.state]
     pub fn write_state(&self) -> Result<String, Fault> {
-        let state = Value::Map(
-            [
-                (
-                    Value::sym("bindings"),
-                    Value::Map(self.root.bindings.snapshot()),
-                ),
-                (
-                    Value::sym("locks"),
-                    Value::list(self.root.locked.iter().cloned()),
-                ),
-            ]
-            .into_iter()
-            .collect(),
-        );
+        let state = Value::Map(OrdMap::unit(
+            Value::sym("bindings"),
+            Value::Map(self.root.bindings.snapshot()),
+        ));
         crate::write_source(&state)
     }
 
@@ -659,15 +607,13 @@ impl Scope {
         let Some(Value::Map(values)) = state.remove(&Value::sym("bindings")) else {
             return Err("expected a bindings map".into());
         };
-        let Some(Value::List(locks)) = state.remove(&Value::sym("locks")) else {
-            return Err("expected a locks list".into());
-        };
-        if !state.is_empty()
-            || !values
-                .keys()
-                .chain(locks.iter())
-                .all(|key| matches!(key, Value::Symbol(_)))
+        // Older roots carry a list of reserved binding names.
+        if let Some(legacy) = state.remove(&Value::sym("locks"))
+            && !matches!(legacy, Value::List(names) if names.iter().all(|v| matches!(v, Value::Symbol(_))))
         {
+            return Err("invalid legacy locks list".into());
+        }
+        if !state.is_empty() || !values.keys().all(|key| matches!(key, Value::Symbol(_))) {
             return Err("invalid state fields or binding names".into());
         }
         Ok(Self {
@@ -676,7 +622,6 @@ impl Scope {
                     values,
                     pending: OrdMap::new(),
                 },
-                locked: locks.into_iter().collect(),
             }),
             locals: Locals::new(),
             evaluation_depth: 0,
