@@ -481,3 +481,92 @@ async fn claimed_tool_does_not_start_again_after_process_loss() {
     assert_eq!(history.matches(" tool_result ").count(), 2);
     assert!(history.contains("tool evaluation interrupted by restart"));
 }
+
+// r[verify server.poison]
+#[tokio::test]
+async fn review_poisoned_store_refuses_new_submissions() {
+    let dir = tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (store, _jobs) = Store::open(&state).await.unwrap().driven();
+    let previous = fs::read(&state).unwrap();
+    store.borrow_mut().poisoned = true;
+    let result = Store::submit(&store, "(cond ((let forbidden true) 42))").await;
+    assert!(result.is_err(), "poisoned store accepted a new evaluation");
+    assert!(store.borrow().root().global("forbidden").is_none());
+    assert_eq!(fs::read(&state).unwrap(), previous);
+}
+
+// r[verify minds.checkpoint-isolation]
+#[tokio::test]
+async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
+    use clave_core::{Sample, SettlingSource};
+    use futures::{FutureExt, future::LocalBoxFuture};
+    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    use tokio::sync::watch;
+
+    struct Gate(watch::Receiver<bool>);
+    impl SettlingSource for Gate {
+        fn sample(&self) -> Result<Sample, String> {
+            Ok(Sample {
+                value: Value::sym("true"),
+                volatile: !*self.0.borrow(),
+            })
+        }
+        fn settled(&self) -> LocalBoxFuture<'static, Result<Value, String>> {
+            let mut gate = self.0.clone();
+            async move {
+                gate.wait_for(|open| *open)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Value::sym("true"))
+            }
+            .boxed_local()
+        }
+    }
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    let (open, gate) = watch::channel(false);
+    store
+        .save(
+            store
+                .root()
+                .clone()
+                .with_binding("gate", Value::Settling("gate".into(), Rc::new(Gate(gate))))
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .eval("(let first-id (mind/new \"stream\"))")
+        .await
+        .unwrap();
+    let mut published = store.published();
+    let client = async {
+        while !path.with_added_extension("key").exists() {
+            tokio::task::yield_now().await;
+        }
+        let key = fs::read(path.with_added_extension("key")).unwrap();
+        let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        crate::network::exchange(&endpoint, peer, r#"(cond ((let other-id (cond (gate (mind/new "echo")))) (mind/send first-id "one two three four five")))"#).await.unwrap();
+        published
+            .wait_for(|s| {
+                s.global("minds")
+                    .is_some_and(|m| print(&m).contains("status active"))
+            })
+            .await
+            .unwrap();
+        open.send_replace(true);
+        let reply = crate::network::exchange(&endpoint, peer, "(get minds other-id)")
+            .await
+            .unwrap();
+        assert!(
+            reply.starts_with("(ok "),
+            "concurrent mind disappeared: {reply}"
+        );
+    };
+    tokio::select! {
+        r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),
+        r = tokio::time::timeout(std::time::Duration::from_secs(12), client) => r.unwrap(),
+    }
+}

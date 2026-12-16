@@ -508,3 +508,33 @@ fn restart_preserves_legacy_fragment_events_and_closes_their_request() {
     assert_eq!(history.matches(" stream_delta ").count(), 1);
     assert!(!history.contains(" stream "));
 }
+
+// r[verify minds.tool-handoff]
+#[test]
+fn review_recovery_leaves_a_tool_call_without_handoff_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let source = r#"(let minds {"mind0001" (("call0001" "2026-01-01T00:00:00Z" tool_call {tool "clave" request_id "req00001" source "(cond ((let dispatched 27) dispatched))"}))})"#;
+    success(
+        Command::new(CLAVE)
+            .arg("probe")
+            .arg(&state)
+            .arg(source)
+            .output()
+            .unwrap(),
+    );
+    let (_server, peer) = start(&state);
+    let reply = run(&peer, "dispatched");
+    assert!(
+        !reply.status.success(),
+        "malformed history ran a tool: {:?}",
+        reply.stdout
+    );
+    assert!(
+        String::from_utf8(reply.stderr)
+            .unwrap()
+            .contains("unbound symbol dispatched")
+    );
+    let history = success(run(&peer, "(get minds \"mind0001\")"));
+    assert!(!history.contains("tool_start"));
+}

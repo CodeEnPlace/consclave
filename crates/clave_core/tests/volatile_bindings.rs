@@ -253,3 +253,24 @@ fn a_resumed_branch_publishes_its_binding_into_the_latest_root() {
         assert_eq!(scope.global("other"), Some(Value::num(5.)));
     });
 }
+
+// r[verify peek.private-initializer]
+#[test]
+fn review_preview_leaves_forward_initializers_for_ordinary_evaluation() {
+    block_on(async {
+        let (scope, _) = eval::run(Scope::initial(), clave_core::PRELUDE)
+            .await
+            .unwrap();
+        let (_, kind) = eval::run(
+            scope.clone(),
+            "(do (let a (peek b) b (gensym)) (type-of b))",
+        )
+        .await
+        .unwrap();
+        assert_eq!(kind, Value::sym("symbol"));
+        let (_, effect) = eval::run(scope, "(cond ((let a (peek b) b (let effect 7)) effect))")
+            .await
+            .unwrap();
+        assert_eq!(effect, Value::num(7.));
+    });
+}
