@@ -1,11 +1,11 @@
 # Bash and hands — design notes
 
-These notes record the proposed interface and the decisions from the design discussion. General async evaluation is still under discussion.
+Hands are planned. The [language guide](spec/clave.md#running-a-mind) and [engine rules for volatile bindings](spec/engine.md#publishing-volatile-bindings) describe the existing evaluation model.
 
 ## Interface and execution
 
 - A hand is a long-running `clave hand --peer <core-peer-id>` process. It connects to the configured core over iroh and registers. The hand’s peer ID identifies it. The hand trusts that core, and callers admitted to the core can use its hands.
-- The host native is `(run-bash-on-hand hand-id timeout command)`. It takes one Bash source string and returns a live promise. The Lisp helper `(bash hand-id command [timeout])` awaits it internally. An agent using the helper receives the final result in its ordinary tool response.
+- The host native is `(run-bash-on-hand hand-id timeout command)`. It takes one Bash source string. The Lisp helper `(bash hand-id command [timeout])` supplies the default timeout. Ordinary evaluation waits for the terminal result when demanded. An agent receives that result in its tool response.
 - Timeout is in seconds, defaults to 10, and has a maximum of 300. Measuring from process launch and killing the process group on expiry were proposed.
 - A hand runs commands sequentially. Each command gets a fresh Bash process in the hand’s startup directory. Files persist across commands. Shell variables, options, and changes to working directory last for that invocation.
 - The hand streams combined stdout and stderr to the core. A normal exit yields a value such as `{status exited exit_code 1 output "..."}`. Nonzero exit is a process outcome. Timeout and disconnect can both be terminal without an exit code.
@@ -13,12 +13,10 @@ These notes record the proposed interface and the decisions from the design disc
 
 ## Visibility and transactions
 
-Humans should be able to inspect progress with `clave run` while an agent waits. Other clients can submit work. The promise provides a live view of one invocation. The desired interface requires no additional user-facing run ID. For mind-initiated calls the existing history entry is a possible place to find progress, including for calls hidden inside Lisp helpers.
+A caller can publish a pending binding such as `(let job (bash hand-id "pwd"))`. Another client can inspect it with `(peek job)`. For a mind tool call, the UI can also peek the recorded source occurrence. Both observe the same execution. Peeking must never launch another command.
 
-`await` suspends the calling evaluation. Suspension commits none of its candidate Lisp state. Resolution resumes that evaluation, and successful completion commits the result. A later Lisp fault discards its staged bindings. Work already performed by the host, including filesystem effects, can survive that fault.
+Host filesystem effects can survive a later Lisp fault. If the core restarts, an unfinished volatile binding restores as an interrupted fault. The core must never replay the command to reconstruct its output.
 
-## Questions carried into the async design
+## Decisions still open
 
-A tool-call entry already identifies an evaluation and stores its literal source. Parsing that source can identify syntax. Only execution reveals which branch ran, how often a helper was called, and which promises currently exist. The representation and lifetime of that runtime association are open. Direct client evaluations have no mind history entry.
-
-Other open questions include where live progress resides while the root is uncommitted, what later symbol lookups see after suspension, how concurrent writes interact at commit, and what happens to a suspended evaluation if its observer disconnects or the core restarts. Bounded output and truncation were discussed as implementation options.
+Set the output limit and truncation behavior. Specify the result shape for timeout and disconnect, when the timeout starts for a queued command, and how to terminate a running command on expiry. Confirm how the hand handles a command already running when its connection drops.
