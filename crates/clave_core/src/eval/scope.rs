@@ -145,16 +145,10 @@ impl Locals {
 #[derive(Clone)]
 pub(super) struct ScopeKey(Weak<Root>, Option<Weak<FrameLink>>);
 impl ScopeKey {
-    pub(super) fn address(&self, form: &Rc<()>) -> (usize, usize, usize) {
-        (
-            self.0.as_ptr() as usize,
-            self.1.as_ref().map_or(0, |p| p.as_ptr() as usize),
-            Rc::as_ptr(form) as usize,
-        )
-    }
     pub fn live(&self) -> bool {
         self.0.strong_count() > 0 && self.1.as_ref().is_none_or(|frame| frame.strong_count() > 0)
     }
+
     pub fn matches(&self, scope: &Scope) -> bool {
         self.0.as_ptr() == Rc::as_ptr(&scope.root)
             && self.1.as_ref().map(Weak::as_ptr) == scope.locals.0.as_ref().map(Rc::as_ptr)
