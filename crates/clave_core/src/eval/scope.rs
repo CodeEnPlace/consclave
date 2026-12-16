@@ -187,6 +187,7 @@ pub struct Scope {
     pub(super) driver: Option<super::volatile::Driver>,
     pub(super) waiting: Option<Rc<super::volatile::Waitpoint>>,
     pub(super) updates: Option<super::volatile::Updates>,
+    current_root: Option<Rc<dyn Fn() -> Option<Scope>>>,
     pub(super) registry: super::observation::Registry,
     pub(super) cursor: Option<Rc<super::observation::Cursor>>,
     root: Rc<Root>,
@@ -224,6 +225,7 @@ impl Scope {
             evaluation_depth: 0,
             driver: None,
             updates: None,
+            current_root: None,
             waiting: None,
             registry: Default::default(),
             cursor: None,
@@ -241,6 +243,28 @@ impl Scope {
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
         self.driver = Some(driver);
         self
+    }
+
+    pub fn with_current_root(mut self, read: Rc<dyn Fn() -> Option<Scope>>) -> Self {
+        self.current_root = Some(read);
+        self
+    }
+
+    pub(super) fn current(&self) -> Option<Self> {
+        self.current_root.as_ref().and_then(|read| read())
+    }
+
+    pub(super) fn refresh_from(&mut self, previous: &Scope) {
+        if let Some(current) = self.current() {
+            self.root = self.merge_updates(previous, &current).root;
+        }
+    }
+
+    pub(super) fn snapshot_at_wait(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.waiting = None;
+        snapshot.cursor = None;
+        snapshot
     }
 
     pub(super) fn mark_wait(&self) -> Result<(), Fault> {
@@ -830,6 +854,7 @@ impl Scope {
             evaluation_depth: 0,
             driver: host.driver.clone(),
             updates: host.updates.clone(),
+            current_root: host.current_root.clone(),
             waiting: None,
             registry: Default::default(),
             cursor: None,

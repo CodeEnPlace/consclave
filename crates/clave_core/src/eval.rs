@@ -105,9 +105,9 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
         }
         (scope, step) = match step {
             Step::Evaluate(Value::Symbol(name)) => {
-                let (scope, value) = scope.lookup(&name).await?;
+                let (mut scope, value) = scope.lookup(&name).await?;
                 let value = value.ok_or_else(|| format!("unbound symbol {name}"))?;
-                let value = resolve_external(&scope, value).await?;
+                let value = resolve_external(&mut scope, value).await?;
                 (scope, Step::Return(value))
             }
             Step::Evaluate(Value::List(mut forms)) if !forms.is_empty() => {
@@ -135,7 +135,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                 }
             }
             Step::Evaluate(value) => {
-                let value = resolve_external(&scope, value).await?;
+                let value = resolve_external(&mut scope, value).await?;
                 (scope, Step::Return(value))
             }
             Step::Call {
@@ -231,16 +231,18 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
 // r[impl host.dereference]
 // r[impl eval.external-fault]
 // r[impl peek.observation]
-async fn resolve_external(scope: &Scope, value: Value) -> Result<Value, Fault> {
+async fn resolve_external(scope: &mut Scope, value: Value) -> Result<Value, Fault> {
     match value {
         Value::Volatile(job) => job.read(scope).await,
         Value::Settling(_, source) => {
             let sample = source.sample()?;
-            if !sample.volatile || scope.cursor.as_ref().is_some_and(|c| c.preview) {
+            if scope.cursor.as_ref().is_some_and(|c| c.preview) {
+                volatile::refresh_preview(scope);
+                Ok(sample.value)
+            } else if !sample.volatile {
                 Ok(sample.value)
             } else {
-                scope.mark_wait()?;
-                source.settled().await
+                volatile::wait(scope, source.settled()).await
             }
         }
         Value::External(_, resolver) => {

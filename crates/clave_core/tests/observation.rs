@@ -384,3 +384,52 @@ fn recorded_retry_reuses_the_original_transition_while_ordinary_eval_runs_again(
         assert_eq!(eval::run(new_root, "(peek entry)").await.unwrap().1, first);
     });
 }
+
+// r[verify volatile.continuation] r[verify volatile.binding]
+#[test]
+fn delayed_global_reads_use_the_latest_root_in_previews_and_terminal_results() {
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let gate = Rc::new(Output {
+            current: Cell::new(5),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let scope = Scope::initial()
+            .with_binding("gate", Value::Settling("gate".into(), gate))
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let x 1)").await.unwrap();
+        let latest = Rc::new(std::cell::RefCell::new(scope.clone()));
+        let weak = Rc::downgrade(&latest);
+        let scope =
+            scope.with_current_root(Rc::new(move || weak.upgrade().map(|r| r.borrow().clone())));
+        let (scope, _) = eval::submit(
+            scope,
+            read("(let a (list x gate x) b ((fn (saved) (list saved gate saved x)) x))").unwrap(),
+        )
+        .await
+        .unwrap();
+        let (scope, _) = eval::submit(scope, read("(let x 2 gate 88)").unwrap())
+            .await
+            .unwrap();
+        latest.replace(scope.clone());
+        assert_eq!(
+            eval::run(scope.clone(), "(peek a)").await.unwrap().1,
+            read("(1 5 2)").unwrap()
+        );
+        assert_eq!(
+            eval::run(scope.clone(), "(peek b)").await.unwrap().1,
+            read("(1 5 1 2)").unwrap()
+        );
+        finish.send(Value::num(7.)).unwrap();
+        assert_eq!(
+            eval::run(scope.clone(), "a").await.unwrap().1,
+            read("(1 7 2)").unwrap()
+        );
+        assert_eq!(
+            eval::run(scope, "b").await.unwrap().1,
+            read("(1 7 1 2)").unwrap()
+        );
+    });
+}

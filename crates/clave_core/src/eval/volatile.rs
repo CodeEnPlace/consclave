@@ -62,16 +62,43 @@ impl Invocation {
         evaluate(scope, form).await.map(|(_, v)| v)
     }
 
-    pub(super) async fn read(&self, scope: &Scope) -> Result<Value, Fault> {
+    pub(super) async fn read(&self, scope: &mut Scope) -> Result<Value, Fault> {
         if let Some(result) = self.terminal() {
             return result;
         }
         if scope.cursor.as_ref().is_some_and(|c| c.preview) {
-            return self.sample().await;
+            let sample = self.sample().await?;
+            refresh_preview(scope);
+            return Ok(sample);
         }
-        scope.mark_wait()?;
-        self.completion.clone().await
+        wait(scope, self.completion.clone().boxed_local()).await
     }
+}
+
+pub(super) fn refresh_preview(scope: &mut Scope) {
+    if let Some(baseline) = scope.cursor.as_ref().and_then(|c| c.resume_from()) {
+        scope.refresh_from(&baseline);
+    }
+}
+
+pub(super) async fn wait(
+    scope: &mut Scope,
+    mut done: LocalBoxFuture<'static, Result<Value, Fault>>,
+) -> Result<Value, Fault> {
+    if let std::task::Poll::Ready(value) = futures::poll!(&mut done) {
+        return value;
+    }
+    let baseline = scope.current().unwrap_or_else(|| scope.clone());
+    if let Some(cursor) = &scope.cursor {
+        cursor.record_wait(baseline.clone());
+    }
+    scope.mark_wait()?;
+    let result = done.await?;
+    scope.refresh_from(&baseline);
+    if let Some(waiting) = &scope.waiting {
+        waiting.previous.replace(Some(scope.snapshot_at_wait()));
+    }
+    Ok(result)
 }
 
 // r[impl volatile.publication] r[impl volatile.continuation] r[impl volatile.demand]
@@ -79,6 +106,7 @@ pub fn submit(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
     capture(scope, form)
 }
 
+// r[impl volatile.binding]
 pub(super) fn initialize(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
     async move {
         if let Value::Symbol(name) = form.datum()
@@ -98,9 +126,7 @@ pub(super) struct Waitpoint {
 
 impl Waitpoint {
     pub(super) fn reached(&self, scope: &Scope) -> Result<(), Fault> {
-        let mut snapshot = scope.clone();
-        snapshot.waiting = None;
-        snapshot.cursor = None;
+        let snapshot = scope.snapshot_at_wait();
         if let Some(first) = self.first.borrow_mut().take() {
             let _ = first.send(snapshot.clone());
         } else if let Some(before) = self.previous.borrow().as_ref()

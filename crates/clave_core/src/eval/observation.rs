@@ -28,6 +28,7 @@ struct Entry {
 
 #[derive(Default)]
 pub(super) struct Node {
+    resume_from: RefCell<Option<Scope>>,
     children: RefCell<Vec<(Value, Rc<Node>)>>,
     checkpoint: RefCell<Option<Checkpoint>>,
     native_args: RefCell<Option<Vec<Value>>>,
@@ -95,6 +96,15 @@ impl Cursor {
             }
         };
         Self::new(node, self.preview)
+    }
+
+    pub fn resume_from(&self) -> Option<Scope> {
+        self.node.resume_from.borrow().clone()
+    }
+
+    pub fn record_wait(&self, mut baseline: Scope) {
+        baseline.waiting = None;
+        self.node.resume_from.replace(Some(detached(baseline)));
     }
 
     pub fn checkpoint(&self, scope: &Scope, form: &Value, caller: &Option<super::scope::Locals>) {
@@ -235,6 +245,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
         parent.samples.borrow_mut().push((form, value.clone()));
     } else {
         let transition = (!entry.same_bindings(&next)).then(|| detached(next.clone()));
+        cursor.node.resume_from.borrow_mut().take();
         cursor.node.checkpoint.borrow_mut().take();
         cursor.node.children.borrow_mut().clear();
         cursor
