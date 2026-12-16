@@ -517,7 +517,7 @@ impl clave_core::SettlingSource for Gate {
     }
 }
 
-// r[verify minds.checkpoint-isolation]
+// r[verify minds.checkpoint-isolation] r[verify minds.stream-volatile]
 #[tokio::test]
 async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
     use iroh::{Endpoint, SecretKey, endpoint::presets};
@@ -548,14 +548,43 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
         let key = fs::read(path.with_added_extension("key")).unwrap();
         let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
         let endpoint = Endpoint::bind(presets::N0).await.unwrap();
-        crate::network::exchange(&endpoint, peer, r#"(cond ((let other-id (cond (gate (mind/new "echo"))) conflict (cond (gate (mind/send first-id "conflict")))) (mind/send first-id "one two three four five")))"#).await.unwrap();
+        crate::network::exchange(&endpoint, peer, r#"(cond ((let other-id (cond (gate (mind/new "echo"))) conflict (cond (gate (mind/send first-id "conflict")))) (mind/send first-id "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty")))"#).await.unwrap();
         published
-            .wait_for(|s| {
-                s.global("minds")
-                    .is_some_and(|m| print(&m).contains("status active"))
+            .wait_for(|root| {
+                root.global("minds")
+                    .is_some_and(|v| print(&v).contains("(volatile)"))
             })
             .await
             .unwrap();
+        let history = "(first (rest (get minds first-id)))";
+        let count = crate::network::exchange(&endpoint, peer, &format!("(length {history})"))
+            .await
+            .unwrap();
+        assert_eq!(count, "4");
+        let event = format!("(first (rest (get {history} 3)))");
+        let payload = format!("(first (rest (get {event} 3)))");
+        let parts = format!("(first (rest (get {payload} 'parts)))");
+        let read = format!("(get {parts} '(text 0))");
+        let partial = crate::network::exchange(&endpoint, peer, &format!("(peek {read})"))
+            .await
+            .unwrap();
+        assert!(
+            partial.starts_with("(ok \"one ") && !partial.contains("twenty"),
+            "{partial}"
+        );
+        let ordinary = crate::network::exchange(&endpoint, peer, &read);
+        tokio::pin!(ordinary);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), &mut ordinary)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, "(+ 20 22)")
+                .await
+                .unwrap(),
+            "42"
+        );
         open.send_replace(true);
         published
             .wait_for(|root| {
@@ -575,6 +604,11 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             })
             .await
             .unwrap();
+        let settled = ordinary.await.unwrap();
+        assert_eq!(
+            settled,
+            r#"(ok "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty")"#
+        );
         let reply = crate::network::exchange(&endpoint, peer, "(get minds other-id)")
             .await
             .unwrap();

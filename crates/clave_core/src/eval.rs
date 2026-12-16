@@ -3,7 +3,7 @@
 mod observation;
 pub use observation::{inspect, recorded, submit_recorded};
 mod volatile;
-pub use volatile::{Invocation, settle, submit};
+pub use volatile::{Invocation, Publisher, settle, submit};
 mod forms;
 mod function;
 mod meta;

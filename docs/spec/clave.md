@@ -402,6 +402,8 @@ Run the following expressions as separate `clave run` calls to create a mind, se
 (get minds demo)
 ```
 
+During inference, the history is an ordinary list. You can count its events or read an earlier statement immediately. The active `stream` event’s payload has a `parts` map keyed by channel and index. Given that map as `parts`, `(peek (get parts '(text 0)))` returns the current assistant text, for example `(ok "hel")`. An ordinary `(get parts '(text 0))` reply waits for the final string. Tool arguments use keys such as `(tool_arguments 0)`. A key appears with its first fragment.
+
 To construct the same input by hand on a fresh server, submit this form with `clave run`. The map contains one mind with a configuration and an unanswered user statement. Each event begins with its ID and UTC timestamp.
 
 ```lisp

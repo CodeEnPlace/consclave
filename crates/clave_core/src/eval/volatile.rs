@@ -14,7 +14,63 @@ pub type Updates = Rc<dyn Fn(Scope, Scope) -> Result<(), Fault>>;
 pub type Driver = Rc<dyn Fn(LocalBoxFuture<'static, ()>)>;
 type Completion = Shared<LocalBoxFuture<'static, Result<Value, Fault>>>;
 
-type Preview = (Scope, Value, Rc<Node>);
+#[derive(Clone)]
+enum Preview {
+    Evaluation(Box<(Scope, Value, Rc<Node>)>),
+    Published(Value),
+}
+
+/// A single producer owns settlement. Dropping it interrupts all outstanding readers.
+pub struct Publisher {
+    job: Rc<Invocation>,
+    finish: Option<futures::channel::oneshot::Sender<Result<Value, Fault>>>,
+}
+
+impl Publisher {
+    pub fn new(initial: Value) -> Self {
+        let (finish, done) = futures::channel::oneshot::channel();
+        let completion = async move {
+            done.await
+                .map_err(|_| "volatile producer interrupted".to_owned())?
+        }
+        .boxed_local()
+        .shared();
+        Self {
+            job: Rc::new(Invocation {
+                id: fresh_id(),
+                completion,
+                preview: Rc::new(RefCell::new(Some(Preview::Published(initial)))),
+            }),
+            finish: Some(finish),
+        }
+    }
+
+    pub fn value(&self) -> Value {
+        Value::Volatile(self.job.clone())
+    }
+
+    pub fn publish(&self, sample: Value) {
+        self.job.preview.replace(Some(Preview::Published(sample)));
+    }
+
+    pub fn finish(mut self, value: Value) {
+        self.complete(Ok(value));
+    }
+
+    fn complete(&mut self, result: Result<Value, Fault>) {
+        if let Some(finish) = self.finish.take() {
+            let _ = finish.send(result);
+            let _ = self.job.completion.clone().now_or_never();
+            self.job.preview.borrow_mut().take();
+        }
+    }
+}
+
+impl Drop for Publisher {
+    fn drop(&mut self) {
+        self.complete(Err("volatile producer interrupted".to_owned()));
+    }
+}
 
 pub struct Invocation {
     pub(crate) id: u64,
@@ -26,12 +82,23 @@ impl Invocation {
     pub(super) fn trace(&self, work: &mut Vec<Value>) {
         if let Some(Ok(value)) = self.terminal() {
             work.push(value);
-        } else if let Some((scope, form, node)) = self.preview.borrow().as_ref() {
+        } else if let Some(Preview::Evaluation(trace)) = self.preview.borrow().as_ref() {
+            let (scope, form, node) = trace.as_ref();
             work.push(form.clone());
             for frame in scope.locals.inner_first() {
                 frame.bindings.trace(work);
             }
             node.trace(work);
+        } else if let Some(value) = self.published_sample() {
+            work.push(value);
+        }
+    }
+
+    /// The last explicit host publication, available synchronously for durable checkpoints.
+    pub fn published_sample(&self) -> Option<Value> {
+        match self.preview.borrow().as_ref() {
+            Some(Preview::Published(value)) => Some(value.clone()),
+            _ => None,
         }
     }
 
@@ -53,13 +120,19 @@ impl Invocation {
         if let Some(result) = self.terminal() {
             return result;
         }
-        let (mut scope, form, node) = self
+        let preview = self
             .preview
             .borrow()
             .clone()
             .expect("running invocation has a trace");
-        scope.cursor = Some(Cursor::new(node, true));
-        evaluate(scope, form).await.map(|(_, v)| v)
+        match preview {
+            Preview::Published(value) => Ok(value),
+            Preview::Evaluation(trace) => {
+                let (mut scope, form, node) = *trace;
+                scope.cursor = Some(Cursor::new(node, true));
+                evaluate(scope, form).await.map(|(_, v)| v)
+            }
+        }
     }
 
     pub(super) async fn read(&self, scope: &mut Scope) -> Result<Value, Fault> {
@@ -168,7 +241,8 @@ pub(super) fn capture_with_trace(
             futures::future::Either::Right((blocked, task)) => {
                 let blocked =
                     scope.at_wait(&blocked.expect("only a volatile read signals suspension"));
-                let preview = Rc::new(RefCell::new(Some((scope.clone(), form, node))));
+                let trace = Box::new((scope.clone(), form, node));
+                let preview = Rc::new(RefCell::new(Some(Preview::Evaluation(trace))));
                 let release = preview.clone();
                 let completion = async move {
                     let outcome = task.await;
@@ -238,10 +312,19 @@ pub fn settle(value: Value) -> LocalBoxFuture<'static, Result<Value, Fault>> {
     .boxed_local()
 }
 
+pub(super) async fn sample(value: Value) -> Result<Value, Fault> {
+    let mut walk = Settlement {
+        preview: true,
+        ..Default::default()
+    };
+    Ok(walk.resolve(&value).await?.unwrap_or(value))
+}
+
 type Map = im::OrdMap<Value, Value>;
 type MapVersions = Vec<(Map, Option<Value>)>;
 #[derive(Default)]
 struct Settlement {
+    preview: bool,
     lists: HashMap<*const im::Vector<Value>, (crate::List, Option<Value>)>,
     maps: HashMap<*const (Value, Value), MapVersions>,
 }
@@ -254,7 +337,11 @@ impl Settlement {
         async move {
             match value {
                 Value::Volatile(job) => {
-                    let value = job.completion.clone().await?;
+                    let value = if self.preview {
+                        job.sample().await?
+                    } else {
+                        job.completion.clone().await?
+                    };
                     Ok(Some(self.resolve(&value).await?.unwrap_or(value)))
                 }
                 Value::List(list) => {
@@ -316,6 +403,30 @@ impl Settlement {
 mod tests {
     use super::*;
     use crate::{Sample, SettlingSource};
+
+    // r[verify minds.stream-volatile]
+    #[test]
+    fn published_leaves_share_samples_and_settle_independently() {
+        futures::executor::block_on(async {
+            let first = Publisher::new(Value::String("hel".into()));
+            let second = Publisher::new(Value::num(1.));
+            let alias = first.value();
+            let pair = Value::list([alias.clone(), second.value()]);
+            first.publish(Value::String("hello".into()));
+            assert_eq!(
+                sample(pair.clone()).await.unwrap(),
+                Value::list([Value::String("hello".into()), Value::num(1.)])
+            );
+            first.finish(Value::String("hello!".into()));
+            assert_eq!(settle(alias).await.unwrap(), Value::String("hello!".into()));
+            assert!(settle(pair.clone()).now_or_never().is_none());
+            drop(second);
+            assert_eq!(
+                settle(pair).await.unwrap_err(),
+                "volatile producer interrupted"
+            );
+        });
+    }
 
     struct Gate;
     impl SettlingSource for Gate {

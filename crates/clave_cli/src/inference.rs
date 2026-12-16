@@ -277,6 +277,10 @@ fn stream_payload(history: &mut Vector<Value>) -> &mut Map {
     data
 }
 
+fn part_key(channel: &str, index: usize) -> Value {
+    Value::list([Value::sym(channel), Value::num(index as f64)])
+}
+
 // A host registry read addresses the global binding even when a caller shadows its symbol.
 async fn demand_global(scope: Scope, name: &str) -> Result<(Scope, Option<Value>), String> {
     match scope.global(name) {
@@ -570,6 +574,55 @@ pub(crate) fn ready_minds(scope: &Scope) -> Option<Map> {
     }
 }
 
+// Only the active stream envelope has a recovery protocol. Aliases elsewhere keep the ordinary restart semantics.
+// r[impl minds.stream-volatile]
+pub(crate) fn durable_state(root: &Scope) -> Result<String, String> {
+    let Some(minds) = ready_minds(root) else {
+        return root.write_state();
+    };
+    let mut registry = minds.clone();
+    for (id, history) in &minds {
+        let Value::List(events) = history.datum() else {
+            continue;
+        };
+        let Some(Value::List(event)) = events.back().map(Value::datum) else {
+            continue;
+        };
+        if event.get(2).and_then(symbol) != Some("stream") {
+            continue;
+        }
+        let Some(Value::Map(payload)) = event.get(3).map(Value::datum) else {
+            continue;
+        };
+        if payload.get(&Value::sym("status")).and_then(symbol) != Some("active") {
+            continue;
+        }
+        let Some(Value::Map(parts)) = payload.get(&Value::sym("parts")).map(Value::datum) else {
+            continue;
+        };
+        let mut durable = parts.clone();
+        for (key, value) in parts {
+            if let Value::Volatile(job) = value
+                && let Some(prefix) = job.published_sample()
+            {
+                durable.insert(key.clone(), prefix);
+            }
+        }
+        if !durable.ptr_eq(parts) {
+            let mut concrete = events.clone();
+            stream_payload(&mut concrete).insert(Value::sym("parts"), Value::Map(durable));
+            registry.insert(id.clone(), Value::List(concrete));
+        }
+    }
+    if registry.ptr_eq(&minds) {
+        root.write_state()
+    } else {
+        root.clone()
+            .with_binding("minds", Value::Map(registry))?
+            .write_state()
+    }
+}
+
 pub(crate) struct LiveTool {
     pub latest: tokio::sync::watch::Receiver<Scope>,
     pub accepting: tokio::sync::watch::Sender<bool>,
@@ -696,6 +749,7 @@ pub(crate) async fn next_live(
                 ("parts", Value::Map(Map::new())),
             ]),
         ));
+        let mut streams = std::collections::BTreeMap::new();
         let Some(start) = checkpoint.update(updated.clone())? else {
             return Ok(None);
         };
@@ -711,11 +765,16 @@ pub(crate) async fn next_live(
             else {
                 unreachable!("new streams have a parts map")
             };
-            let key = Value::list([Value::sym(channel), Value::num(index as f64)]);
-            let Value::String(part) = parts.entry(key).or_insert_with(|| string("")) else {
-                unreachable!("stream parts contain strings")
-            };
-            part.push_str(delta);
+            let (publisher, prefix) =
+                streams
+                    .entry((channel.to_owned(), index))
+                    .or_insert_with(|| {
+                        let publisher = clave_core::eval::Publisher::new(string(""));
+                        parts.insert(part_key(channel, index), publisher.value());
+                        (publisher, String::new())
+                    });
+            prefix.push_str(delta);
+            publisher.publish(string(prefix));
             match checkpoint.update(updated.clone())? {
                 Some(root) => save(root).inspect_err(|e| storage_error = Some(e.clone())),
                 None => {
@@ -724,7 +783,13 @@ pub(crate) async fn next_live(
                 }
             }
         };
+        if let Some(live) = live {
+            live.accepting.send_replace(true);
+        }
         let response = provider.infer(&input, &mut emit).await;
+        if let Some(live) = live {
+            live.accepting.send_replace(false);
+        }
         if let Some(error) = storage_error {
             return Err(error);
         }
@@ -736,7 +801,19 @@ pub(crate) async fn next_live(
         } else {
             "provider_error"
         };
-        stream_payload(&mut updated).insert(Value::sym("status"), Value::sym(status));
+        let payload = stream_payload(&mut updated);
+        payload.insert(
+            Value::sym("parts"),
+            Value::Map(
+                streams
+                    .iter()
+                    .map(|((channel, index), (_, prefix))| {
+                        (part_key(channel, *index), string(prefix))
+                    })
+                    .collect(),
+            ),
+        );
+        payload.insert(Value::sym("status"), Value::sym(status));
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));
@@ -790,7 +867,14 @@ pub(crate) async fn next_live(
                 append("finish", finish);
             }
         }
-        return checkpoint.update(updated);
+        let next = checkpoint.update(updated)?;
+        if next.is_some() {
+            // The worker commits this batch in the same poll, before any waiting reader can run.
+            for (_, (publisher, prefix)) in streams {
+                publisher.finish(Value::String(prefix));
+            }
+        }
+        return Ok(next);
     }
     Ok(None)
 }

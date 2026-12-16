@@ -152,7 +152,7 @@ impl Store {
     }
 
     pub(crate) fn save(&mut self, candidate: Scope) -> Result<(), String> {
-        self.commit(&candidate.write_state()?)?;
+        self.commit(&crate::inference::durable_state(&candidate)?)?;
         self.published.send_replace(candidate.clone());
         self.root = candidate;
         Ok(())
@@ -273,7 +273,7 @@ impl Store {
         let Some(previous) = &self.last_checkpoint else {
             return Ok(());
         };
-        let current = self.root.write_state()?;
+        let current = crate::inference::durable_state(&self.root)?;
         if previous != &current {
             self.commit(&current)?;
             self.published.send_replace(self.root.clone());
