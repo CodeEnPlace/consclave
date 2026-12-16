@@ -234,10 +234,12 @@ fn selectors_never_write_or_run_an_opaque_callback() {
             .with_binding("deny", Value::Native("deny".into(), denied))
             .unwrap();
         let (scope, value) = eval::run(scope, "(peek (let leaked 7))").await.unwrap();
-        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+        assert!(
+            matches!(value, Value::Map(map) if map.get(&Value::sym("leaked")) == Some(&Value::num(7.)))
+        );
         assert!(scope.global("leaked").is_none());
         let (_, value) = eval::run(scope, "(peek (deny))").await.unwrap();
-        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+        assert_eq!(value, read("(deny)").unwrap());
     })
 }
 
@@ -382,5 +384,104 @@ fn recorded_retry_reuses_the_original_transition_while_ordinary_eval_runs_again(
         assert_eq!(new_root.global("saved"), Some(fresh));
         assert_eq!(new_root.global("newer"), Some(Value::num(42.)));
         assert_eq!(eval::run(new_root, "(peek entry)").await.unwrap().1, first);
+    });
+}
+
+// r[verify volatile.continuation] r[verify volatile.binding]
+#[test]
+fn delayed_global_reads_use_the_latest_root_in_previews_and_terminal_results() {
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let gate = Rc::new(Output {
+            current: Cell::new(5),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let scope = Scope::initial()
+            .with_binding("gate", Value::Settling("gate".into(), gate))
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let x 1)").await.unwrap();
+        let latest = Rc::new(std::cell::RefCell::new(scope.clone()));
+        let weak = Rc::downgrade(&latest);
+        let scope =
+            scope.with_current_root(Rc::new(move || weak.upgrade().map(|r| r.borrow().clone())));
+        let (scope, _) = eval::submit(
+            scope,
+            read("(let a (list x gate x) b ((fn (saved) (list saved gate saved x)) x))").unwrap(),
+        )
+        .await
+        .unwrap();
+        let (scope, _) = eval::submit(scope, read("(let x 2 gate 88)").unwrap())
+            .await
+            .unwrap();
+        latest.replace(scope.clone());
+        assert_eq!(
+            eval::run(scope.clone(), "(peek a)").await.unwrap().1,
+            read("(1 5 2)").unwrap()
+        );
+        assert_eq!(
+            eval::run(scope.clone(), "(peek b)").await.unwrap().1,
+            read("(1 5 1 2)").unwrap()
+        );
+        finish.send(Value::num(7.)).unwrap();
+        assert_eq!(
+            eval::run(scope.clone(), "a").await.unwrap().1,
+            read("(1 7 2)").unwrap()
+        );
+        assert_eq!(
+            eval::run(scope, "b").await.unwrap().1,
+            read("(1 7 1 2)").unwrap()
+        );
+    });
+}
+
+// r[verify volatile.demand] r[verify observation.history]
+#[test]
+fn terminal_entry_points_without_an_executor_keep_resumed_writes_and_independent_replies() {
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(5),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let scope = Scope::initial()
+            .with_binding("gate", Value::Settling("gate".into(), output))
+            .unwrap();
+        let source = Value::source(read("(cond (gate (let reached 9)))").unwrap());
+        let scope = scope.with_binding("entry", source.clone()).unwrap();
+        for pending in [
+            eval::run(scope.clone(), "((fn () (let ignored gate) 42))").boxed_local(),
+            eval::recorded(
+                scope.clone(),
+                Value::source(read("((fn () (let ignored gate) 42))").unwrap()),
+            ),
+        ] {
+            assert_eq!(
+                pending
+                    .now_or_never()
+                    .expect("independent result waited")
+                    .unwrap()
+                    .1,
+                Value::num(42.)
+            );
+        }
+        let mut result = eval::recorded(scope.clone(), source.clone());
+        assert!(futures::poll!(&mut result).is_pending());
+        finish.send(Value::num(7.)).unwrap();
+        assert_eq!(
+            result.await.unwrap().0.global("reached"),
+            Some(Value::num(9.))
+        );
+        assert_eq!(
+            eval::recorded(scope, source)
+                .await
+                .unwrap()
+                .0
+                .global("reached"),
+            Some(Value::num(9.))
+        );
     });
 }

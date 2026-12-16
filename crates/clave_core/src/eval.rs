@@ -1,7 +1,9 @@
 //! Persistent evaluation with a trampoline for calls in tail position.
 
 mod observation;
-pub use observation::{inspect, recorded};
+pub use observation::{inspect, recorded, submit_recorded};
+mod volatile;
+pub use volatile::{Invocation, settle, submit};
 mod forms;
 mod function;
 mod meta;
@@ -27,7 +29,8 @@ fn fresh_id() -> u64 {
 }
 
 pub async fn run(scope: Scope, source: &str) -> Outcome {
-    evaluate(scope, crate::read(source)?).await
+    let form = crate::read(source)?;
+    volatile::terminal(scope, form, submit).await
 }
 
 // r[impl error.abort]
@@ -98,9 +101,9 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
         }
         (scope, step) = match step {
             Step::Evaluate(Value::Symbol(name)) => {
-                let (scope, value) = scope.lookup(&name).await?;
+                let (mut scope, value) = scope.lookup(&name).await?;
                 let value = value.ok_or_else(|| format!("unbound symbol {name}"))?;
-                let value = resolve_external(&scope, value).await?;
+                let value = resolve_external(&mut scope, value).await?;
                 (scope, Step::Return(value))
             }
             Step::Evaluate(Value::List(mut forms)) if !forms.is_empty() => {
@@ -128,7 +131,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                 }
             }
             Step::Evaluate(value) => {
-                let value = resolve_external(&scope, value).await?;
+                let value = resolve_external(&mut scope, value).await?;
                 (scope, Step::Return(value))
             }
             Step::Call {
@@ -197,7 +200,16 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                         _ => forms,
                     };
                     let (scope, value) = native(scope, forms).await?;
-                    (scope, Step::Return(value))
+                    if matches!(value, Value::Settling(..) | Value::Volatile(_)) {
+                        if let Some(cursor) = &scope.cursor
+                            && !cursor.preview
+                        {
+                            cursor.save_continuation(&scope, &value, &caller);
+                        }
+                        (scope, Step::Evaluate(value))
+                    } else {
+                        (scope, Step::Return(value))
+                    }
                 }
             }
             Step::Call { .. } => return Err("operator is not a function".into()),
@@ -215,14 +227,18 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
 // r[impl host.dereference]
 // r[impl eval.external-fault]
 // r[impl peek.observation]
-async fn resolve_external(scope: &Scope, value: Value) -> Result<Value, Fault> {
+async fn resolve_external(scope: &mut Scope, value: Value) -> Result<Value, Fault> {
     match value {
+        Value::Volatile(job) => job.read(scope).await,
         Value::Settling(_, source) => {
             let sample = source.sample()?;
-            if !sample.volatile || scope.cursor.as_ref().is_some_and(|c| c.preview) {
+            if scope.cursor.as_ref().is_some_and(|c| c.preview) {
+                volatile::refresh_preview(scope);
+                Ok(sample.value)
+            } else if !sample.volatile {
                 Ok(sample.value)
             } else {
-                source.settled().await
+                volatile::wait(scope, source.settled()).await
             }
         }
         Value::External(_, resolver) => {

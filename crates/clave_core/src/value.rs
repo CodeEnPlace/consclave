@@ -93,6 +93,7 @@ pub enum Value {
     Function(Rc<Function>),
     Settling(String, Rc<dyn SettlingSource>),
     Source(Rc<SourceForm>),
+    Volatile(Rc<crate::eval::Invocation>),
 }
 
 impl Value {
@@ -152,6 +153,7 @@ impl Value {
             Self::External(..) | Self::Settling(..) => 5,
             Self::Native(..) | Self::PreviewNative(..) => 6,
             Self::Function(_) => 7,
+            Self::Volatile(_) => 8,
         }
     }
 }
@@ -175,6 +177,7 @@ impl Ord for Value {
             ) => left.cmp(right),
             (Self::List(left), Self::List(right)) => left.cmp(right),
             (Self::Map(left), Self::Map(right)) => left.cmp(right),
+            (Self::Volatile(left), Self::Volatile(right)) => left.id.cmp(&right.id),
             (Self::Function(left), Self::Function(right)) => left.id().cmp(&right.id()),
             _ => self.precedence().cmp(&other.precedence()),
         }

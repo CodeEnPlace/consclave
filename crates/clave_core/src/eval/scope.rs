@@ -14,6 +14,25 @@ const GC_REGISTRY: &str = "clave-gc-keep";
 #[derive(Clone, Default)]
 struct Root {
     bindings: Bindings,
+    writes: OrdMap<Value, u64>,
+}
+
+impl Root {
+    fn new(values: OrdMap<Value, Value>) -> Self {
+        let writes = values.keys().cloned().map(|key| (key, 0_u64)).collect();
+        Self {
+            bindings: Bindings {
+                values,
+                pending: OrdMap::new(),
+            },
+            writes,
+        }
+    }
+
+    fn define(&mut self, key: Value, value: Value) {
+        self.writes.insert(key.clone(), fresh_id());
+        self.bindings.define(key, value);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -165,6 +184,10 @@ impl Scope {
 // r[impl scope.root]
 #[derive(Clone)]
 pub struct Scope {
+    pub(super) driver: Option<super::volatile::Driver>,
+    pub(super) waiting: Option<Rc<super::volatile::Waitpoint>>,
+    pub(super) updates: Option<super::volatile::Updates>,
+    current_root: Option<Rc<dyn Fn() -> Option<Scope>>>,
     pub(super) registry: super::observation::Registry,
     pub(super) cursor: Option<Rc<super::observation::Cursor>>,
     root: Rc<Root>,
@@ -193,16 +216,17 @@ impl Scope {
             ])
             .chain([(GC_REGISTRY.to_owned(), Value::Map(OrdMap::new()))]);
         Self {
-            root: Rc::new(Root {
-                bindings: Bindings {
-                    values: bindings
-                        .map(|(name, value)| (Value::sym(name), value))
-                        .collect(),
-                    pending: OrdMap::new(),
-                },
-            }),
+            root: Rc::new(Root::new(
+                bindings
+                    .map(|(name, value)| (Value::sym(name), value))
+                    .collect(),
+            )),
             locals: Locals::default(),
             evaluation_depth: 0,
+            driver: None,
+            updates: None,
+            current_root: None,
+            waiting: None,
             registry: Default::default(),
             cursor: None,
         }
@@ -214,6 +238,99 @@ impl Scope {
                 .locals
                 .inner_first()
                 .all(|frame| frame.bindings.pending.is_empty())
+    }
+
+    pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
+        self.driver = Some(driver);
+        self
+    }
+
+    pub fn with_current_root(mut self, read: Rc<dyn Fn() -> Option<Scope>>) -> Self {
+        self.current_root = Some(read);
+        self
+    }
+
+    pub(super) fn current(&self) -> Option<Self> {
+        self.current_root.as_ref().and_then(|read| read())
+    }
+
+    pub(super) fn refresh_from(&mut self, previous: &Scope) {
+        if let Some(current) = self.current() {
+            self.root = self.merge_updates(previous, &current).root;
+        }
+    }
+
+    pub(super) fn snapshot_at_wait(&self) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.waiting = None;
+        snapshot.cursor = None;
+        snapshot
+    }
+
+    pub(super) fn mark_wait(&self) -> Result<(), Fault> {
+        if let Some(waiting) = &self.waiting {
+            waiting.reached(self)?;
+        }
+        Ok(())
+    }
+
+    pub fn with_updates(mut self, updates: super::volatile::Updates) -> Self {
+        self.updates = Some(match self.updates.take() {
+            Some(previous) => Rc::new(move |before, after| {
+                previous(before.clone(), after.clone())?;
+                updates(before, after)
+            }),
+            None => updates,
+        });
+        self
+    }
+
+    /// Apply the globals written by a resumed computation to the latest host root.
+    pub fn merge_updates(&self, before: &Scope, after: &Scope) -> Scope {
+        let mut next = self.clone();
+        if !before.same_root(after) {
+            // An explicit write of the previous value must still win against an intervening rebind.
+            for diff in before.root.writes.diff(&after.root.writes) {
+                use im::ordmap::DiffItem;
+                let root = Rc::make_mut(&mut next.root);
+                match diff {
+                    DiffItem::Add(key, stamp)
+                    | DiffItem::Update {
+                        new: (key, stamp), ..
+                    } => {
+                        if let Some(value) = after.root.bindings.get(key).and_then(Slot::ready) {
+                            root.writes.insert(key.clone(), *stamp);
+                            root.bindings.define(key.clone(), value);
+                        }
+                    }
+                    DiffItem::Remove(key, _) => {
+                        root.writes.remove(key);
+                        root.bindings.values.remove(key);
+                    }
+                }
+            }
+        }
+        next
+    }
+
+    pub(super) fn ready_binding(&self, name: &str) -> Option<Value> {
+        let key = Value::sym(name);
+        self.locals
+            .inner_first()
+            .find_map(|frame| frame.bindings.get(&key))
+            .or_else(|| self.root.bindings.get(&key))
+            .and_then(Slot::ready)
+    }
+
+    pub(super) fn at_wait(&self, blocked: &Scope) -> Self {
+        let mut next = self.clone();
+        next.root = blocked.root.clone();
+        if let Some(original) = next.locals.back()
+            && let Some(frame) = blocked.locals.inner_first().find(|f| f.id == original.id)
+        {
+            *next.locals.back_mut().unwrap() = frame.clone();
+        }
+        next
     }
 
     pub fn same_root(&self, other: &Self) -> bool {
@@ -250,7 +367,7 @@ impl Scope {
             Value::External(_, resolver) => Value::External(name, resolver),
             other => other,
         };
-        Rc::make_mut(&mut self.root).bindings.define(key, value);
+        Rc::make_mut(&mut self.root).define(key, value);
         Ok(self)
     }
 
@@ -348,7 +465,11 @@ impl Scope {
                 unreachable!()
             };
             let value = group.restore(value.clone(), &mut restore);
-            self.bindings_mut().define(name.clone(), value);
+            if let Some(frame) = self.locals.back_mut() {
+                frame.bindings.define(name.clone(), value);
+            } else {
+                Rc::make_mut(&mut self.root).define(name.clone(), value);
+            }
         }
         let map = self.bindings().snapshot();
         Ok((self, Value::Map(map)))
@@ -372,6 +493,7 @@ impl Scope {
         let mut work = vec![value];
         let mut collections = trace::Collections::default();
         let mut functions = HashSet::new();
+        let mut jobs = HashSet::new();
         work.extend(self.root.bindings.pending.keys().cloned());
         while let Some(value) = work.pop() {
             match value {
@@ -391,6 +513,7 @@ impl Scope {
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
                 }
+                Value::Volatile(job) if jobs.insert(job.id) => job.trace(&mut work),
                 _ => {}
             }
         }
@@ -403,6 +526,7 @@ impl Scope {
             .cloned()
             .collect();
         for key in discard {
+            root.writes.remove(&key);
             root.bindings.values.remove(&key);
         }
         Ok((self, Value::list([])))
@@ -587,7 +711,13 @@ impl Group {
             }
             locals
         });
-        match evaluate(scope, initializer).await {
+        let evaluation =
+            if scope.waiting.is_some() && !scope.cursor.as_ref().is_some_and(|c| c.preview) {
+                super::volatile::initialize(scope, initializer).await
+            } else {
+                evaluate(scope, initializer).await
+            };
+        match evaluation {
             Ok((mut scope, value)) => {
                 let value = match value {
                     Value::Symbol(_) => value.identify_code(),
@@ -719,16 +849,32 @@ impl Scope {
             return Err("invalid state fields or binding names".into());
         }
         Ok(Self {
-            root: Rc::new(Root {
-                bindings: Bindings {
-                    values,
-                    pending: OrdMap::new(),
-                },
-            }),
+            root: Rc::new(Root::new(values)),
             locals: Locals::default(),
             evaluation_depth: 0,
+            driver: host.driver.clone(),
+            updates: host.updates.clone(),
+            current_root: host.current_root.clone(),
+            waiting: None,
             registry: Default::default(),
             cursor: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod updates {
+    use super::*;
+
+    #[test]
+    fn an_explicit_write_of_the_same_value_wins_against_an_intervening_rebind() {
+        let original = Scope::initial().with_binding("x", Value::num(1.)).unwrap();
+        let concurrent = original.clone().with_binding("x", Value::num(2.)).unwrap();
+        let (after, _) =
+            futures::executor::block_on(super::super::run(original.clone(), "(let x 1)")).unwrap();
+        assert_eq!(
+            concurrent.merge_updates(&original, &after).global("x"),
+            Some(Value::num(1.))
+        );
     }
 }

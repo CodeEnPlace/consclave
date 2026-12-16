@@ -47,6 +47,7 @@ pub fn print(value: &Value) -> String {
             Part::Form(Value::External(name, _) | Value::Settling(name, _)) => {
                 tagged(&mut rendered, "external", name)
             }
+            Part::Form(Value::Volatile(_)) => rendered.push_str("(volatile)"),
             Part::Form(Value::Function(_)) => rendered.push_str("(function)"),
         }
     }

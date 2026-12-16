@@ -223,6 +223,8 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
                 .unwrap(),
             "7"
         );
+        let crash_snapshot = fs::read_to_string(&path).unwrap();
+        assert!(crash_snapshot.contains("tool_start"));
         finish.send(true).unwrap();
         let history = crate::network::exchange(&endpoint, peer, "(get minds id)")
             .await
@@ -234,9 +236,248 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
                 .unwrap(),
             "12"
         );
+        let snapshot = Scope::load_state(&root, &crash_snapshot).unwrap();
+        let mut recovery = Store::open(&dir.path().join("recovered")).await.unwrap();
+        recovery.save(snapshot).unwrap();
+        recovery.infer_until_idle().await.unwrap();
+        let history = recovery.eval("(get minds id)").await.unwrap();
+        assert_eq!(history.matches(" tool_result ").count(), 1);
+        assert!(
+            history.contains("tool evaluation interrupted by restart"),
+            "{history}"
+        );
     };
     tokio::select! {
         result = crate::network::serve(store) => panic!("server exited: {result:?}"),
         result = tokio::time::timeout(std::time::Duration::from_secs(20), client) => result.unwrap(),
     }
+}
+
+// r[verify volatile.publication] r[verify volatile.demand] r[verify volatile.alias] r[verify volatile.snapshot]
+#[tokio::test]
+async fn direct_binding_publishes_before_two_settlements_and_preserves_rebinding() {
+    use clave_core::{Sample, SettlingSource};
+    use futures::{FutureExt, future::LocalBoxFuture};
+    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    use std::rc::Rc;
+    use tokio::sync::watch;
+
+    struct Output(watch::Receiver<Option<Result<&'static str, &'static str>>>);
+    impl SettlingSource for Output {
+        fn sample(&self) -> Result<Sample, String> {
+            match *self.0.borrow() {
+                None => Ok(Sample {
+                    value: Value::String("part".into()),
+                    volatile: true,
+                }),
+                Some(Ok(s)) => Ok(Sample {
+                    value: Value::String(s.into()),
+                    volatile: false,
+                }),
+                Some(Err(s)) => Err(s.into()),
+            }
+        }
+        fn settled(&self) -> LocalBoxFuture<'static, Result<Value, String>> {
+            let mut rx = self.0.clone();
+            async move {
+                rx.wait_for(Option::is_some)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .unwrap()
+                    .map(|s| Value::String(s.into()))
+                    .map_err(str::to_owned)
+            }
+            .boxed_local()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    store.eval("(let id (mind/new \"tool\"))").await.unwrap();
+    store.eval(r#"(mind/send id "(+ 2 3)")"#).await.unwrap();
+    let queued = store.root().global("minds").unwrap();
+    let (first, a) = watch::channel(None);
+    let (second, b) = watch::channel(None);
+    let (third, c) = watch::channel(None);
+    let root = store
+        .root()
+        .clone()
+        .with_binding("queued-minds", queued)
+        .unwrap()
+        .with_binding("minds", Value::Map(Default::default()))
+        .unwrap()
+        .with_binding(
+            "piece-a",
+            Value::Settling("piece-a".into(), Rc::new(Output(a))),
+        )
+        .unwrap()
+        .with_binding(
+            "piece-c",
+            Value::Settling("piece-c".into(), Rc::new(Output(c))),
+        )
+        .unwrap()
+        .with_binding(
+            "piece-b",
+            Value::Settling("piece-b".into(), Rc::new(Output(b))),
+        )
+        .unwrap();
+    store.save(root.clone()).unwrap();
+    let mut published = store.published();
+    let client = async {
+        while !path.with_added_extension("key").exists() {
+            tokio::task::yield_now().await;
+        }
+        let key = fs::read(path.with_added_extension("key")).unwrap();
+        let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        let original =
+            crate::network::exchange(&endpoint, peer, "(let x (string-append piece-a piece-b))");
+        let client = async {
+            published
+                .wait_for(|s| s.global("x").is_some())
+                .await
+                .unwrap();
+            assert_eq!(
+                crate::network::exchange(&endpoint, peer, "(peek x)")
+                    .await
+                    .unwrap(),
+                r#""partpart""#
+            );
+            let alias = crate::network::exchange(&endpoint, peer, "(let alias x)");
+            let client = async {
+                published
+                    .wait_for(|s| s.global("alias").is_some())
+                    .await
+                    .unwrap();
+                first.send_replace(Some(Ok("first")));
+                assert_eq!(
+                    crate::network::exchange(&endpoint, peer, "(peek alias)")
+                        .await
+                        .unwrap(),
+                    r#""firstpart""#
+                );
+                assert_eq!(
+                    crate::network::exchange(&endpoint, peer, "(cond ((let x 99) x))")
+                        .await
+                        .unwrap(),
+                    "99"
+                );
+                assert_eq!(
+                    crate::network::exchange(&endpoint, peer, "(peek x)")
+                        .await
+                        .unwrap(),
+                    "99"
+                );
+                second.send_replace(Some(Err("later fault")));
+            };
+            let (reply, ()) = tokio::join!(alias, client);
+            assert!(reply.unwrap_err().contains("later fault"));
+        };
+        let (reply, ()) = tokio::join!(original, client);
+        assert!(reply.unwrap_err().contains("later fault"));
+        assert!(
+            crate::network::exchange(&endpoint, peer, "alias")
+                .await
+                .unwrap_err()
+                .contains("later fault")
+        );
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, "x")
+                .await
+                .unwrap(),
+            "99"
+        );
+        let blocked_write = crate::network::exchange(
+            &endpoint,
+            peer,
+            "(cond ((let entered true) (list x piece-c x (cond ((let after-wait 3) after-wait)))))",
+        );
+        let concurrent = async {
+            published
+                .wait_for(|s| s.global("entered").is_some())
+                .await
+                .unwrap();
+            assert_eq!(
+                crate::network::exchange(
+                    &endpoint,
+                    peer,
+                    "(cond ((let x 23 unrelated 11 after-wait 8 minds (cond (piece-c queued-minds))) unrelated))"
+                )
+                .await
+                .unwrap(),
+                "11"
+            );
+            third.send_replace(Some(Ok("go")));
+        };
+        let (completed, ()) = tokio::join!(blocked_write, concurrent);
+        assert_eq!(completed.unwrap(), r#"(99 "go" 23 3)"#);
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, "(list unrelated after-wait)")
+                .await
+                .unwrap(),
+            "(11 3)"
+        );
+        published
+            .wait_for(|scope| {
+                crate::inference::ready_minds(scope).is_some_and(|minds| {
+                    minds
+                        .get(&scope.global("id").unwrap())
+                        .is_some_and(|history| print(history).contains("reason end_turn"))
+                })
+            })
+            .await
+            .unwrap();
+        let state = fs::read_to_string(&path).unwrap();
+        let restored = Scope::load_state(&root, &state).unwrap();
+        assert_eq!(
+            eval::run(restored.clone(), "x").await.unwrap().1,
+            Value::num(23.)
+        );
+        assert!(
+            eval::run(restored, "alias")
+                .await
+                .err()
+                .unwrap()
+                .contains("later fault")
+        );
+    };
+    tokio::select! {
+        result = crate::network::serve(store) => panic!("server exited: {result:?}"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(20), client) => result.unwrap(),
+    }
+}
+
+// r[verify minds.tool] r[verify volatile.snapshot]
+#[tokio::test]
+async fn claimed_tool_does_not_start_again_after_process_loss() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    store.eval("(let id (mind/new \"tool\"))").await.unwrap();
+    store
+        .eval(r#"(mind/send id "(calls \"(cond ((let first-call true) 1))\" \"(cond ((let second-call true) 2))\")")"#)
+        .await
+        .unwrap();
+    let queued = crate::inference::next(&store.root().clone(), |r| store.save(r))
+        .await
+        .unwrap()
+        .unwrap();
+    store.save(queued).unwrap();
+    let interrupted = crate::inference::next(&store.root().clone(), |claimed| {
+        store.save(claimed)?;
+        Err("stopped after claim".into())
+    })
+    .await;
+    assert_eq!(interrupted.err().as_deref(), Some("stopped after claim"));
+    drop(store);
+
+    let mut store = Store::open(&path).await.unwrap();
+    store.infer_until_idle().await.unwrap();
+    assert!(store.root().global("first-call").is_none());
+    assert_eq!(store.eval("second-call").await.unwrap(), "true");
+    let history = store.eval("(get minds id)").await.unwrap();
+    assert_eq!(history.matches(" tool_start ").count(), 2);
+    assert_eq!(history.matches(" tool_result ").count(), 2);
+    assert!(history.contains("tool evaluation interrupted by restart"));
 }
