@@ -135,6 +135,7 @@ impl<'a> Turn<'a> {
                         return None;
                     }
                     let call = Call {
+                        started: false,
                         id,
                         wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
                         request_id: text(field("request_id")?)?,
@@ -144,6 +145,13 @@ impl<'a> Turn<'a> {
                     };
                     turn.calls.push_back(call);
                     turn.messages.push(Message::Call(call));
+                }
+                "tool_start" | "tool_wait" => {
+                    let call = turn.calls.front_mut()?;
+                    if call.started || text(field("call_id")?)? != call.id {
+                        return None;
+                    }
+                    call.started = true;
                 }
                 "tool_result" => {
                     let call = turn.calls.pop_front()?;
@@ -227,17 +235,30 @@ fn stream_payload(history: &mut Vector<Value>) -> &mut Map {
     data
 }
 
+// A host registry read addresses the global binding even when a caller shadows its symbol.
+async fn demand_global(scope: Scope, name: &str) -> Result<(Scope, Option<Value>), String> {
+    match scope.global(name) {
+        Some(value @ Value::Volatile(_)) => {
+            let (scope, value) = evaluate(scope, value).await?;
+            Ok((scope, Some(value)))
+        }
+        value => Ok((scope, value)),
+    }
+}
+
 // r[impl minds.startup]
 async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, String> {
     let (system, hook) = match bindings {
         [system, hook] => (system.clone(), Some(hook.clone())),
         // Earlier preludes and hand-built histories supply no captured bindings.
-        [] => (
-            scope
-                .global("SYSTEM.md")
-                .unwrap_or_else(|| string("minimal system prompt")),
-            scope.global("mind/on-startup"),
-        ),
+        [] => {
+            let (scope, system) = demand_global(scope.clone(), "SYSTEM.md").await?;
+            let (_, hook) = demand_global(scope, "mind/on-startup").await?;
+            (
+                system.unwrap_or_else(|| string("minimal system prompt")),
+                hook,
+            )
+        }
         _ => return Err("expected a system prompt and a startup function".into()),
     };
     if !matches!(system.datum(), Value::String(_)) {
@@ -274,7 +295,8 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
             scope = next;
             args.push(value.into_datum());
         }
-        let Some(Value::Map(mut minds)) = scope.global("minds").map(Value::into_datum) else {
+        let (scope, minds) = demand_global(scope, "minds").await?;
+        let Some(Value::Map(mut minds)) = minds.map(Value::into_datum) else {
             return Err("mind/record requires a global minds map".into());
         };
         let failed = |reason| Value::list([Value::sym("error"), string(reason)]);
@@ -449,14 +471,40 @@ impl InferenceProvider for TestProvider {
 }
 
 // r[impl minds.scheduler] r[impl minds.events] r[impl minds.streaming]
+#[cfg(test)]
 pub(crate) async fn next(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
 ) -> Result<Option<Scope>, String> {
-    let Some(Value::Map(minds)) = scope.global("minds").map(Value::into_datum) else {
+    next_live(scope, &mut save, None).await
+}
+
+/// The scheduler revisits pending roots on driver completion. Reading an unfinished mind map must leave it alone.
+pub(crate) fn ready_minds(scope: &Scope) -> Option<Map> {
+    let value = match scope.global("minds")? {
+        Value::Volatile(job) => job.terminal()?.ok()?,
+        value => value,
+    };
+    match value.into_datum() {
+        Value::Map(minds) => Some(minds),
+        _ => None,
+    }
+}
+
+pub(crate) struct LiveTool {
+    pub latest: tokio::sync::watch::Receiver<Scope>,
+    pub accepting: tokio::sync::watch::Sender<bool>,
+}
+
+pub(crate) async fn next_live(
+    scope: &Scope,
+    mut save: impl FnMut(Scope) -> Result<(), String>,
+    live: Option<&LiveTool>,
+) -> Result<Option<Scope>, String> {
+    let Some(minds) = ready_minds(scope) else {
         return Ok(None);
     };
-    if let Some(next) = tool::next(scope, &minds).await? {
+    if let Some(next) = tool::next(scope, &minds, &mut save, live).await? {
         return Ok(Some(next));
     }
     for (id, history) in &minds {

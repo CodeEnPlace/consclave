@@ -421,6 +421,7 @@ mod tests {
         assert_eq!(response.reason, "tool_use");
         assert_eq!(response.usage[&Value::sym("input_tokens")], Value::num(20.));
         let call = Call {
+            started: false,
             id: "12345678",
             request_id: "abcdefgh",
             wire_id: &response.wire_ids[0],

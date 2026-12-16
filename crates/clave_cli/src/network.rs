@@ -1,6 +1,7 @@
 //! One expression per bidirectional QUIC stream. FIN delimits both the request and its status-prefixed reply.
 mod identity;
 mod output;
+mod worker;
 
 use crate::store::Store;
 use iroh::{
@@ -96,7 +97,7 @@ impl ProtocolHandler for Protocol {
 }
 
 // r[impl server.session] r[impl server.identity] r[impl server.transport]
-pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
+pub(crate) async fn serve(store: Store) -> Result<(), String> {
     let state_path = store.path();
     let secret = identity::key(state_path)
         .map_err(|e| format!("identity key for {}: {e}", state_path.display()))?;
@@ -125,26 +126,7 @@ pub(crate) async fn serve(mut store: Store) -> Result<(), String> {
     let stop = tokio::signal::ctrl_c();
     tokio::pin!(stop);
     let published = store.published();
-    let worker = async {
-        store.infer_until_idle().await?;
-        while let Some(request) = requests.recv().await {
-            let before = store.root().clone();
-            let result = store.eval(&request.source).await;
-            let _ = request.reply.send(result);
-            let drain = if store.is_poisoned() {
-                Err("state durability uncertain; server stopped".into())
-            } else if !before.same_root(store.root()) {
-                store.infer_until_idle().await
-            } else {
-                Ok(())
-            };
-            if let Err(reason) = drain {
-                let _ = timeout(IO_TIMEOUT, request.delivered).await;
-                return Err(reason);
-            }
-        }
-        Ok(())
-    };
+    let worker = worker::run(store, &mut requests);
     // r[impl observation.history]
     let inspector = async {
         use clave_core::{Value, eval, print, read};

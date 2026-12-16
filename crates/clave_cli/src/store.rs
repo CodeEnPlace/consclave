@@ -1,11 +1,17 @@
 use crate::snapshots;
 use clave_core::{PRELUDE, Scope, Value, eval, print};
+use futures::{StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
+use std::{cell::RefCell, rc::Rc};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+use tokio::sync::mpsc;
+
+pub(crate) type SharedStore = Rc<RefCell<Store>>;
+type Job = LocalBoxFuture<'static, ()>;
 
 /// The lock spans the whole lifetime of this root, including every read and replacement of the primary inode.
 pub struct Store {
@@ -14,6 +20,7 @@ pub struct Store {
     root: Scope,
     published: tokio::sync::watch::Sender<Scope>,
     persisted: bool,
+    last_checkpoint: Option<String>,
     poisoned: bool,
 }
 
@@ -31,7 +38,7 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn tagged(reason: String) -> String {
+pub(crate) fn tagged(reason: String) -> String {
     print(&Value::list([Value::sym("error"), Value::String(reason)]))
 }
 
@@ -88,6 +95,7 @@ impl Store {
             published: tokio::sync::watch::channel(root.clone()).0,
             root,
             persisted,
+            last_checkpoint: None,
             poisoned: false,
         })
     }
@@ -112,7 +120,7 @@ impl Store {
         self.published.subscribe()
     }
 
-    fn save(&mut self, candidate: Scope) -> Result<(), String> {
+    pub(crate) fn save(&mut self, candidate: Scope) -> Result<(), String> {
         self.commit(&candidate.write_state()?)?;
         self.published.send_replace(candidate.clone());
         self.root = candidate;
@@ -120,6 +128,7 @@ impl Store {
     }
 
     // r[impl minds.scheduler]
+    #[cfg(test)]
     pub async fn infer_until_idle(&mut self) -> Result<(), String> {
         while let Some(next) =
             crate::inference::next(&self.root.clone(), |root| self.save(root)).await?
@@ -168,6 +177,7 @@ impl Store {
             ));
         }
         self.persisted = true;
+        self.last_checkpoint = Some(text.to_owned());
         // Pruning is housekeeping. Once the primary is durable, rolling back or reporting an abort would be incorrect.
         if let Err(err) = snapshots::prune(&self.path) {
             eprintln!(
@@ -179,24 +189,100 @@ impl Store {
     }
 
     // r[impl server.session] r[impl cli.form] r[impl cli.abort] r[impl server.durability]
+    pub(crate) fn accept(&mut self, candidate: Scope) -> Result<(), String> {
+        if !self.persisted || !self.root.same_root(&candidate) {
+            crate::inference::protect_tool_history(&self.root, &candidate)?;
+            self.save(candidate)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn driven(self) -> (SharedStore, mpsc::UnboundedReceiver<Job>) {
+        let store = Rc::new(RefCell::new(self));
+        let current = Rc::downgrade(&store);
+        let weak = current.clone();
+        let (send, receive) = mpsc::unbounded_channel();
+        let root = store
+            .borrow()
+            .root
+            .clone()
+            .with_driver(Rc::new(move |job| {
+                let _ = send.send(job);
+            }))
+            .with_current_root(Rc::new(move || {
+                current.upgrade().map(|store| store.borrow().root.clone())
+            }))
+            .with_updates(Rc::new(move |before, after| {
+                let store = weak.upgrade().ok_or("store closed")?;
+                let mut store = store.borrow_mut();
+                let merged = store.root.merge_updates(&before, &after);
+                store.accept(merged)
+            }));
+        store.borrow_mut().root = root.clone();
+        store.borrow().published.send_replace(root);
+        (store, receive)
+    }
+
+    pub(crate) async fn submit(store: &SharedStore, source: &str) -> Result<Value, String> {
+        let root = store.borrow().root.clone();
+        let (candidate, value) = eval::submit(root, clave_core::read(source)?).await?;
+        store.borrow_mut().accept(candidate)?;
+        Ok(value)
+    }
+
+    pub(crate) fn checkpoint(&mut self) -> Result<(), String> {
+        let Some(previous) = &self.last_checkpoint else {
+            return Ok(());
+        };
+        let current = self.root.write_state()?;
+        if previous != &current {
+            self.commit(&current)?;
+            self.published.send_replace(self.root.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub async fn eval(&mut self, source: &str) -> Result<String, String> {
         if self.poisoned {
             return Err(tagged(
                 "state durability uncertain; restart required".into(),
             ));
         }
-        let (candidate, result) = eval::run(self.root.clone(), source).await.map_err(tagged)?;
-        if !self.persisted || !self.root.same_root(&candidate) {
-            crate::inference::protect_tool_history(&self.root, &candidate).map_err(tagged)?;
-            self.save(candidate).map_err(tagged)?;
-        }
-        Ok(print(&result))
+        let (candidate, result) =
+            eval::submit(self.root.clone(), clave_core::read(source).map_err(tagged)?)
+                .await
+                .map_err(tagged)?;
+        self.accept(candidate).map_err(tagged)?;
+        eval::settle(result)
+            .await
+            .map(|v| print(&v))
+            .map_err(tagged)
     }
 }
 
 // r[impl cli.probe] r[impl cli.commit]
 pub async fn probe(path: &Path, source: &str) -> Result<String, String> {
-    Store::load(path).await?.eval(source).await
+    let (store, mut jobs) = Store::load(path).await?.driven();
+    let value = Store::submit(&store, source).await.map_err(tagged)?;
+    let mut completion = eval::settle(value);
+    let mut active = FuturesUnordered::new();
+    let mut result = None;
+    loop {
+        while let Ok(job) = jobs.try_recv() {
+            active.push(job);
+        }
+        if result.is_some() && active.is_empty() {
+            break;
+        }
+        tokio::select! {
+            value = &mut completion, if result.is_none() => result = Some(value),
+            Some(job) = jobs.recv() => active.push(job),
+            Some(()) = active.next(), if !active.is_empty() => {}
+        }
+    }
+    store.borrow_mut().checkpoint().map_err(tagged)?;
+    result.unwrap().map(|v| print(&v)).map_err(tagged)
 }
 
 #[cfg(test)]

@@ -329,15 +329,12 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
     assert_eq!(success(run(&peer, guide)), "1\n");
     success(run(&peer, &format!("(let target {selector})")));
     assert_eq!(success(run(&peer, "(peek target)")), "1\n");
-    assert_eq!(
-        success(run(&peer, "(peek (read \"x\"))")),
-        "(error \"no associated evaluation\")\n"
-    );
+    assert_eq!(success(run(&peer, "(peek (read \"x\"))")), "(ok x)\n");
     drop(server);
     let (_server, peer) = start(&state);
     assert_eq!(
         success(run(&peer, "(peek target)")),
-        "(error \"no associated evaluation\")\n"
+        "(cond ((let x 1) x))\n"
     );
     assert_eq!(success(run(&peer, "(get minds id)")), history);
     success(run(&peer, r#"(mind/send id "x")"#));
