@@ -14,110 +14,16 @@ use std::{
 };
 
 #[derive(Clone, Default)]
-pub(super) struct Registry(Rc<RefCell<HashMap<usize, Entry>>>, Rc<RefCell<Memos>>);
-#[derive(Default)]
-struct Memos {
-    entries: HashMap<(usize, usize, usize), Memo>,
-    inserted: usize,
-}
+pub(super) struct Registry(Rc<RefCell<HashMap<usize, Entry>>>);
 
-type Transition = Result<(Option<Scope>, Value), Fault>;
-struct Memo {
-    scope: ScopeKey,
-    source: Weak<()>,
-    result: Shared<LocalBoxFuture<'static, Transition>>,
-}
+type Completion = Shared<LocalBoxFuture<'static, Result<Value, Fault>>>;
 
-pub(super) struct Writer {
-    key: ScopeKey,
-    tx: oneshot::Sender<Transition>,
-    pub caller: Option<super::scope::Locals>,
-}
-impl Writer {
-    pub fn finish(self, result: &Outcome) {
-        let transition = result
-            .as_ref()
-            .map(|(scope, value)| {
-                let mut scope = scope.clone();
-                if let Some(locals) = self.caller {
-                    scope.locals = locals
-                }
-                (
-                    (!self.key.matches(&scope)).then(|| detached(scope)),
-                    value.clone(),
-                )
-            })
-            .map_err(Clone::clone);
-        let _ = self.tx.send(transition);
-    }
-}
-pub(super) enum Lookup {
-    Hit(Outcome),
-    Miss(Writer),
-}
-pub(super) async fn lookup(mut scope: Scope, form: &Rc<crate::SourceForm>) -> Lookup {
-    let key = scope.key();
-    let address = key.address(&form.identity);
-    let registry = scope.registry.clone();
-    let hit = registry
-        .1
-        .borrow()
-        .entries
-        .get(&address)
-        .map(|m| m.result.clone());
-    if let Some(hit) = hit {
-        return Lookup::Hit(hit.await.map(|(transition, value)| {
-            if let Some(mut saved) = transition {
-                saved.registry = scope.registry;
-                saved.cursor = scope.cursor;
-                saved.evaluation_depth = scope.evaluation_depth;
-                scope = saved;
-            }
-            (scope, value)
-        }));
-    }
-    let (tx, rx) = oneshot::channel::<Transition>();
-    let mut memos = registry.1.borrow_mut();
-    if memos.inserted.is_multiple_of(128) {
-        memos
-            .entries
-            .retain(|_, m| m.scope.live() && m.source.strong_count() > 0);
-    }
-    memos.inserted = memos.inserted.wrapping_add(1);
-    memos.entries.insert(
-        address,
-        Memo {
-            scope: key.clone(),
-            source: Rc::downgrade(&form.identity),
-            result: async move { rx.await.map_err(|_| "evaluation interrupted".to_owned())? }
-                .boxed_local()
-                .shared(),
-        },
-    );
-    Lookup::Miss(Writer {
-        key,
-        tx,
-        caller: None,
-    })
-}
-pub(super) async fn identified(scope: Scope, form: Rc<crate::SourceForm>) -> Outcome {
-    match lookup(scope.clone(), &form).await {
-        Lookup::Hit(result) => result,
-        Lookup::Miss(writer) => {
-            let result = if scope.cursor.is_some() {
-                occurrence(scope, form.value.clone()).await
-            } else {
-                super::plain(scope, form.value.clone()).await
-            };
-            writer.finish(&result);
-            result
-        }
-    }
-}
-
-enum Entry {
-    Active(Weak<()>, Scope, Rc<Node>),
-    Done(Weak<()>, Result<Value, Fault>),
+struct Entry {
+    owner: Weak<()>,
+    original: ScopeKey,
+    completion: Completion,
+    retry_scope: Option<Scope>,
+    active: Option<(Scope, Rc<Node>)>,
 }
 
 #[derive(Default)]
@@ -324,34 +230,65 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
     async move {
         let (form, id) = key(&source)?;
         let registry = scope.registry.clone();
-        if registry.0.borrow().get(&id).is_some_and(|e| match e {
-            Entry::Done(owner, _) | Entry::Active(owner, ..) => owner.upgrade().is_some(),
-        }) {
-            return identified(scope, form.clone()).await;
+        let previous = registry
+            .0
+            .borrow()
+            .get(&id)
+            .map(|entry| (entry.original.matches(&scope), entry.completion.clone()));
+        if let Some((original, completion)) = previous {
+            if !original {
+                return evaluate(scope, form.value.clone()).await;
+            }
+            let value = completion.await?;
+            let transition = registry.0.borrow()[&id].retry_scope.clone();
+            if let Some(mut saved) = transition {
+                saved.registry = registry;
+                saved.evaluation_depth = scope.evaluation_depth;
+                saved.cursor = scope.cursor;
+                scope = saved;
+            }
+            return Ok((scope, value));
         }
         let node = Rc::default();
-        registry.0.borrow_mut().retain(|_, e| match e {
-            Entry::Done(owner, _) | Entry::Active(owner, ..) => owner.strong_count() > 0,
+        let (tx, rx) = oneshot::channel::<Result<Value, Fault>>();
+        let completion = async move { rx.await.map_err(|_| "evaluation interrupted".to_owned())? }
+            .boxed_local()
+            .shared();
+        registry.0.borrow_mut().retain(|_, entry| {
+            if !entry.original.live() {
+                entry.retry_scope = None;
+            }
+            entry.owner.strong_count() > 0
         });
+        let original = scope.key();
         registry.0.borrow_mut().insert(
             id,
-            Entry::Active(
-                Rc::downgrade(&form.identity),
-                detached(scope.clone()),
-                Rc::clone(&node),
-            ),
+            Entry {
+                owner: Rc::downgrade(&form.identity),
+                original: original.clone(),
+                completion,
+                retry_scope: None,
+                active: Some((detached(scope.clone()), Rc::clone(&node))),
+            },
         );
         scope.cursor = Some(Cursor::new(node, false));
-        let result = identified(scope, form.clone()).await;
-        registry.0.borrow_mut().insert(
-            id,
-            Entry::Done(
-                Rc::downgrade(&form.identity),
-                result
-                    .as_ref()
-                    .map(|(_, v)| v.clone())
-                    .map_err(Clone::clone),
-            ),
+        let result = occurrence(scope, form.value.clone()).await;
+        {
+            let mut entries = registry.0.borrow_mut();
+            let entry = entries.get_mut(&id).unwrap();
+            entry.active = None;
+            if let Ok((next, _)) = &result
+                && original.live()
+                && !original.matches(next)
+            {
+                entry.retry_scope = Some(detached(next.clone()));
+            }
+        }
+        let _ = tx.send(
+            result
+                .as_ref()
+                .map(|(_, value)| value.clone())
+                .map_err(Clone::clone),
         );
         result.map(|(mut scope, value)| {
             scope.cursor = None;
@@ -372,12 +309,15 @@ pub(super) async fn peek(scope: &Scope, source: &Value) -> Result<Value, Fault> 
     let Ok((form, id)) = key(source) else {
         return Ok(missing());
     };
-    let (mut entry, node) = match scope.registry.0.borrow().get(&id) {
-        Some(Entry::Done(owner, result)) if owner.strong_count() > 0 => return result.clone(),
-        Some(Entry::Active(owner, scope, node)) if owner.strong_count() > 0 => {
-            (scope.clone(), node.clone())
-        }
-        _ => return Ok(missing()),
+    let (active, completion) = {
+        let registry = scope.registry.0.borrow();
+        let Some(entry) = registry.get(&id) else {
+            return Ok(missing());
+        };
+        (entry.active.clone(), entry.completion.clone())
+    };
+    let Some((mut entry, node)) = active else {
+        return completion.await;
     };
     entry.registry = scope.registry.clone();
     entry.evaluation_depth = scope.evaluation_depth;
@@ -389,4 +329,28 @@ pub fn inspect(mut scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome
     let entry = scope.clone();
     scope.cursor = Some(Cursor::new(Rc::default(), true));
     async move { evaluate(scope, form).await.map(|(_, value)| (entry, value)) }.boxed_local()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_observation_releases_obsolete_retry_scope() {
+        futures::executor::block_on(async {
+            let input = Scope::initial();
+            let source = Value::source(crate::read("(cond ((let x 7) x))").unwrap());
+            let (output, value) = recorded(input.clone(), source.clone()).await.unwrap();
+            let observer = output.clone().with_binding("x", Value::num(8.)).unwrap();
+            let historical = output.key();
+            drop(output);
+            assert!(historical.live());
+            drop(input);
+            recorded(observer.clone(), Value::source(Value::num(0.)))
+                .await
+                .unwrap();
+            assert!(!historical.live());
+            assert_eq!(peek(&observer, &source).await.unwrap(), value);
+        });
+    }
 }

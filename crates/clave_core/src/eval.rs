@@ -37,12 +37,6 @@ pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
     if scope.cursor.is_some() {
         return Box::pin(observation::occurrence(scope, form));
     }
-    if let Value::List(list) = &form
-        && (std::rc::Rc::strong_count(&list.identity) > 1
-            || std::rc::Rc::weak_count(&list.identity) > 0)
-    {
-        return plain(scope, form.identify_code());
-    }
     plain(scope, form)
 }
 
@@ -82,43 +76,14 @@ enum Step {
 // r[impl eval.namespace]
 // r[impl function.tail]
 // r[impl eval.tail-positions]
-async fn drive(scope: Scope, step: Step) -> Outcome {
-    let mut writers = Vec::new();
-    let result = trampoline(scope, step, &mut writers).await;
-    for writer in writers {
-        writer.finish(&result);
-    }
-    result
-}
-async fn trampoline(
-    mut scope: Scope,
-    mut step: Step,
-    writers: &mut Vec<observation::Writer>,
-) -> Outcome {
+// r[impl eval.fresh]
+async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
     // A tail call can discard its frame, keeping the original continuation's locals.
     let mut caller = None;
     let mut expansions = 0;
     loop {
         if let Step::Evaluate(Value::Source(form)) = step {
-            if scope.cursor.as_ref().is_some_and(|c| c.preview)
-                || (std::rc::Rc::strong_count(&form) == 1
-                    && std::rc::Rc::strong_count(&form.identity) == 1
-                    && std::rc::Rc::weak_count(&form.identity) == 0)
-            {
-                step = Step::Evaluate(form.value.clone());
-            } else {
-                match observation::lookup(scope.clone(), &form).await {
-                    observation::Lookup::Hit(result) => {
-                        let (next, value) = result?;
-                        scope = next;
-                        step = Step::Return(value);
-                    }
-                    observation::Lookup::Miss(writer) => {
-                        writers.push(writer);
-                        step = Step::Evaluate(form.value.clone());
-                    }
-                }
-            }
+            step = Step::Evaluate(form.value.clone().into_datum());
         }
         if let Step::Evaluate(form) = &step
             && let Some(cursor) = &scope.cursor
@@ -192,9 +157,6 @@ async fn trampoline(
                         locals,
                         form,
                     } => {
-                        for writer in writers.iter_mut().rev().take_while(|w| w.caller.is_none()) {
-                            writer.caller = Some(locals.clone());
-                        }
                         caller.get_or_insert(locals);
                         (scope, Step::Evaluate(form))
                     }
@@ -240,9 +202,6 @@ async fn trampoline(
             }
             Step::Call { .. } => return Err("operator is not a function".into()),
             Step::Return(value) => {
-                for writer in writers.drain(..) {
-                    writer.finish(&Ok((scope.clone(), value.clone())));
-                }
                 if let Some(locals) = caller {
                     scope.locals = locals;
                 }
