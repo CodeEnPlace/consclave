@@ -386,15 +386,24 @@ impl<'a> Request<'a> {
     }
 }
 
+struct ProviderCall {
+    source: String,
+    wire_id: Option<String>,
+}
+
+struct ProviderReplay {
+    provider: &'static str,
+    data: String,
+}
+
 struct Response {
-    calls: Vec<String>,
+    calls: Vec<ProviderCall>,
     summary: Option<String>,
     answer: Option<String>,
     usage: Map,
     reason: &'static str,
     raw_reason: String,
-    wire_ids: Vec<String>,
-    replay: Option<String>,
+    replay: Option<ProviderReplay>,
 }
 
 type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
@@ -402,6 +411,29 @@ type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
 // r[impl minds.provider]
 trait InferenceProvider {
     async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String>;
+}
+
+enum Provider {
+    Test,
+    Remote(remote::Provider),
+}
+
+impl Provider {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "test" => Some(Self::Test),
+            name => remote::Provider::named(name).map(Self::Remote),
+        }
+    }
+}
+
+impl InferenceProvider for Provider {
+    async fn infer(&self, request: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String> {
+        match self {
+            Self::Test => TestProvider.infer(request, emit).await,
+            Self::Remote(provider) => provider.infer(request, emit).await,
+        }
+    }
 }
 
 struct TestProvider;
@@ -438,10 +470,15 @@ impl InferenceProvider for TestProvider {
         }
         let tool_use = !calls.is_empty();
         Ok(Response {
-            wire_ids: Vec::new(),
             replay: None,
             summary: (turn.thinking_level != Some("none")).then(|| "Test provider echo.".into()),
-            calls,
+            calls: calls
+                .into_iter()
+                .map(|source| ProviderCall {
+                    source,
+                    wire_id: None,
+                })
+                .collect(),
             answer,
             usage: map([(
                 "cost",
@@ -554,10 +591,9 @@ pub(crate) async fn next_live(
         {
             continue;
         }
-        let remote = turn.provider.and_then(remote::Provider::named);
-        if turn.provider != Some("test") && remote.is_none() {
+        let Some(provider) = turn.provider.and_then(Provider::named) else {
             continue;
-        }
+        };
         let mut updated = events.clone();
         let Some((system, context)) = turn.startup else {
             let event_id = turn.fresh_id();
@@ -617,10 +653,7 @@ pub(crate) async fn next_live(
                 .and_then(&mut save)
                 .inspect_err(|e| storage_error = Some(e.clone()))
         };
-        let response = match remote {
-            Some(provider) => provider.infer(&input, &mut emit).await,
-            None => TestProvider.infer(&input, &mut emit).await,
-        };
+        let response = provider.infer(&input, &mut emit).await;
         if let Some(error) = storage_error {
             return Err(error);
         }
@@ -655,8 +688,7 @@ pub(crate) async fn next_live(
                         ]),
                     );
                 }
-                let mut ids = response.wire_ids.into_iter();
-                for source in response.calls {
+                for ProviderCall { source, wire_id } in response.calls {
                     let mut data = map([
                         ("tool", string(tool::CLAVE.name)),
                         (
@@ -667,7 +699,7 @@ pub(crate) async fn next_live(
                         ),
                         ("source_text", Value::String(source)),
                     ]);
-                    if let Some(id) = ids.next() {
+                    if let Some(id) = wire_id {
                         data.insert(Value::sym("provider_call_id"), string(&id));
                     }
                     append("tool_call", data);
@@ -678,11 +710,8 @@ pub(crate) async fn next_live(
                     ("raw_reason", string(&response.raw_reason)),
                 ]);
                 if let Some(replay) = response.replay {
-                    finish.insert(Value::sym("replay"), Value::String(replay));
-                    finish.insert(
-                        Value::sym("replay_provider"),
-                        string(remote.unwrap().name()),
-                    );
+                    finish.insert(Value::sym("replay"), Value::String(replay.data));
+                    finish.insert(Value::sym("replay_provider"), string(replay.provider));
                 }
                 append("finish", finish);
             }

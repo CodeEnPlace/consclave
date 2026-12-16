@@ -1,6 +1,8 @@
 //! Provider-specific wire formats terminate here. The scheduler owns execution and durable commits.
 mod stream;
-use super::{Emit, InferenceProvider, Map, Message, Request, Response, Value};
+use super::{
+    Emit, InferenceProvider, Map, Message, ProviderCall, ProviderReplay, Request, Response, Value,
+};
 use serde_json::{Value as Json, json};
 use std::{collections::HashSet, time::Duration};
 
@@ -153,7 +155,6 @@ impl Provider {
 
     fn response(self, data: &Json) -> Result<Response, String> {
         let mut calls = Vec::new();
-        let mut ids = Vec::new();
         let mut seen = HashSet::new();
         let mut call = |id: &Json, name: &Json, args: Json| -> Result<(), String> {
             let id = id
@@ -164,8 +165,10 @@ impl Provider {
                 return Err("unexpected tool name or duplicate ID".into());
             }
             let source = args["source"].as_str().ok_or("missing tool source")?;
-            ids.push(id.to_owned());
-            calls.push(source.to_owned());
+            calls.push(ProviderCall {
+                source: source.to_owned(),
+                wire_id: Some(id.to_owned()),
+            });
             Ok(())
         };
         let mut answer = Vec::new();
@@ -259,7 +262,6 @@ impl Provider {
         // Truncated generations can contain partial calls. Only an explicit tool handoff authorizes execution.
         if reason != "tool_use" {
             calls.clear();
-            ids.clear();
         }
         let u = &data["usage"];
         let mut usage = Map::new();
@@ -297,14 +299,15 @@ impl Provider {
         }
         Ok(Response {
             calls,
-            wire_ids: ids,
             summary: None,
             answer: (!answer.is_empty()).then(|| answer.join("\n")),
             usage,
             reason,
             raw_reason: raw.into(),
-            replay: matches!(reason, "tool_use" | "pause_turn")
-                .then(|| Json::Array(replay).to_string()),
+            replay: matches!(reason, "tool_use" | "pause_turn").then(|| ProviderReplay {
+                provider: self.name(),
+                data: Json::Array(replay).to_string(),
+            }),
         })
     }
 }
@@ -417,21 +420,22 @@ mod tests {
             {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"opaque"},
             {"type":"function_call","id":"fc_1","call_id":"call_1","name":"clave","arguments":"{\"source\":\"(* 6 7)\"}"}
         ]})).unwrap();
-        assert_eq!(response.calls, ["(* 6 7)"]);
+        assert_eq!(response.calls.len(), 1);
+        assert_eq!(response.calls[0].source, "(* 6 7)");
         assert_eq!(response.reason, "tool_use");
         assert_eq!(response.usage[&Value::sym("input_tokens")], Value::num(20.));
         let call = Call {
             started: false,
             id: "12345678",
             request_id: "abcdefgh",
-            wire_id: &response.wire_ids[0],
-            source: &response.calls[0],
+            wire_id: response.calls[0].wire_id.as_deref().unwrap(),
+            source: &response.calls[0].source,
         };
         request.messages.extend([
             Message::Call(call),
             Message::Replay {
-                provider: "openai",
-                data: response.replay.as_deref().unwrap(),
+                provider: response.replay.as_ref().unwrap().provider,
+                data: &response.replay.as_ref().unwrap().data,
                 count: 1,
             },
             Message::Result {

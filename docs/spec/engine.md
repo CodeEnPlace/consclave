@@ -151,6 +151,8 @@ r[minds.events]
 The CLI host supplies the prelude’s `mind/record` native, which allocates IDs, stamps events with its UTC clock, and returns the updated root. Embedded hosts using the mind commands must supply this binding. The bundled prelude binds `minds` to an empty map and registers it in `clave-gc-keep`. A mind key is an eight-character lowercase ASCII letter/digit string. Its value is a list of `(id timestamp kind payload)` events in replay order. Event IDs use the same alphabet and are unique within a mind. Timestamps are RFC 3339 UTC strings. The initial configuration supplies string `provider` and `model` fields and a symbol `thinking_level`. Later configurations update only the supplied fields. Statements contain a `role` symbol and a `text` string. Providers receive system, user, and assistant statements in order. Thinking summaries remain in the local log.
 
 r[minds.provider]
+**Review.** Each provider returns a tool call’s source and remote call ID together. Provider replay data carries the originating provider name. The scheduler persists these fields from the selected adapter.
+
 **Review.** Dispatch by provider name through an asynchronous Rust `InferenceProvider` trait. The offline provider is `"test"`. Its ordinary response echoes the latest user text. Model `"pause-once"` emits a pause on the first request of a turn and an echo on continuation. Thinking level `none` suppresses its synthetic summary. Every request groups its output, one usage record, and one final `finish` record under a common random `request_id`. The test provider reports zero USD micros and omits unavailable token counts. Usage may contain total input/output tokens, cached-input and reasoning-output subsets, and cost in integer currency millionths. An estimate carries its rate-card version. A later correction can reference the earlier usage event ID in `supersedes`.
 
 r[minds.scheduler]
@@ -212,7 +214,7 @@ r[volatile.snapshot]
 ## Isolation and recovery across concurrent work
 
 r[minds.checkpoint-isolation]
-**Review.** Apply each streaming amendment and terminal batch to the latest committed registry by mind and request identity. Preserve independently committed histories and changes. If the target history was replaced or deleted, discard the stale response. Preserve concurrent appends and their turn ordering, or prevent conflicting edits to the active history before they commit.
+**Review.** Apply each streaming amendment and terminal batch to the latest committed registry by mind and request identity. Preserve independently committed histories and changes. If the target history was replaced or deleted, discard the stale response. While a provider is streaming, reject an external edit to that active mind’s history before commit. The caller can retry after the stream ends. Other minds remain writable.
 
 r[minds.tool-handoff]
 Claim and evaluate a queued tool call only after a configured user turn has a durable, matching provider finish with reason `tool_use` for that batch. Leave malformed and incomplete histories idle. Resume or interrupt previously claimed calls under the same handoff requirement. Independent eligible histories remain serviceable.

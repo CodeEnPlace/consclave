@@ -260,7 +260,8 @@ mod tests {
             .unwrap();
         let response = provider.response(&data).unwrap();
         assert_eq!(response.reason, "tool_use");
-        assert_eq!(response.calls, ["(+ 1 2)"]);
+        assert_eq!(response.calls.len(), 1);
+        assert_eq!(response.calls[0].source, "(+ 1 2)");
         assert_eq!(
             chunks,
             [
