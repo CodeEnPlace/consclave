@@ -40,8 +40,13 @@ pub fn print(value: &Value) -> String {
                 let entries = items.iter().flat_map(|(key, value)| [key, value]);
                 schedule(&mut pending, entries, '}');
             }
-            Part::Form(Value::Native(name, _)) => tagged(&mut rendered, "native", name),
-            Part::Form(Value::External(name, _)) => tagged(&mut rendered, "external", name),
+            Part::Form(Value::Native(name, _) | Value::PreviewNative(name, _)) => {
+                tagged(&mut rendered, "native", name)
+            }
+            Part::Form(Value::Source(form)) => pending.push(Part::Form(form)),
+            Part::Form(Value::External(name, _) | Value::Settling(name, _)) => {
+                tagged(&mut rendered, "external", name)
+            }
             Part::Form(Value::Function(_)) => rendered.push_str("(function)"),
         }
     }

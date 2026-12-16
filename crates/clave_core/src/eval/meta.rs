@@ -54,7 +54,7 @@ pub(super) async fn dispatch(
     match control {
         Control::Eval => Ok((scope, Step::Evaluate(value))),
         Control::Apply => {
-            let Value::List(operands) = value else {
+            let Value::List(operands) = value.into_datum() else {
                 return Err("apply expects a list of arguments".into());
             };
             Ok((
@@ -101,8 +101,8 @@ fn macroexpand(scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outco
         let (mut scope, mut values) = evaluate_operands(scope, forms).await?;
         let mut form = values.pop().unwrap();
         let mut expansions = 0;
-        while let Value::List(list) = &form {
-            let Some(Value::Symbol(name)) = list.front() else {
+        while let Value::List(list) = form.datum() {
+            let Some(Value::Symbol(name)) = list.front().map(Value::datum) else {
                 break;
             };
             if SpecialForm::named(name).is_some() {

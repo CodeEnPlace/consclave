@@ -1,0 +1,330 @@
+use clave_core::{Fault, Sample, Scope, SettlingSource, Value, eval, read};
+use futures::{
+    FutureExt,
+    channel::oneshot,
+    executor::block_on,
+    future::{LocalBoxFuture, Shared},
+};
+use std::{cell::Cell, rc::Rc};
+
+struct Output {
+    current: Cell<i32>,
+    done: Shared<LocalBoxFuture<'static, Result<Value, Fault>>>,
+}
+impl SettlingSource for Output {
+    fn sample(&self) -> Result<Sample, Fault> {
+        Ok(Sample {
+            value: Value::num(self.current.get() as f64),
+            volatile: true,
+        })
+    }
+    fn settled(&self) -> LocalBoxFuture<'static, Result<Value, Fault>> {
+        self.done.clone().boxed_local()
+    }
+}
+
+// r[verify peek.source] r[verify peek.observation] r[verify peek.dependencies]
+// r[verify observation.cache] r[verify observation.preview] r[verify observation.identity]
+#[test]
+fn peek_preserves_clocks_tracks_branches_and_never_starts_following_effects() {
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(1),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let reads = Rc::new(Cell::new(0));
+        let counter = reads.clone();
+        let clock = Value::External(
+            "clock".into(),
+            Rc::new(move |_| {
+                let now = counter.get() + 1;
+                counter.set(now);
+                async move { Ok(Value::num(now as f64)) }.boxed_local()
+            }),
+        );
+        let source=Value::source(read("(list (f) (f) (cond ((<= progress 1) (list 9 progress)) (true (list 8 progress))) clock)").unwrap());
+        let scope = Scope::initial()
+            .with_binding(
+                "progress",
+                Value::Settling("progress".into(), output.clone()),
+            )
+            .unwrap()
+            .with_binding("clock", clock)
+            .unwrap()
+            .with_binding("entry", source.clone())
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let f (fn () clock))").await.unwrap();
+        let mut call = eval::recorded(scope.clone(), source);
+        assert!(futures::poll!(&mut call).is_pending());
+        for (sample, expected) in [(1, "(list 1 2 (9 1) clock)"), (3, "(list 1 2 (8 3) clock)")] {
+            output.current.set(sample);
+            let (_, preview) = eval::run(scope.clone(), "(peek entry)").await.unwrap();
+            assert_eq!(preview, read(expected).unwrap());
+            assert_eq!(reads.get(), 2);
+        }
+        finish.send(Value::num(7.)).unwrap();
+        let (_, final_value) = call.await.unwrap();
+        assert_eq!(final_value, read("(1 2 (8 7) 3)").unwrap());
+        assert_eq!(
+            eval::run(scope, "(peek entry)").await.unwrap().1,
+            final_value
+        );
+    })
+}
+
+// r[verify observation.cache]
+#[test]
+fn cache_uses_both_source_and_scope_identity() {
+    block_on(async {
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        let scope = Scope::initial()
+            .with_binding(
+                "clock",
+                Value::External(
+                    "clock".into(),
+                    Rc::new(move |_| {
+                        let n = count.get() + 1;
+                        count.set(n);
+                        async move { Ok(Value::num(n as f64)) }.boxed_local()
+                    }),
+                ),
+            )
+            .unwrap();
+        let source = Value::source(Value::sym("clock"));
+        for _ in 0..2 {
+            assert_eq!(
+                eval::evaluate(scope.clone(), source.clone())
+                    .await
+                    .unwrap()
+                    .1,
+                Value::num(1.)
+            );
+        }
+        let changed = scope.with_binding("x", Value::num(1.)).unwrap();
+        assert_eq!(
+            eval::evaluate(changed, source).await.unwrap().1,
+            Value::num(2.)
+        );
+    });
+}
+
+#[test]
+fn opaque_callback_exposes_only_arguments_it_demanded() {
+    fn send(scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, clave_core::Outcome> {
+        async move { eval::evaluate(scope, forms[0].clone()).await }.boxed_local()
+    }
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(9),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let source = Value::source(read("(send progress (gensym))").unwrap());
+        let scope = Scope::initial()
+            .with_binding("progress", Value::Settling("progress".into(), output))
+            .unwrap()
+            .with_binding("entry", source.clone())
+            .unwrap()
+            .with_binding("send", Value::Native("send".into(), send))
+            .unwrap();
+        let mut call = eval::recorded(scope.clone(), source);
+        assert!(futures::poll!(&mut call).is_pending());
+        assert_eq!(
+            eval::run(scope, "(peek entry)").await.unwrap().1,
+            read("(send 9 (gensym))").unwrap()
+        );
+        finish.send(Value::num(12.)).unwrap();
+        assert_eq!(call.await.unwrap().1, Value::num(12.));
+    })
+}
+
+#[test]
+fn aliased_quoted_code_reuses_observations_in_the_same_scope() {
+    block_on(async {
+        let (scope, _) = eval::run(Scope::initial(), "(let x '(gensym) y x)")
+            .await
+            .unwrap();
+        let (_, value) = eval::run(scope, "(list (eval x) (eval y) (eval '(gensym)))")
+            .await
+            .unwrap();
+        let Value::List(values) = value else {
+            panic!("list expected")
+        };
+        assert_eq!(values[0], values[1]);
+        assert_ne!(values[0], values[2]);
+    });
+}
+
+#[test]
+fn preview_uses_the_actual_suspended_function_frame() {
+    thread_local! {static FRAME:std::cell::RefCell<Option<Scope>>=const{std::cell::RefCell::new(None)};}
+    fn observe(scope: Scope, args: Vec<Value>) -> LocalBoxFuture<'static, clave_core::Outcome> {
+        FRAME.with_borrow_mut(|frame| match frame.as_ref() {
+            Some(saved) => assert!(saved.same_bindings(&scope)),
+            None => *frame = Some(scope.clone()),
+        });
+        async move { eval::evaluate(scope, args[0].clone()).await }.boxed_local()
+    }
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(4),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let source = Value::source(read("(f 1)").unwrap());
+        let scope = Scope::initial()
+            .with_binding("progress", Value::Settling("progress".into(), output))
+            .unwrap()
+            .with_binding("entry", source.clone())
+            .unwrap()
+            .with_binding("observe", Value::PreviewNative("observe".into(), observe))
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let f (fn (x) (observe progress)))")
+            .await
+            .unwrap();
+        let mut call = eval::recorded(scope.clone(), source);
+        assert!(futures::poll!(&mut call).is_pending());
+        assert_eq!(
+            eval::run(scope, "(peek entry)").await.unwrap().1,
+            Value::num(4.)
+        );
+        finish.send(Value::num(5.)).unwrap();
+        assert_eq!(call.await.unwrap().1, Value::num(5.));
+    })
+}
+
+#[test]
+fn identified_code_in_tail_position_keeps_the_trampoline() {
+    block_on(async {
+        let (scope, _) = eval::run(
+            Scope::initial(),
+            "(let code '(loop (- n 1)) loop (fn (n) (cond ((<= n 0) n) (true (eval code)))))",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            eval::run(scope, "(loop 10000)").await.unwrap().1,
+            Value::num(0.)
+        );
+    })
+}
+
+#[test]
+fn selectors_never_write_or_run_an_opaque_callback() {
+    fn denied(_: Scope, _: Vec<Value>) -> LocalBoxFuture<'static, clave_core::Outcome> {
+        panic!("preview dispatched an effect")
+    }
+    block_on(async {
+        let scope = Scope::initial()
+            .with_binding("deny", Value::Native("deny".into(), denied))
+            .unwrap();
+        let (scope, value) = eval::run(scope, "(peek (let leaked 7))").await.unwrap();
+        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+        assert!(scope.global("leaked").is_none());
+        let (_, value) = eval::run(scope, "(peek (deny))").await.unwrap();
+        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+    })
+}
+
+#[test]
+fn opaque_callback_residual_uses_demanded_operand_identity() {
+    fn custom(scope: Scope, args: Vec<Value>) -> LocalBoxFuture<'static, clave_core::Outcome> {
+        async move {
+            let (scope, _) = eval::evaluate(scope, args[1].clone()).await?;
+            eval::evaluate(scope, args[2].clone()).await
+        }
+        .boxed_local()
+    }
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(9),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let source = Value::source(read("(custom clock clock progress)").unwrap());
+        let clock = Value::External(
+            "clock".into(),
+            Rc::new(|_| async { Ok(Value::num(100.)) }.boxed_local()),
+        );
+        let scope = Scope::initial()
+            .with_binding("clock", clock)
+            .unwrap()
+            .with_binding("progress", Value::Settling("progress".into(), output))
+            .unwrap()
+            .with_binding("entry", source.clone())
+            .unwrap()
+            .with_binding("custom", Value::Native("custom".into(), custom))
+            .unwrap();
+        let mut call = eval::recorded(scope.clone(), source);
+        assert!(futures::poll!(&mut call).is_pending());
+        assert_eq!(
+            eval::run(scope, "(peek entry)").await.unwrap().1,
+            read("(custom clock 100 9)").unwrap()
+        );
+        finish.send(Value::num(12.)).unwrap();
+        assert_eq!(call.await.unwrap().1, Value::num(12.));
+    })
+}
+
+#[test]
+fn creating_and_reading_a_settling_handle_are_separate_occurrences() {
+    thread_local! {static STARTS:Cell<usize>=const{Cell::new(0)};}
+    fn start(scope: Scope, _: Vec<Value>) -> LocalBoxFuture<'static, clave_core::Outcome> {
+        STARTS.set(STARTS.get() + 1);
+        let handle = scope.global("output").unwrap();
+        async move { Ok((scope, handle)) }.boxed_local()
+    }
+    block_on(async {
+        let (finish, rx) = oneshot::channel::<Value>();
+        let output = Rc::new(Output {
+            current: Cell::new(4),
+            done: async move { rx.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        });
+        let source = Value::source(read("((fn () (let job (start)) job))").unwrap());
+        let scope = Scope::initial()
+            .with_binding("output", Value::Settling("output".into(), output))
+            .unwrap()
+            .with_binding("entry", source.clone())
+            .unwrap()
+            .with_binding("start", Value::Native("start".into(), start))
+            .unwrap();
+        let mut call = eval::recorded(scope.clone(), source);
+        assert!(futures::poll!(&mut call).is_pending());
+        assert_eq!(
+            eval::run(scope, "(peek entry)").await.unwrap().1,
+            Value::num(4.)
+        );
+        finish.send(Value::num(5.)).unwrap();
+        assert_eq!(call.await.unwrap().1, Value::num(5.));
+        assert_eq!(STARTS.get(), 1);
+    })
+}
+
+#[test]
+fn recorded_non_tail_recursion_aborts_with_a_fault() {
+    block_on(async {
+        let (scope, _) = eval::run(
+            Scope::initial(),
+            "(let loop (fn () (let next (loop)) next))",
+        )
+        .await
+        .unwrap();
+        let result = eval::recorded(scope, Value::source(read("(loop)").unwrap())).await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("evaluation nesting limit exceeded")
+        );
+    })
+}

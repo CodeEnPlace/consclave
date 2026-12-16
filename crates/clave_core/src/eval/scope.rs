@@ -142,9 +142,37 @@ impl Locals {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct ScopeKey(Weak<Root>, Option<Weak<FrameLink>>);
+impl ScopeKey {
+    pub(super) fn address(&self, form: &Rc<Value>) -> (usize, usize, usize) {
+        (
+            self.0.as_ptr() as usize,
+            self.1.as_ref().map_or(0, |p| p.as_ptr() as usize),
+            Rc::as_ptr(form) as usize,
+        )
+    }
+    pub fn live(&self) -> bool {
+        self.0.strong_count() > 0 && self.1.as_ref().is_none_or(|frame| frame.strong_count() > 0)
+    }
+    pub fn matches(&self, scope: &Scope) -> bool {
+        self.0.as_ptr() == Rc::as_ptr(&scope.root)
+            && self.1.as_ref().map(Weak::as_ptr) == scope.locals.0.as_ref().map(Rc::as_ptr)
+    }
+}
+impl Scope {
+    pub(super) fn key(&self) -> ScopeKey {
+        ScopeKey(
+            Rc::downgrade(&self.root),
+            self.locals.0.as_ref().map(Rc::downgrade),
+        )
+    }
+}
 // r[impl scope.root]
 #[derive(Clone)]
 pub struct Scope {
+    pub(super) registry: super::observation::Registry,
+    pub(super) cursor: Option<Rc<super::observation::Cursor>>,
     root: Rc<Root>,
     pub(super) locals: Locals,
     pub(super) evaluation_depth: usize,
@@ -181,9 +209,19 @@ impl Scope {
             }),
             locals: Locals::default(),
             evaluation_depth: 0,
+            registry: Default::default(),
+            cursor: None,
         }
     }
 
+    pub(super) fn forkable(&self) -> bool {
+        // Initializing recursive groups own mutable slots. Their preview must rebuild the group.
+        self.root.bindings.pending.is_empty()
+            && self
+                .locals
+                .inner_first()
+                .all(|frame| frame.bindings.pending.is_empty())
+    }
     pub fn same_root(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.root, &other.root)
     }
@@ -212,7 +250,9 @@ impl Scope {
         let key = Value::sym(name.clone());
         // r[impl writer.host-symbol]
         let value = match value {
+            Value::PreviewNative(_, native) => Value::PreviewNative(name, native),
             Value::Native(_, native) => Value::Native(name, native),
+            Value::Settling(_, source) => Value::Settling(name, source),
             Value::External(_, resolver) => Value::External(name, resolver),
             other => other,
         };
@@ -350,6 +390,7 @@ impl Scope {
                     }
                 }
                 Value::List(list) => collections.push_list(list, &mut work),
+                Value::Source(form) => work.push((*form).clone()),
                 Value::Map(map) => collections.push_map(map, &mut work),
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
@@ -579,7 +620,15 @@ impl Scope {
             .bindings
             .get(key)
             .and_then(Slot::ready)
-            .filter(|value| matches!(value, Value::Native(..) | Value::External(..)))
+            .filter(|value| {
+                matches!(
+                    value,
+                    Value::Native(..)
+                        | Value::PreviewNative(..)
+                        | Value::External(..)
+                        | Value::Settling(..)
+                )
+            })
             .ok_or_else(|| format!("expected registered host binding {}", crate::print(key)))
     }
 }
@@ -678,6 +727,8 @@ impl Scope {
             }),
             locals: Locals::default(),
             evaluation_depth: 0,
+            registry: Default::default(),
+            cursor: None,
         })
     }
 }

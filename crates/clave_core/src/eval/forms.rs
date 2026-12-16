@@ -9,6 +9,7 @@ pub(super) fn quote(value: Value) -> Value {
 }
 
 pub(super) enum SpecialForm {
+    Peek,
     Quote,
     RestoreValue,
     Quasiquote,
@@ -23,6 +24,7 @@ impl SpecialForm {
     // r[impl error.control]
     pub(super) fn named(name: &str) -> Option<Self> {
         Some(match name {
+            "peek" => Self::Peek,
             "quote" => Self::Quote,
             "restore-value" => Self::RestoreValue,
             "quasiquote" => Self::Quasiquote,
@@ -37,11 +39,25 @@ impl SpecialForm {
 
     pub(super) async fn run(self, scope: Scope, forms: &[Value]) -> Result<(Scope, Step), Fault> {
         match self {
+            Self::Peek => {
+                let (_, source) =
+                    super::observation::inspect(scope.clone(), unary("peek", forms)?).await?;
+                let result = super::observation::peek(&scope, &source).await?;
+                Ok((scope, Step::Return(result)))
+            }
             Self::RestoreValue => {
                 let value = super::source::restore(&scope, forms)?;
                 Ok((scope, Step::Return(value)))
             }
-            Self::Quote => unary("quote", forms).map(|value| (scope, Step::Return(value))),
+            Self::Quote => unary("quote", forms).map(|value| {
+                (
+                    scope,
+                    Step::Return(match value {
+                        Value::List(..) | Value::Symbol(..) => Value::source(value),
+                        value => value,
+                    }),
+                )
+            }),
             Self::Quasiquote => template(scope, unary("quasiquote", forms)?, 1)
                 .await
                 .map(returned),
@@ -81,7 +97,7 @@ async fn condition(mut scope: Scope, branches: &[Value]) -> Result<(Scope, Step)
     for (test, expression) in clauses {
         let value;
         (scope, value) = evaluate(scope, test.clone()).await?;
-        if !matches!(value, Value::Symbol(symbol) if symbol == "false") {
+        if !matches!(value.datum(), Value::Symbol(symbol) if symbol == "false") {
             return Ok((scope, Step::Evaluate(expression.clone())));
         }
     }

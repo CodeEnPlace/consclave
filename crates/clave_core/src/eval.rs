@@ -1,5 +1,7 @@
 //! Persistent evaluation with a trampoline for calls in tail position.
 
+mod observation;
+pub use observation::{inspect, recorded};
 mod forms;
 mod function;
 mod meta;
@@ -32,6 +34,18 @@ pub async fn run(scope: Scope, source: &str) -> Outcome {
 // r[impl eval.transaction]
 // r[impl value.persistence]
 pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    if scope.cursor.is_none()
+        && let Value::Source(form) = form
+    {
+        return Box::pin(observation::identified(scope, form));
+    }
+    if scope.cursor.is_some() {
+        return Box::pin(observation::occurrence(scope, form));
+    }
+    plain(scope, form)
+}
+
+fn plain(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
     Box::pin(with_evaluation_depth(scope, move |scope| {
         drive(scope, Step::Evaluate(form))
     }))
@@ -67,11 +81,53 @@ enum Step {
 // r[impl eval.namespace]
 // r[impl function.tail]
 // r[impl eval.tail-positions]
-async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
+async fn drive(scope: Scope, step: Step) -> Outcome {
+    let mut writers = Vec::new();
+    let result = trampoline(scope, step, &mut writers).await;
+    for writer in writers {
+        writer.finish(&result);
+    }
+    result
+}
+async fn trampoline(
+    mut scope: Scope,
+    mut step: Step,
+    writers: &mut Vec<observation::Writer>,
+) -> Outcome {
     // A tail call can discard its frame, keeping the original continuation's locals.
     let mut caller = None;
     let mut expansions = 0;
     loop {
+        if let Step::Evaluate(Value::Source(form)) = step {
+            if scope.cursor.as_ref().is_some_and(|c| c.preview)
+                || std::rc::Rc::strong_count(&form) == 1
+            {
+                step = Step::Evaluate(form.as_ref().clone());
+            } else {
+                match observation::lookup(scope.clone(), &form).await {
+                    observation::Lookup::Hit(result) => {
+                        let (next, value) = result?;
+                        scope = next;
+                        step = Step::Return(value);
+                    }
+                    observation::Lookup::Miss(writer) => {
+                        writers.push(writer);
+                        step = Step::Evaluate(form.as_ref().clone());
+                    }
+                }
+            }
+        }
+        if let Step::Evaluate(form) = &step
+            && let Some(cursor) = &scope.cursor
+        {
+            if cursor.preview {
+                if !cursor.tail(form) {
+                    return Ok((scope, Value::list([])));
+                }
+            } else {
+                cursor.checkpoint(&scope, form, &caller)
+            }
+        }
         (scope, step) = match step {
             Step::Evaluate(Value::Symbol(name)) => {
                 let (scope, value) = scope.lookup(&name).await?;
@@ -82,12 +138,17 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
             Step::Evaluate(Value::List(mut forms)) if !forms.is_empty() => {
                 let head = forms.pop_front().unwrap();
                 let operands: Vec<_> = forms.into_iter().collect();
-                if let Value::Symbol(name) = &head
+                if let Value::Symbol(name) = head.datum()
                     && let Some(special) = forms::SpecialForm::named(name)
                 {
                     special.run(scope, &operands).await?
                 } else {
                     let (scope, operator) = evaluate(scope, head).await?;
+                    if let Some(cursor) = &scope.cursor
+                        && cursor.preview
+                    {
+                        cursor.operands()
+                    }
                     (
                         scope,
                         Step::Call {
@@ -128,16 +189,23 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                         locals,
                         form,
                     } => {
+                        for writer in writers.iter_mut().rev().take_while(|w| w.caller.is_none()) {
+                            writer.caller = Some(locals.clone());
+                        }
                         caller.get_or_insert(locals);
                         (scope, Step::Evaluate(form))
                     }
                 }
             }
             Step::Call {
-                operator: Value::Native(_, native),
+                operator: operator @ (Value::Native(..) | Value::PreviewNative(..)),
                 operands,
                 evaluated,
             } => {
+                let preview_safe = matches!(operator, Value::PreviewNative(..));
+                let (Value::Native(_, native) | Value::PreviewNative(_, native)) = operator else {
+                    unreachable!()
+                };
                 if let Some(control) = meta::control(native) {
                     meta::dispatch(scope, control, operands, evaluated).await?
                 } else {
@@ -147,12 +215,31 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                     } else {
                         operands
                     };
+                    if let Some(cursor) = &scope.cursor
+                        && cursor.preview
+                        && !preview_safe
+                    {
+                        let cursor = cursor.clone();
+                        let mut preview = scope;
+                        while let Some(demanded) = cursor.next_demanded() {
+                            (preview, _) = evaluate(preview, demanded).await?;
+                        }
+                        cursor.block();
+                        return Ok((preview, Value::list([])));
+                    }
+                    let forms = match &scope.cursor {
+                        Some(cursor) if !preview_safe => cursor.native_args(forms),
+                        _ => forms,
+                    };
                     let (scope, value) = native(scope, forms).await?;
                     (scope, Step::Return(value))
                 }
             }
             Step::Call { .. } => return Err("operator is not a function".into()),
             Step::Return(value) => {
+                for writer in writers.drain(..) {
+                    writer.finish(&Ok((scope.clone(), value.clone())));
+                }
                 if let Some(locals) = caller {
                     scope.locals = locals;
                 }
@@ -165,9 +252,26 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
 // r[impl host.binding]
 // r[impl host.dereference]
 // r[impl eval.external-fault]
+// r[impl peek.observation]
 async fn resolve_external(scope: &Scope, value: Value) -> Result<Value, Fault> {
     match value {
-        Value::External(_, resolver) => resolver(scope.clone()).await,
+        Value::Settling(_, source) => {
+            let sample = source.sample()?;
+            if !sample.volatile || scope.cursor.as_ref().is_some_and(|c| c.preview) {
+                Ok(sample.value)
+            } else {
+                source.settled().await
+            }
+        }
+        Value::External(_, resolver) => {
+            if let Some(cursor) = &scope.cursor
+                && cursor.preview
+            {
+                cursor.block();
+                return Ok(Value::list([]));
+            }
+            resolver(scope.clone()).await
+        }
         value => Ok(value),
     }
 }

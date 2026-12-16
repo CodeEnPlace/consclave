@@ -7,7 +7,7 @@ use crate::eval::{Scope, evaluate};
 use crate::{Fault, NativeFn, Outcome, Value};
 use futures::future::LocalBoxFuture;
 
-pub fn bindings() -> Vec<(String, Value)> {
+fn primitives() -> Vec<(String, Value)> {
     macro_rules! native {
         ($name:literal, $operation:path) => {
             (
@@ -40,10 +40,19 @@ pub fn bindings() -> Vec<(String, Value)> {
         native!("read", text::read),
         native!("print", text::print),
     ];
-    let mut bindings: Vec<_> = primitives
+    primitives
         .into_iter()
-        .map(|(name, function)| (name.to_owned(), Value::Native(name.to_owned(), function)))
-        .collect();
+        .map(|(name, function)| {
+            (
+                name.to_owned(),
+                Value::PreviewNative(name.to_owned(), function),
+            )
+        })
+        .collect()
+}
+
+pub fn bindings() -> Vec<(String, Value)> {
+    let mut bindings = primitives();
     bindings.extend(crate::eval::meta_bindings());
     bindings
 }
@@ -95,14 +104,14 @@ fn list(scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
 }
 
 fn number(value: Value) -> Result<f64, Fault> {
-    match value {
+    match value.into_datum() {
         Value::Number(number) => Ok(number.into_inner()),
         _ => Err("expected a number".into()),
     }
 }
 
 fn boolean(value: Value) -> Result<bool, Fault> {
-    match value {
+    match value.into_datum() {
         Value::Symbol(symbol) if symbol == "true" => Ok(true),
         Value::Symbol(symbol) if symbol == "false" => Ok(false),
         _ => Err("expected a boolean".into()),
@@ -135,14 +144,15 @@ fn less_equal([left, right]: [Value; 2]) -> Result<Value, Fault> {
 // r[impl builtin.logic]
 // r[impl primitive.logic]
 fn type_of([value]: [Value; 1]) -> Result<Value, Fault> {
-    let name = match value {
+    let name = match value.into_datum() {
         Value::Number(_) => "number",
         Value::Symbol(_) => "symbol",
         Value::String(_) => "string",
         Value::List(_) => "list",
         Value::Map(_) => "map",
-        Value::External(..) => "external",
-        Value::Native(..) => "native",
+        Value::Source(form) => return type_of([(*form).clone()]),
+        Value::External(..) | Value::Settling(..) => "external",
+        Value::Native(..) | Value::PreviewNative(..) => "native",
         Value::Function(_) => "function",
     };
     Ok(Value::sym(name))

@@ -49,9 +49,11 @@ impl Expr {
                 _ => Err("invalid saved value expression".into()),
             },
             Value::Symbol(_) => Ok(Self::Value(scope.raw_host(v)?)),
-            Value::Function(_) | Value::External(..) | Value::Native(..) => {
-                Err("expected saved value expression".into())
-            }
+            Value::Function(_)
+            | Value::External(..)
+            | Value::Native(..)
+            | Value::Settling(..)
+            | Value::PreviewNative(..) => Err("expected saved value expression".into()),
             _ => Ok(Self::Value(v.clone())),
         }
     }

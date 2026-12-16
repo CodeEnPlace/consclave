@@ -2,14 +2,14 @@ use super::{collection, tagged};
 use crate::{Fault, Value, reader};
 
 fn string(value: Value) -> Result<String, Fault> {
-    match value {
+    match value.into_datum() {
         Value::String(text) => Ok(text),
         _ => Err("expected a string".into()),
     }
 }
 
 fn code_point(value: Value) -> Option<char> {
-    let Value::Number(number) = value else {
+    let Value::Number(number) = value.into_datum() else {
         return None;
     };
     let scalar = number.into_inner();
@@ -53,7 +53,7 @@ pub(super) fn string_to_symbol([value]: [Value; 1]) -> Result<Value, Fault> {
 // r[impl builtin.text]
 // r[impl primitive.text]
 pub(super) fn symbol_to_string([value]: [Value; 1]) -> Result<Value, Fault> {
-    match value {
+    match value.into_datum() {
         Value::Symbol(symbol) => Ok(Value::String(symbol)),
         _ => Err("expected a symbol".into()),
     }
