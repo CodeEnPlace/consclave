@@ -186,3 +186,22 @@ fn generated_symbol_map_key_order_survives_reverse_encounter_order() {
         }
     });
 }
+
+// r[verify volatile.snapshot]
+#[test]
+fn faulted_aliases_round_trip_without_executing_code() {
+    let fault = Value::Volatile(clave_core::eval::Invocation::failed("boom".into()));
+    let scope = Scope::initial()
+        .with_binding("x", fault.clone())
+        .unwrap()
+        .with_binding("y", fault)
+        .unwrap();
+    let restored = Scope::load_state(&Scope::initial(), &scope.write_state().unwrap()).unwrap();
+    let (Some(Value::Volatile(x)), Some(Value::Volatile(y))) =
+        (restored.global("x"), restored.global("y"))
+    else {
+        panic!("expected a restored fault")
+    };
+    assert!(std::rc::Rc::ptr_eq(&x, &y));
+    assert_eq!(x.terminal().unwrap().unwrap_err(), "boom");
+}

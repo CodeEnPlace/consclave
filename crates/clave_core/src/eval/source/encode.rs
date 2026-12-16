@@ -55,6 +55,7 @@ struct Graph {
     functions: HashMap<u64, usize>,
     gensyms: HashMap<String, usize>,
     collections: HashMap<usize, Vec<usize>>,
+    faults: HashMap<*const crate::eval::Invocation, usize>,
 }
 
 // r[impl writer.source] r[impl writer.closures]
@@ -102,6 +103,14 @@ impl Graph {
         let next = self.values.len();
         let id = match value {
             Value::Source(form) => return self.expr(form),
+            // r[impl volatile.snapshot]
+            Value::Volatile(invocation) => match invocation.terminal() {
+                Some(Ok(value)) => return self.expr(&value),
+                _ => *self
+                    .faults
+                    .entry(std::rc::Rc::as_ptr(invocation))
+                    .or_insert(next),
+            },
             Value::Native(name, _)
             | Value::PreviewNative(name, _)
             | Value::External(name, _)
@@ -140,6 +149,14 @@ impl Graph {
 
     fn definition(&mut self, value: Value) -> Result<Value, Fault> {
         let def = match value {
+            Value::Volatile(invocation) => {
+                let reason = match invocation.terminal() {
+                    Some(Err(reason)) => reason,
+                    None => "volatile invocation interrupted by restart".to_owned(),
+                    Some(Ok(_)) => return Err("invocation changed during snapshot".into()),
+                };
+                tagged("fault", [Value::String(reason)])
+            }
             Value::List(xs) => tagged(
                 "list",
                 xs.iter()

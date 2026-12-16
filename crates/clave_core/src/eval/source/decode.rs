@@ -50,6 +50,7 @@ impl Expr {
             },
             Value::Symbol(_) => Ok(Self::Value(scope.raw_host(v)?)),
             Value::Function(_)
+            | Value::Volatile(_)
             | Value::External(..)
             | Value::Native(..)
             | Value::Settling(..)
@@ -69,6 +70,7 @@ impl Expr {
 
 type Entries = Vec<(Expr, Expr)>;
 enum Node {
+    Fault(String),
     List(Vec<Expr>),
     Map(Entries),
     Gensym {
@@ -102,6 +104,7 @@ impl Node {
                 .collect::<Result<Vec<_>, Fault>>()
         };
         match (tag.as_str(), args) {
+            ("fault", [Value::String(reason)]) => Ok(Self::Fault(reason.clone())),
             ("list", items) => Ok(Self::List(exprs(items)?)),
             ("map", items) => Ok(Self::Map(pairs(items)?)),
             ("gensym", [rank, Value::String(prefix)]) => Ok(Self::Gensym {
@@ -150,7 +153,7 @@ impl Node {
                 }
                 supplied.iter().for_each(see);
             }
-            Self::Gensym { .. } => {}
+            Self::Fault(_) | Self::Gensym { .. } => {}
         }
     }
 
@@ -162,6 +165,7 @@ impl Node {
         ids: &Identities,
     ) -> Result<Value, Fault> {
         match self {
+            Self::Fault(reason) => Ok(Value::Volatile(crate::eval::Invocation::failed(reason))),
             Self::List(xs) => Ok(Value::list(
                 xs.iter()
                     .map(|x| x.get(values))
