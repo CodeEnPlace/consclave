@@ -77,6 +77,9 @@ impl<'a> Turn<'a> {
         let mut turn = Self::default();
         let mut last_request = None;
         let mut response_start = 0;
+        let mut handed_off = false;
+        let mut finished_requests = HashSet::new();
+        let mut assistant_request = None;
         for value in events {
             let Value::List(event) = value.datum() else {
                 return None;
@@ -101,7 +104,20 @@ impl<'a> Turn<'a> {
             if let Some(id) = field("request_id") {
                 turn.ids.insert(text(id)?.into());
             }
-            match symbol(&event[2])? {
+            let kind = symbol(&event[2])?;
+            // r[impl minds.tool-handoff]
+            if let Some(call) = turn.calls.front() {
+                let legal = if handed_off {
+                    matches!(kind, "tool_start" | "tool_wait" | "tool_result")
+                } else {
+                    request == Some(call.request_id)
+                        && matches!(kind, "tool_call" | "usage" | "finish")
+                };
+                if !legal {
+                    return None;
+                }
+            }
+            match kind {
                 "configure" => {
                     if let Some(v) = field("provider") {
                         turn.provider = Some(text(v)?);
@@ -122,23 +138,36 @@ impl<'a> Turn<'a> {
                         .push(Message::Text(role, text(field("text")?)?));
                     match role {
                         "user" => {
+                            assistant_request = None;
                             turn.pending = true;
                             turn.paused = false;
                         }
-                        "assistant" => turn.pending = false,
+                        "assistant" => {
+                            assistant_request = request.filter(|_| turn.pending);
+                            turn.pending = false;
+                        }
                         "system" => (),
                         _ => return None,
                     }
                 }
                 "tool_call" => {
-                    if text(field("tool")?)? != tool::CLAVE.name {
+                    let request = request?;
+                    if (!turn.pending && assistant_request != Some(request))
+                        || finished_requests.contains(request)
+                        || turn.model.is_none()
+                        || turn.thinking_level.is_none()
+                        || !turn.provider.is_some_and(|name| {
+                            name == "test" || remote::Provider::named(name).is_some()
+                        })
+                        || text(field("tool")?)? != tool::CLAVE.name
+                    {
                         return None;
                     }
                     let call = Call {
                         started: false,
                         id,
                         wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
-                        request_id: text(field("request_id")?)?,
+                        request_id: request,
                         source: field("source_text")
                             .or_else(|| field("source"))
                             .and_then(text)?,
@@ -160,6 +189,9 @@ impl<'a> Turn<'a> {
                     {
                         return None;
                     }
+                    if turn.calls.is_empty() {
+                        handed_off = false;
+                    }
                     let status = symbol(field("status")?)?;
                     if !matches!(status, "ok" | "error") {
                         return None;
@@ -180,14 +212,26 @@ impl<'a> Turn<'a> {
                         });
                     }
                     let reason = symbol(field("reason")?)?;
-                    turn.paused = reason == "pause_turn";
+                    if let Some(request) = request
+                        && !finished_requests.insert(request)
+                    {
+                        return None;
+                    }
+                    let open_turn =
+                        turn.pending || (request.is_some() && request == assistant_request);
+                    assistant_request = None;
+                    handed_off = reason == "tool_use" && !turn.calls.is_empty();
+                    if !handed_off && !turn.calls.is_empty() {
+                        return None;
+                    }
+                    turn.paused = open_turn && reason == "pause_turn";
                     turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
                 }
                 "thinking" | "usage" | "stream" | "stream_start" | "stream_delta" => (),
                 _ => return None,
             }
         }
-        Some(turn)
+        (turn.calls.is_empty() || handed_off).then_some(turn)
     }
 
     fn fresh_id(&mut self) -> String {
