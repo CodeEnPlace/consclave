@@ -53,3 +53,15 @@ For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then 
 To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
 
 Each inference request updates one `stream` event in place in the current mind history. Its ID and start time stay fixed. The `parts` map holds accumulated strings keyed by `(text index)` or `(tool_arguments index)`. Each fragment reaches disk before the next one. When the request ends, the event records `complete`, `provider_error`, or `interrupted`. Tool calls and results retain separate entries. A subsequent `clave run` reads the history after the server finishes draining inference.
+
+### Hands
+
+Start a hand in the directory where its commands should run. Supply the core’s endpoint ID and repeat `--allow-command` for each exact Bash source string the hand can execute.
+
+```sh
+clave hand --peer "$CLAVE_PEER" --identity ./hand-identity --allow-command 'pwd'
+```
+
+Discover the connected hand with `clave run 'hands'`. From another client, submit `(bash hand-id "pwd")` using its ID string. An ordinary reply contains the terminal status and combined output. While a command runs, `(peek job)` samples a binding created by `(let job (bash hand-id command))`. A timeout in seconds can be supplied as the third argument.
+
+Hands log a bounded hostname ping when another hand registers or advertises a new hostname. A successful check reports public DNS resolution and ICMP reachability from that observer. Iroh authenticates the registration separately.

@@ -1,6 +1,6 @@
 # Bash and hands — design notes
 
-Hands are planned. The [language guide](spec/clave.md#running-a-mind) and [engine rules for volatile bindings](spec/engine.md#publishing-volatile-bindings) describe the existing evaluation model.
+The CLI implements hands. The [language guide](spec/clave.md#running-a-mind) and [engine rules for volatile bindings](spec/engine.md#publishing-volatile-bindings) describe the existing evaluation model.
 
 ## Interface and execution
 
@@ -9,7 +9,7 @@ Hands are planned. The [language guide](spec/clave.md#running-a-mind) and [engin
 - The timeout starts when Bash launches. Queue time consumes none of the execution budget. The default is 10 seconds and the maximum is 300 seconds.
 - Each hand stays up indefinitely and runs one command at a time, FIFO by arrival at the core. Different hands can execute concurrently. Calls to an offline hand fail immediately. Each command gets a fresh Bash process in the hand’s startup directory. Files persist across commands. Shell variables, options, and changes to working directory last for that invocation. On timeout the hand terminates the current Bash process. Once Bash exits, the hand starts the next queued invocation, or waits for work if its queue is empty.
 - The hand streams all combined stdout and stderr to the core without an output cap or truncation. While Bash runs, a preview yields `{status running output "..."}`. A normal exit yields a value such as `{status exited exit_code 1 output "..."}`. Nonzero exit is a process outcome. Timeout yields `{status timeout output "..."}`. Losing the connection yields `{status disconnected output "..."}` with the output received by the core. Both omit `exit_code`.
-- On disconnect the core errors all outstanding calls. The hand discards its queue and waits for reconnection before accepting fresh commands. The discussion assumed an already-running command could finish with its result discarded. No automatic retry or result recovery was requested.
+- On disconnect the core errors all outstanding calls. The hand discards its queue and waits for reconnection before accepting fresh commands. On connection loss, the hand drops the current runner and terminates its invocation process group. A reconnect starts a new session.
 
 ## Discovering hands
 

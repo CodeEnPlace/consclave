@@ -44,6 +44,7 @@ impl StoreHealth {
 
 /// The lock spans the whole lifetime of this root, including every read and replacement of the primary inode.
 pub struct Store {
+    pub(crate) hands: crate::hands::Registry,
     path: PathBuf,
     _lock: File,
     root: Scope,
@@ -98,7 +99,8 @@ impl Store {
             .open(path.with_added_extension("lock"))
             .map_err(|err| format!("state lock: {err}"))?;
         lock.lock().map_err(|err| format!("state lock: {err}"))?;
-        let host = crate::inference::host()?;
+        let hands = crate::hands::Registry::default();
+        let host = hands.install(crate::inference::host()?)?;
         let (root, persisted) = match fs::read_to_string(&path) {
             Ok(text) => {
                 let root =
@@ -108,7 +110,7 @@ impl Store {
                             Err(err) => format!("{reason}; cannot list backups: {err}"),
                         },
                     )?;
-                (root, true)
+                (hands.upgrade(root, &host).await?, true)
             }
             Err(err) => {
                 let backups = snapshots::candidates(&path)
@@ -120,6 +122,7 @@ impl Store {
             }
         };
         Ok(Self {
+            hands,
             path,
             _lock: lock,
             published: tokio::sync::watch::channel(root.clone()).0,

@@ -13,14 +13,16 @@ const GC_REGISTRY: &str = "clave-gc-keep";
 
 #[derive(Clone, Default)]
 struct Root {
+    host_context: Option<Rc<dyn std::any::Any>>,
     bindings: Bindings,
     writes: OrdMap<Value, u64>,
 }
 
 impl Root {
-    fn new(values: OrdMap<Value, Value>) -> Self {
+    fn new(values: OrdMap<Value, Value>, host_context: Option<Rc<dyn std::any::Any>>) -> Self {
         let writes = values.keys().cloned().map(|key| (key, 0_u64)).collect();
         Self {
+            host_context,
             bindings: Bindings {
                 values,
                 pending: OrdMap::new(),
@@ -220,6 +222,7 @@ impl Scope {
                 bindings
                     .map(|(name, value)| (Value::sym(name), value))
                     .collect(),
+                None,
             )),
             locals: Locals::default(),
             evaluation_depth: 0,
@@ -230,6 +233,15 @@ impl Scope {
             registry: Default::default(),
             cursor: None,
         }
+    }
+
+    pub fn with_host_context<T: 'static>(mut self, context: T) -> Self {
+        Rc::make_mut(&mut self.root).host_context = Some(Rc::new(context));
+        self
+    }
+
+    pub fn host_context<T: 'static>(&self) -> Option<&T> {
+        self.root.host_context.as_ref()?.downcast_ref()
     }
 
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
@@ -860,7 +872,7 @@ impl Scope {
             return Err("invalid state fields or binding names".into());
         }
         Ok(Self {
-            root: Rc::new(Root::new(values)),
+            root: Rc::new(Root::new(values, host.root.host_context.clone())),
             locals: Locals::default(),
             evaluation_depth: 0,
             driver: host.driver.clone(),
