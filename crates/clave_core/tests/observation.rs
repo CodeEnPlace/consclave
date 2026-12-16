@@ -234,10 +234,12 @@ fn selectors_never_write_or_run_an_opaque_callback() {
             .with_binding("deny", Value::Native("deny".into(), denied))
             .unwrap();
         let (scope, value) = eval::run(scope, "(peek (let leaked 7))").await.unwrap();
-        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+        assert!(
+            matches!(value, Value::Map(map) if map.get(&Value::sym("leaked")) == Some(&Value::num(7.)))
+        );
         assert!(scope.global("leaked").is_none());
         let (_, value) = eval::run(scope, "(peek (deny))").await.unwrap();
-        assert_eq!(value, read("(error \"no associated evaluation\")").unwrap());
+        assert_eq!(value, read("(deny)").unwrap());
     })
 }
 
