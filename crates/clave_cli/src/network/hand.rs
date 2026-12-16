@@ -73,8 +73,14 @@ impl Protocol {
     }
     async fn serve(&self, conn: Connection) -> Result<(), String> {
         let id = conn.remote_id().to_string();
-        let (mut tx, mut rx) = conn.accept_bi().await.map_err(message)?;
-        let Frame::Hello { user, host, path } = read(&mut rx).await? else {
+        let (mut tx, mut rx, hello) = tokio::time::timeout(super::IO_TIMEOUT, async {
+            let (tx, mut rx) = conn.accept_bi().await.map_err(message)?;
+            let hello = read(&mut rx).await?;
+            Ok::<_, String>((tx, rx, hello))
+        })
+        .await
+        .map_err(message)??;
+        let Frame::Hello { user, host, path } = hello else {
             return Err("expected hand registration".into());
         };
         let (jobs, mut commands) = mpsc::unbounded_channel::<Job>();
@@ -82,7 +88,9 @@ impl Protocol {
             .registry
             .register(id.clone(), format!("{user}@{host}:{path}"), jobs);
         self.peers.send_modify(|p| {
-            p.insert(id.clone(), (token, host));
+            if p.get(&id).is_none_or(|(current, _)| *current < token) {
+                p.insert(id.clone(), (token, host));
+            }
         });
         let _lease = Lease(self, &id, token);
         let mut snapshots = self.peers.subscribe();
@@ -126,7 +134,13 @@ impl Protocol {
                         id: job,
                         status,
                         code,
-                    } => self.registry.finish(&id, token, job, &status, code),
+                    } if matches!(
+                        (status.as_str(), code),
+                        ("exited", Some(_)) | ("error" | "timeout", None)
+                    ) =>
+                    {
+                        self.registry.finish(&id, token, job, &status, code)
+                    }
                     _ => return Err("unexpected hand frame".into()),
                 }
             }
