@@ -227,3 +227,11 @@ After a post-replacement directory sync failure, all paths through the live stor
 
 r[observation.tail-retention]
 **Review.** A tail-recursive call inside a binding initializer releases completed tail prefixes as it runs. Preserve the live lexical and recursive bindings needed for a preview at the current suspension point. Retained execution history must stay bounded for a constant-space tail loop.
+
+## Hand registration and hostname checks
+
+r[hands.registration]
+A long-running `clave hand --peer <core-id>` registers with the selected core over iroh. Use the authenticated connection's endpoint ID as its key. Refresh the description when the hand reports a metadata change. Remove the registration on connection loss and accept reconnections. Closing a superseded connection must preserve its replacement.
+
+r[hands.hostname]
+**Review.** When a distinct hand joins or changes its advertised hostname, other connected hands attempt a bounded peer reachability check using that hostname. New hands also check existing peers. Scope checks to the registered peers. Report the observer, target, hostname and outcome. A successful ping records reachability from that observer. A failed check leaves the iroh registration intact.

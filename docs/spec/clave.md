@@ -494,3 +494,8 @@ By comparison, `(do (let local-output (slow-print 500 "hello")) 42)` returns 42 
 
 r[peek.private-initializer]
 Peeking a forward reference in a recursive `let` keeps the preview’s initializer state private. In `(do (let a (peek b) b (gensym)) (type-of b))`, the result is `symbol`. The ordinary initializer still runs once even if a preview previously reached it.
+
+## Discovering hands
+
+r[hands.discovery]
+Read `hands` to get a fresh map of connected iroh hand IDs to descriptions of the form `"user@hostname:path"`. Use `(keys hands)` to list the IDs. The path is the hand process's working directory. With no connected hands the map is empty. A previously sampled map retains its original entries.
