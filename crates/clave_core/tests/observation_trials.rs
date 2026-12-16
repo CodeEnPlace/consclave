@@ -152,9 +152,9 @@ fn symbols_in_a_read_registry_map_keep_global_bindings_alive() {
     });
 }
 
-// r[verify observation.identity]
+// r[verify eval.fresh]
 #[test]
-fn computed_lists_share_identity_across_bindings_and_fresh_edits_do_not() {
+fn evaluating_computed_lists_and_their_aliases_runs_fresh() {
     block_on(async {
         let (scope, _) = run(Scope::initial(), clave_core::PRELUDE).await.unwrap();
         let (scope, _) = run(
@@ -164,12 +164,12 @@ fn computed_lists_share_identity_across_bindings_and_fresh_edits_do_not() {
         .await
         .unwrap();
         let (_, result) = run(scope, "(list (= (eval form) (eval alias)) (= (eval form) (eval (list 'gensym))) (= (eval form) (eval edited)))").await.unwrap();
-        assert_eq!(result, read("(true false false)").unwrap());
+        assert_eq!(result, read("(false false false)").unwrap());
     });
 }
 
 #[test]
-fn dynamic_symbol_alias_reuses_its_recorded_external_read() {
+fn evaluating_a_dynamic_symbol_alias_samples_the_external_again() {
     block_on(async {
         let count = Rc::new(Cell::new(0));
         let reads = count.clone();
@@ -197,7 +197,7 @@ fn dynamic_symbol_alias_reuses_its_recorded_external_read() {
             .await
             .unwrap()
             .1,
-            read("(1 1 2)").unwrap()
+            read("(1 2 3)").unwrap()
         );
     });
 }

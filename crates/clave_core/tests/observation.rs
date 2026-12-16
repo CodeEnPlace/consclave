@@ -75,9 +75,9 @@ fn peek_preserves_clocks_tracks_branches_and_never_starts_following_effects() {
     })
 }
 
-// r[verify observation.cache]
+// r[verify eval.fresh]
 #[test]
-fn cache_uses_both_source_and_scope_identity() {
+fn fresh_evaluation_samples_an_external_on_each_call() {
     block_on(async {
         let calls = Rc::new(Cell::new(0));
         let count = calls.clone();
@@ -95,19 +95,19 @@ fn cache_uses_both_source_and_scope_identity() {
             )
             .unwrap();
         let source = Value::source(Value::sym("clock"));
-        for _ in 0..2 {
+        for expected in [1., 2.] {
             assert_eq!(
                 eval::evaluate(scope.clone(), source.clone())
                     .await
                     .unwrap()
                     .1,
-                Value::num(1.)
+                Value::num(expected)
             );
         }
         let changed = scope.with_binding("x", Value::num(1.)).unwrap();
         assert_eq!(
             eval::evaluate(changed, source).await.unwrap().1,
-            Value::num(2.)
+            Value::num(3.)
         );
     });
 }
@@ -144,20 +144,27 @@ fn opaque_callback_exposes_only_arguments_it_demanded() {
     })
 }
 
+// r[verify eval.fresh] r[verify observation.cache]
 #[test]
-fn aliased_quoted_code_reuses_observations_in_the_same_scope() {
+fn peeks_preserve_a_recorded_result_while_each_explicit_eval_runs_fresh() {
     block_on(async {
-        let (scope, _) = eval::run(Scope::initial(), "(let x '(gensym) y x)")
+        let source = Value::source(read("(list saved alias (eval code) (eval code))").unwrap());
+        let scope = Scope::initial()
+            .with_binding("entry", source.clone())
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let code '(gensym) saved (eval code) alias saved)")
             .await
             .unwrap();
-        let (_, value) = eval::run(scope, "(list (eval x) (eval y) (eval '(gensym)))")
-            .await
-            .unwrap();
-        let Value::List(values) = value else {
-            panic!("list expected")
+        let (_, result) = eval::recorded(scope.clone(), source).await.unwrap();
+        let Value::List(values) = &result else {
+            panic!("expected a list")
         };
         assert_eq!(values[0], values[1]);
         assert_ne!(values[0], values[2]);
+        assert_ne!(values[2], values[3]);
+        let (_, ordinary) = eval::run(scope.clone(), "(eval entry)").await.unwrap();
+        assert_ne!(result, ordinary);
+        assert_eq!(eval::run(scope, "(peek entry)").await.unwrap().1, result);
     });
 }
 
@@ -329,18 +336,51 @@ fn recorded_non_tail_recursion_aborts_with_a_fault() {
     })
 }
 
-// r[verify observation.cache]
+// r[verify eval.fresh]
 #[test]
-fn evaluating_an_aliased_parsed_list_reuses_its_result() {
+fn evaluating_an_aliased_parsed_list_runs_fresh() {
     block_on(async {
         let scope = Scope::initial();
         let form = read("(gensym)").unwrap();
         let (_, first) = eval::evaluate(scope.clone(), form.clone()).await.unwrap();
         let (_, second) = eval::evaluate(scope.clone(), form).await.unwrap();
-        assert_eq!(first, second);
+        assert_ne!(first, second);
         let (_, fresh) = eval::evaluate(scope, read("(gensym)").unwrap())
             .await
             .unwrap();
         assert_ne!(first, fresh);
+    });
+}
+
+// r[verify eval.fresh] r[verify observation.history]
+#[test]
+fn recorded_retry_reuses_the_original_transition_while_ordinary_eval_runs_again() {
+    block_on(async {
+        let entry = Value::source(read("(cond ((let saved (gensym)) saved))").unwrap());
+        let original = Scope::initial()
+            .with_binding("entry", entry.clone())
+            .unwrap();
+        let (first_root, first) = eval::recorded(original.clone(), entry.clone())
+            .await
+            .unwrap();
+
+        let (ordinary_root, ordinary) = eval::run(original.clone(), "(eval entry)").await.unwrap();
+        assert_ne!(ordinary, first);
+        assert_eq!(ordinary_root.global("saved"), Some(ordinary));
+
+        let (retry_root, retry) = eval::recorded(original.clone(), entry.clone())
+            .await
+            .unwrap();
+        assert_eq!(retry, first);
+        assert!(retry_root.same_root(&first_root));
+        assert_eq!(retry_root.global("saved"), Some(first.clone()));
+        assert!(original.global("saved").is_none());
+
+        let changed = original.with_binding("newer", Value::num(42.)).unwrap();
+        let (new_root, fresh) = eval::recorded(changed, entry).await.unwrap();
+        assert_ne!(fresh, first);
+        assert_eq!(new_root.global("saved"), Some(fresh));
+        assert_eq!(new_root.global("newer"), Some(Value::num(42.)));
+        assert_eq!(eval::run(new_root, "(peek entry)").await.unwrap().1, first);
     });
 }
