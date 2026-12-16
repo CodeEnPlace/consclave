@@ -589,3 +589,71 @@ fn mismatched_and_mixed_tool_batches_do_not_block_an_independent_mind() {
     assert_eq!(success(run(&peer, "valid-tool")), "true\n");
     assert!(!run(&peer, "leaked").status.success());
 }
+
+// r[verify hands.discovery] r[verify hands.registration] r[verify hands.bash]
+// r[verify hands.execution] r[verify hands.timeout] r[verify hands.disconnect]
+#[test]
+fn connected_hand_streams_times_out_and_runs_the_next_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_core, peer) = start(&dir.path().join("state"));
+    assert_eq!(success(run(&peer, "(keys hands)")).trim(), "()");
+    let hand_dir = dir.path().join("hand");
+    fs::create_dir(&hand_dir).unwrap();
+    let slow = "printf started; sleep 60";
+    let next = "printf second >&2; exit 7";
+    let mut hand = Server(
+        Command::new(CLAVE)
+            .current_dir(&hand_dir)
+            .args(["hand", "--peer", &peer, "--identity"])
+            .arg(hand_dir.join("identity"))
+            .args(["--allow-command", slow, "--allow-command", next])
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if success(run(&peer, "(length (keys hands))")).trim() == "1" {
+            break;
+        }
+        assert!(
+            hand.0.try_wait().unwrap().is_none(),
+            "hand exited before registration"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "hand registration timed out"
+        );
+    }
+    success(run(&peer, "(let hand-id (first (keys hands)))"));
+    let submit = format!(r#"(cond ((let pending (bash hand-id "{slow}" 6)) 'submitted))"#);
+    assert_eq!(success(run(&peer, &submit)).trim(), "submitted");
+    let submit_next = format!(r#"(cond ((let queued (bash hand-id "{next}" 1)) 'queued))"#);
+    assert_eq!(success(run(&peer, &submit_next)).trim(), "queued");
+    let preview = success(run(&peer, "(peek pending)"));
+    assert!(
+        preview.contains("status running") && preview.contains("started"),
+        "{preview}"
+    );
+    let result = success(run(&peer, "pending"));
+    assert!(
+        result.contains("status timeout") && result.contains("started"),
+        "{result}"
+    );
+    let result = success(run(&peer, "queued"));
+    assert!(
+        result.contains("status exited")
+            && result.contains("exit_code 7")
+            && result.contains("second"),
+        "{result}"
+    );
+    let denied = run(&peer, r#"(bash hand-id "printf unapproved")"#);
+    assert!(!String::from_utf8_lossy(&denied.stdout).contains("status exited"));
+    drop(hand);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while success(run(&peer, "(length (keys hands))")).trim() != "0" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "disconnected hand remained registered"
+        );
+    }
+}
