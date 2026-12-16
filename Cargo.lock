@@ -384,6 +384,7 @@ dependencies = [
  "im",
  "iroh",
  "reqwest",
+ "serde",
  "serde_json",
  "tempfile",
  "terminal_size",

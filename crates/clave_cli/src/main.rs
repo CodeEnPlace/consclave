@@ -1,3 +1,5 @@
+#![feature(ip)]
+mod hand_runner;
 mod inference;
 mod network;
 mod snapshots;
@@ -25,6 +27,17 @@ enum Command {
     },
     /// Serve a persistent state over iroh. Prints the public endpoint ID on startup.
     Serve { state_file: PathBuf },
+    /// Register this host as a long-running hand.
+    Hand {
+        #[arg(long, env = "CLAVE_PEER")]
+        peer: String,
+        #[arg(long)]
+        hostname: Option<String>,
+        #[arg(long = "allow-command")]
+        allowed: Vec<String>,
+        #[arg(long, default_value = ".clave-hand")]
+        identity: PathBuf,
+    },
     /// Submit one expression to a running server.
     Run {
         /// Server's public iroh endpoint ID. Overrides CLAVE_PEER.
@@ -49,6 +62,12 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 .map_err(|reason| format!("{}: {reason}", state_file.display()))?;
             network::serve(store).await?;
         }
+        Command::Hand {
+            peer,
+            hostname,
+            allowed,
+            identity,
+        } => network::hand::run(&peer, hostname, allowed, &identity).await?,
         Command::Run { peer, sexp } => return network::run(&peer, &sexp).await,
     }
     Ok(ExitCode::SUCCESS)

@@ -1,4 +1,5 @@
 //! One expression per bidirectional QUIC stream. FIN delimits both the request and its status-prefixed reply.
+pub(crate) mod hand;
 mod identity;
 mod output;
 mod worker;
@@ -109,6 +110,7 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
     let (evaluations, mut requests) = mpsc::channel::<Request>(32);
     let (inspections, mut previews) = mpsc::channel::<Request>(32);
     let router = Router::builder(endpoint)
+        .accept(hand::ALPN, hand::Protocol::new(store.hands.clone()))
         .accept(
             ALPN,
             Protocol {
