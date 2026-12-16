@@ -3,7 +3,7 @@ use crate::{Fault, Value};
 use im::Vector;
 
 pub(super) fn list(value: Value) -> Result<Vector<Value>, Fault> {
-    match value {
+    match value.into_datum() {
         Value::List(list) => Ok(list),
         _ => Err("expected a list".into()),
     }
@@ -42,7 +42,7 @@ fn list_index(key: Value, length: usize) -> Result<Option<usize>, Fault> {
 // r[impl builtin.collection]
 // r[impl primitive.collection]
 pub(super) fn get([collection, key]: [Value; 2]) -> Result<Value, Fault> {
-    let selection = match collection {
+    let selection = match collection.into_datum() {
         Value::Map(values) => values.get(&key).cloned().ok_or("key not found"),
         Value::List(values) => list_index(key, values.len())?
             .and_then(|index| values.get(index))
@@ -57,7 +57,7 @@ pub(super) fn get([collection, key]: [Value; 2]) -> Result<Value, Fault> {
 // r[impl primitive.collection]
 // r[impl value.persistence]
 pub(super) fn set([collection, key, value]: [Value; 3]) -> Result<Value, Fault> {
-    match collection {
+    match collection.into_datum() {
         Value::Map(mut values) => {
             values.insert(key, value);
             Ok(Value::Map(values))
@@ -75,7 +75,7 @@ pub(super) fn set([collection, key, value]: [Value; 3]) -> Result<Value, Fault> 
 // r[impl primitive.collection]
 // r[impl value.persistence]
 pub(super) fn del([collection, key]: [Value; 2]) -> Result<Value, Fault> {
-    match collection {
+    match collection.into_datum() {
         Value::Map(mut values) => {
             values.remove(&key);
             Ok(Value::Map(values))
@@ -92,7 +92,7 @@ pub(super) fn del([collection, key]: [Value; 2]) -> Result<Value, Fault> {
 // r[impl builtin.collection]
 // r[impl primitive.collection]
 pub(super) fn keys([collection]: [Value; 1]) -> Result<Value, Fault> {
-    match collection {
+    match collection.into_datum() {
         Value::Map(values) => Ok(Value::list(values.keys().cloned())),
         Value::List(values) => Ok(Value::list((0..values.len()).map(|i| Value::num(i as f64)))),
         _ => Err("expected a list or map".into()),

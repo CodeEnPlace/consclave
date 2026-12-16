@@ -134,7 +134,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                 }
             }
             Step::Call {
-                operator: Value::Native(_, native),
+                operator: Value::Native(_, native) | Value::PreviewNative(_, native),
                 operands,
                 evaluated,
             } => {

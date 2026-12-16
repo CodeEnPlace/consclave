@@ -51,3 +51,47 @@ fn source_rebinds_to_the_destination_callback_even_with_different_internal_names
     assert_eq!(source_reads.get(), 0);
     assert_eq!(target_reads.get(), 1);
 }
+
+// r[verify observation.identity]
+#[test]
+fn a_source_alias_preserves_occurrence_and_structural_value() {
+    use clave_core::{load_source, read, write_source};
+    use std::rc::Rc;
+    let value = read("(list 1 2)").unwrap();
+    let source = Value::source(value.clone());
+    let scope = Scope::initial()
+        .with_binding("entry", source.clone())
+        .unwrap();
+    let (_, list) = block_on(run(
+        scope.clone(),
+        "((fn () (let alias entry) (list alias (first alias))))",
+    ))
+    .unwrap();
+    let Value::List(items) = list else { panic!() };
+    let (Value::Source(a), Value::Source(b)) = (&source, &items[0]) else {
+        panic!()
+    };
+    assert!(Rc::ptr_eq(a, b));
+    assert_eq!(items[1], Value::sym("list"));
+    assert_eq!(source, value);
+    let restored = load_source(&scope, &write_source(&source).unwrap()).unwrap();
+    assert_eq!(restored, source);
+    assert!(!matches!(restored, Value::Source(_)));
+}
+
+// r[verify observation.preview]
+#[test]
+fn preview_permission_belongs_to_each_host_value() {
+    let scope = Scope::initial()
+        .with_binding("floor", Value::Native("spoof".into(), identity))
+        .unwrap()
+        .with_binding(
+            "safe",
+            Value::PreviewNative("same callback".into(), identity),
+        )
+        .unwrap();
+    let (scope, _) = block_on(run(scope, "(let a safe b floor)")).unwrap();
+    assert!(matches!(scope.global("a"), Some(Value::PreviewNative(..))));
+    assert!(matches!(scope.global("b"), Some(Value::Native(..))));
+    assert!(matches!(scope.global("gensym"), Some(Value::Native(..))));
+}

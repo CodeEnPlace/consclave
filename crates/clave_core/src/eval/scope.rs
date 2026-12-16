@@ -158,7 +158,9 @@ impl Scope {
         let key = Value::sym(name.clone());
         // r[impl writer.host-symbol]
         let value = match value {
+            Value::PreviewNative(_, native) => Value::PreviewNative(name, native),
             Value::Native(_, native) => Value::Native(name, native),
+            Value::Settling(_, source) => Value::Settling(name, source),
             Value::External(_, resolver) => Value::External(name, resolver),
             other => other,
         };
@@ -297,6 +299,7 @@ impl Scope {
                     }
                 }
                 Value::List(list) => collections.push_list(list, &mut work),
+                Value::Source(form) => work.push((*form).clone()),
                 Value::Map(map) => collections.push_map(map, &mut work),
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
@@ -526,7 +529,15 @@ impl Scope {
             .bindings
             .get(key)
             .and_then(Slot::ready)
-            .filter(|value| matches!(value, Value::Native(..) | Value::External(..)))
+            .filter(|value| {
+                matches!(
+                    value,
+                    Value::Native(..)
+                        | Value::PreviewNative(..)
+                        | Value::External(..)
+                        | Value::Settling(..)
+                )
+            })
             .ok_or_else(|| format!("expected registered host binding {}", crate::print(key)))
     }
 }

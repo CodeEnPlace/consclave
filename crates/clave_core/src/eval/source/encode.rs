@@ -101,7 +101,11 @@ impl Graph {
     fn expr(&mut self, value: &Value) -> Result<Value, Fault> {
         let next = self.values.len();
         let id = match value {
-            Value::Native(name, _) | Value::External(name, _) => {
+            Value::Source(form) => return self.expr(form),
+            Value::Native(name, _)
+            | Value::PreviewNative(name, _)
+            | Value::External(name, _)
+            | Value::Settling(name, _) => {
                 if name.starts_with('\0') {
                     return Err("reserved host binding name".into());
                 }

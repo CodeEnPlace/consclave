@@ -9,6 +9,20 @@ pub type Outcome = Result<(Scope, Value), Fault>;
 pub type NativeFn = fn(Scope, Vec<Value>) -> LocalBoxFuture<'static, Outcome>;
 pub type Resolver = Rc<dyn Fn(Scope) -> LocalBoxFuture<'static, Result<Value, Fault>>>;
 
+/// A host observation. A final sample remains fixed for the source's lifetime.
+pub struct Sample {
+    pub value: Value,
+    pub volatile: bool,
+}
+
+// r[impl observation.cache]
+pub trait SettlingSource {
+    /// Read the current sample without starting work or waiting for progress.
+    fn sample(&self) -> Result<Sample, Fault>;
+    /// Subscribe to completion, including when the source has already settled.
+    fn settled(&self) -> LocalBoxFuture<'static, Result<Value, Fault>>;
+}
+
 // r[impl value.variants]
 // r[impl value.persistence]
 #[derive(Clone)]
@@ -20,10 +34,33 @@ pub enum Value {
     Map(OrdMap<Value, Value>),
     External(String, Resolver),
     Native(String, NativeFn),
+    /// Host asserts the callback is safe to invoke on provisional arguments.
+    PreviewNative(String, NativeFn),
     Function(Rc<Function>),
+    Settling(String, Rc<dyn SettlingSource>),
+    Source(Rc<Value>),
 }
 
 impl Value {
+    // r[impl observation.identity]
+    pub fn source(form: Value) -> Self {
+        Self::Source(Rc::new(form))
+    }
+
+    pub fn datum(&self) -> &Value {
+        match self {
+            Value::Source(form) => form.datum(),
+            value => value,
+        }
+    }
+
+    pub fn into_datum(self) -> Value {
+        match self {
+            Value::Source(form) => Rc::unwrap_or_clone(form).into_datum(),
+            value => value,
+        }
+    }
+
     pub fn sym(s: impl Into<String>) -> Self {
         Self::Symbol(s.into())
     }
@@ -43,8 +80,9 @@ impl Value {
             Self::String(_) => 2,
             Self::List(_) => 3,
             Self::Map(_) => 4,
-            Self::External(_, _) => 5,
-            Self::Native(_, _) => 6,
+            Self::Source(form) => form.precedence(),
+            Self::External(..) | Self::Settling(..) => 5,
+            Self::Native(..) | Self::PreviewNative(..) => 6,
             Self::Function(_) => 7,
         }
     }
@@ -55,12 +93,18 @@ impl Value {
 // r[impl value.callable-order]
 impl Ord for Value {
     fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
+        match (self.datum(), other.datum()) {
             (Self::Number(left), Self::Number(right)) => left.cmp(right),
             (Self::Symbol(left), Self::Symbol(right))
             | (Self::String(left), Self::String(right))
-            | (Self::External(left, _), Self::External(right, _))
-            | (Self::Native(left, _), Self::Native(right, _)) => left.cmp(right),
+            | (
+                Self::External(left, _) | Self::Settling(left, _),
+                Self::External(right, _) | Self::Settling(right, _),
+            )
+            | (
+                Self::Native(left, _) | Self::PreviewNative(left, _),
+                Self::Native(right, _) | Self::PreviewNative(right, _),
+            ) => left.cmp(right),
             (Self::List(left), Self::List(right)) => left.cmp(right),
             (Self::Map(left), Self::Map(right)) => left.cmp(right),
             (Self::Function(left), Self::Function(right)) => left.id().cmp(&right.id()),
