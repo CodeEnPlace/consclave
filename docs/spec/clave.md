@@ -426,6 +426,9 @@ Read the log with `clave run 'minds'`. The server appends an assistant statement
 (let minds next-minds)
 ```
 
+r[minds.history-edit]
+A mind can use its `clave` tool to revise its own entry in `minds`. Its next inference uses the revised conversation. A tool write to another mind fails even if that mind is idle. From `clave run`, you can edit any mind, including one with an active stream or a pending tool call.
+
 ### Evaluating Clave inside a mind
 
 A mind can call the `clave` tool with one S-expression as its `source`. It reads and writes the shared globals. Inspect the mind history to see the original source and the saved result of each invocation. With the local test provider, choose model `"tool"` to send source directly. Its `(calls "source" ...)` message format requests a batch.
