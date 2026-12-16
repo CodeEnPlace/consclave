@@ -208,3 +208,17 @@ Publish a successful binding group with its volatile handles before waiting for 
 
 r[volatile.snapshot]
 **Review.** A snapshot records an unfinished invocation as an interrupted terminal fault for recovery. Restoring it must never replay its effects. Save terminal outcomes durably; update aliases through their shared invocation and preserve newer bindings. Process-local callers observe live progress independently of snapshot formatting.
+
+## Isolation and recovery across concurrent work
+
+r[minds.checkpoint-isolation]
+**Review.** Apply each streaming amendment and terminal batch to the latest committed registry by mind and request identity. Preserve independently committed histories and changes. If the target history was replaced or deleted, discard the stale response. Preserve concurrent appends and their turn ordering, or prevent conflicting edits to the active history before they commit.
+
+r[minds.tool-handoff]
+Claim and evaluate a queued tool call only after a configured user turn has a durable, matching provider finish with reason `tool_use` for that batch. Leave malformed and incomplete histories idle. Resume or interrupt previously claimed calls under the same handoff requirement. Independent eligible histories remain serviceable.
+
+r[server.poison]
+After a post-replacement directory sync failure, all paths through the live store must stop. Refuse new evaluation, resumed effects, checkpoints, and success acknowledgements until recovery, including when a detached continuation encounters the failure.
+
+r[observation.tail-retention]
+**Review.** A tail-recursive call inside a binding initializer releases completed tail prefixes as it runs. Preserve the live lexical and recursive bindings needed for a preview at the current suspension point. Retained execution history must stay bounded for a constant-space tail loop.

@@ -479,3 +479,16 @@ Binding `y` to pending `x` shares its invocation. Rebinding `x` to 42 leaves `y`
 
 r[volatile.demand]
 Only dependencies of the requested result delay its delivery. For example `(do (let x (slow-print 500 "hello")) 42)` can return 42 while the work continues. Ordinary code needs no explicit await. Calls preserve left-to-right demand and each effect starts once. If `x` is 1 and another client binds it to 2 while `(list x output x)` waits for `output` to finish with 7, the result is `(1 7 2)`. A local binding made before the wait keeps the value it captured.
+
+With a demo host supplying `slow-print`, run the producer in one shell and inspect it from another connected to the same peer. Redirecting the producer’s output hides the complete scope map returned by a top-level `let`.
+
+```sh
+clave run '(let x (slow-print 500 "hello"))' >/dev/null
+# In the second shell, while the producer is running
+clave run '(peek x)'
+```
+
+By comparison, `(do (let local-output (slow-print 500 "hello")) 42)` returns 42 and the local binding expires. Another client can observe a binding published at top level.
+
+r[peek.private-initializer]
+Peeking a forward reference in a recursive `let` keeps the preview’s initializer state private. In `(do (let a (peek b) b (gensym)) (type-of b))`, the result is `symbol`. The ordinary initializer still runs once even if a preview previously reached it.
