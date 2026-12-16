@@ -48,7 +48,7 @@ r[cli.output]
 Print the value as an S-expression followed by a newline after a successful commit and exit zero. A tagged error value is an ordinary result. On failure, report the state path and reason to stderr and exit nonzero.
 
 r[cli.abort]
-An unreadable or malformed state, an invalid expression, an evaluation abort, or a failed save must leave the previous state intact.
+An unreadable or malformed state, an invalid expression, an evaluation abort before publication, or a failed save must leave the previous state intact.
 
 ## Write data
 
@@ -478,4 +478,4 @@ r[volatile.alias]
 Binding `y` to pending `x` shares its invocation. Rebinding `x` to 42 leaves `y` observing the original work. A terminal fault stays with that invocation and subsequent ordinary reads and peeks report the same fault. A successful terminal value can be read directly.
 
 r[volatile.demand]
-Only dependencies of the requested result delay its delivery. For example `(do (let x (slow-print 500 "hello")) 42)` can return 42 while the work continues. Ordinary code needs no explicit await. Calls preserve left-to-right demand and each effect starts once.
+Only dependencies of the requested result delay its delivery. For example `(do (let x (slow-print 500 "hello")) 42)` can return 42 while the work continues. Ordinary code needs no explicit await. Calls preserve left-to-right demand and each effect starts once. If `x` is 1 and another client binds it to 2 while `(list x output x)` waits for `output` to finish with 7, the result is `(1 7 2)`. A local binding made before the wait keeps the value it captured.

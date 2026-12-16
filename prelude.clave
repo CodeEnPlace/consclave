@@ -70,7 +70,9 @@
                        (reduce (fn (tail scalar) (cons scalar tail)) reversed (string->list text)))
                      '()
                      strings))
-      (? (list->string (reverse scalars)) (fn (text) text)))
+      (let result (list->string (reverse scalars)))
+      (cond ((= (first result) 'ok) (first (rest result)))
+            (true result)))
   ; r[impl minds.startup]
   SYSTEM.md "minimal system prompt"
   ; r[impl minds.skills]

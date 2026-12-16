@@ -205,3 +205,52 @@ fn faulted_aliases_round_trip_without_executing_code() {
     assert!(std::rc::Rc::ptr_eq(&x, &y));
     assert_eq!(x.terminal().unwrap().unwrap_err(), "boom");
 }
+
+// r[verify volatile.snapshot]
+#[test]
+fn restart_interrupts_pending_work_and_a_settled_snapshot_restores_the_value() {
+    use clave_core::{Sample, SettlingSource, eval};
+    use futures::{
+        FutureExt,
+        channel::oneshot,
+        future::{LocalBoxFuture, Shared},
+    };
+    struct Gate(Shared<LocalBoxFuture<'static, Result<Value, String>>>);
+    impl SettlingSource for Gate {
+        fn sample(&self) -> Result<Sample, String> {
+            Ok(Sample {
+                value: Value::num(2.),
+                volatile: true,
+            })
+        }
+        fn settled(&self) -> LocalBoxFuture<'static, Result<Value, String>> {
+            self.0.clone().boxed_local()
+        }
+    }
+    block_on(async {
+        let (finish, receiver) = oneshot::channel();
+        let gate = Gate(
+            async move { receiver.await.map_err(|e| e.to_string()) }
+                .boxed_local()
+                .shared(),
+        );
+        let initial = Scope::initial()
+            .with_binding("gate", Value::Settling("gate".into(), Rc::new(gate)))
+            .unwrap();
+        let (scope, _) = eval::submit(initial.clone(), clave_core::read("(let x gate)").unwrap())
+            .await
+            .unwrap();
+        let pending = Scope::load_state(&initial, &scope.write_state().unwrap()).unwrap();
+        assert_eq!(
+            eval::run(pending, "x").await.err().as_deref(),
+            Some("volatile invocation interrupted by restart")
+        );
+        finish.send(Value::num(3.)).unwrap();
+        assert_eq!(
+            eval::run(scope.clone(), "x").await.unwrap().1,
+            Value::num(3.)
+        );
+        let settled = Scope::load_state(&initial, &scope.write_state().unwrap()).unwrap();
+        assert_eq!(settled.global("x"), Some(Value::num(3.)));
+    });
+}

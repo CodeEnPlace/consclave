@@ -20,25 +20,48 @@ pub const PRELUDE: &str = include_str!("../../../prelude.clave");
 /// In-memory host retaining the last committed top-level scope.
 pub struct Session {
     root: Scope,
+    published: std::rc::Rc<std::cell::RefCell<Scope>>,
 }
 
 impl Session {
     pub fn new(root: Scope) -> Self {
-        Self { root }
+        use std::{cell::RefCell, rc::Rc};
+        let published = Rc::new(RefCell::new(root.clone()));
+        let updates = Rc::downgrade(&published);
+        let current = updates.clone();
+        let root = root
+            .with_current_root(Rc::new(move || {
+                current.upgrade().map(|root| root.borrow().clone())
+            }))
+            .with_updates(Rc::new(move |before, after| {
+                if let Some(published) = updates.upgrade() {
+                    let next = published.borrow().merge_updates(&before, &after);
+                    published.replace(next);
+                }
+                Ok(())
+            }));
+        published.replace(root.clone());
+        Self { root, published }
     }
 
     pub fn root(&self) -> &Scope {
         &self.root
     }
 
-    /// Evaluate one form, committing only on success. An abort returns a tagged Clave error.
+    /// Publish bindings, then deliver the terminal result. A settlement fault preserves published bindings.
     // r[impl error.abort]
     pub async fn submit(&mut self, source: &str) -> Result<Value, Value> {
-        let (next, value) = eval::run(self.root.clone(), source)
+        let tagged = |reason| Value::list([Value::sym("error"), Value::String(reason)]);
+        self.root = self.published.borrow().clone();
+        let form = read(source).map_err(tagged)?;
+        let (next, value) = eval::submit(self.root.clone(), form)
             .await
-            .map_err(|reason| Value::list([Value::sym("error"), Value::String(reason)]))?;
+            .map_err(tagged)?;
+        self.published.replace(next.clone());
         self.root = next;
-        Ok(value)
+        let result = eval::settle(value).await;
+        self.root = self.published.borrow().clone();
+        result.map_err(tagged)
     }
 }
 

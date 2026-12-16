@@ -1,5 +1,7 @@
 # Async semantics discussion checklist
 
+Historical design notes. The language and engine specs now define implicit suspension, immediate publication of volatile bindings, ordinary binding previews and snapshot recovery. Examples below preserve the reasoning that preceded those decisions.
+
 Work through the items in order. Check an item once we can write down the agreed observable result for its example. Record the decision beside the question. The examples use `p` for a pending operation and `await` for the proposed language operation.
 
 **Starting agreement.** Awaiting a pending result suspends the calling evaluation. Suspension commits none of its staged Lisp bindings. On resolution the evaluation continues; a successful top-level evaluation commits its result. Other clients should be able to observe progress. The [hand design notes](bash-hands.md) describe the motivating use case.
