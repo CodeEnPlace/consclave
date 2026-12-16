@@ -77,13 +77,13 @@ pub(super) async fn execute(
                     .update(Value::sym("source"), Value::source(parsed))
                     .update(Value::sym("source_text"), string(call.source));
                 let event = event_fields.update(3, Value::Map(data));
-                let history = events.update(index, Value::List(event));
+                let history = events.update(index, Value::List(event.into()));
                 let Some(Value::Map(minds)) = scope.global("minds").map(Value::into_datum) else {
                     return Err("missing minds".into());
                 };
                 return scope.clone().with_binding(
                     "minds",
-                    Value::Map(minds.update(mind_id.clone(), Value::List(history))),
+                    Value::Map(minds.update(mind_id.clone(), Value::List(history.into()))),
                 );
             }
         },
@@ -112,7 +112,7 @@ pub(super) async fn execute(
     };
     root.with_binding(
         "minds",
-        Value::Map(minds.update(mind_id.clone(), Value::List(history))),
+        Value::Map(minds.update(mind_id.clone(), Value::List(history.into()))),
     )
 }
 

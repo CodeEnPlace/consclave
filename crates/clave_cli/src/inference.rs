@@ -302,7 +302,7 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                 );
                 let mut history = Vector::unit(config);
                 history.push_back(startup(&scope, &turn.fresh_id(), bindings).await?);
-                (id.clone(), history, id)
+                (id.clone(), history.into(), id)
             }
             [
                 Value::Symbol(kind),
@@ -546,7 +546,7 @@ pub(crate) async fn next(
         let checkpoint = |events: &Vector<Value>| {
             scope.clone().with_binding(
                 "minds",
-                Value::Map(minds.update(id.clone(), Value::List(events.clone()))),
+                Value::Map(minds.update(id.clone(), Value::List(events.clone().into()))),
             )
         };
         save(checkpoint(&updated)?)?;
