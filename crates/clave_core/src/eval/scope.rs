@@ -145,7 +145,7 @@ impl Locals {
 #[derive(Clone)]
 pub(super) struct ScopeKey(Weak<Root>, Option<Weak<FrameLink>>);
 impl ScopeKey {
-    pub(super) fn address(&self, form: &Rc<Value>) -> (usize, usize, usize) {
+    pub(super) fn address(&self, form: &Rc<()>) -> (usize, usize, usize) {
         (
             self.0.as_ptr() as usize,
             self.1.as_ref().map_or(0, |p| p.as_ptr() as usize),
@@ -215,13 +215,13 @@ impl Scope {
     }
 
     pub(super) fn forkable(&self) -> bool {
-        // Initializing recursive groups own mutable slots. Their preview must rebuild the group.
         self.root.bindings.pending.is_empty()
             && self
                 .locals
                 .inner_first()
                 .all(|frame| frame.bindings.pending.is_empty())
     }
+
     pub fn same_root(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.root, &other.root)
     }
@@ -326,13 +326,13 @@ impl Scope {
         let mut names = Vec::with_capacity(pairs.len());
         let mut slots = Vec::with_capacity(pairs.len());
         for pair in pairs {
-            let Value::Symbol(name) = &pair[0] else {
+            let Value::Symbol(name) = pair[0].datum() else {
                 return Err("let expects a symbol key".into());
             };
             if !seen.insert(name) {
                 return Err(format!("duplicate binding {name}"));
             }
-            names.push(pair[0].clone());
+            names.push(Value::sym(name));
             slots.push(State::Pending(pair[1].clone()));
         }
         let group = Rc::new(Group {
@@ -371,7 +371,7 @@ impl Scope {
             .bindings
             .get(&registry)
             .and_then(|slot| slot.ready());
-        let Some(value @ Value::Map(_)) = value else {
+        let Some(value @ Value::Map(_)) = value.map(Value::into_datum) else {
             return Err(format!("gc requires a registry map at {GC_REGISTRY}"));
         };
         let mut marked = OrdSet::unit(registry);
@@ -389,8 +389,10 @@ impl Scope {
                         work.push(value);
                     }
                 }
-                Value::List(list) => collections.push_list(list, &mut work),
-                Value::Source(form) => work.push((*form).clone()),
+                Value::List(list) => {
+                    collections.push_list(std::rc::Rc::unwrap_or_clone(list.values), &mut work)
+                }
+                Value::Source(form) => work.push(form.value.clone()),
                 Value::Map(map) => collections.push_map(map, &mut work),
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
@@ -593,6 +595,10 @@ impl Group {
         });
         match evaluate(scope, initializer).await {
             Ok((mut scope, value)) => {
+                let value = match value {
+                    Value::Symbol(_) => value.identify_code(),
+                    value => value,
+                };
                 let stored = if self.frame.is_some() {
                     Relink::store(self)
                         .value(&value)

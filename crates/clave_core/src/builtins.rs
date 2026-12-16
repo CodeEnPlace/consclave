@@ -150,7 +150,7 @@ fn type_of([value]: [Value; 1]) -> Result<Value, Fault> {
         Value::String(_) => "string",
         Value::List(_) => "list",
         Value::Map(_) => "map",
-        Value::Source(form) => return type_of([(*form).clone()]),
+        Value::Source(form) => return type_of([form.value.clone()]),
         Value::External(..) | Value::Settling(..) => "external",
         Value::Native(..) | Value::PreviewNative(..) => "native",
         Value::Function(_) => "function",

@@ -52,7 +52,7 @@ pub(super) async fn dispatch(
     };
     let value = values.pop().unwrap();
     match control {
-        Control::Eval => Ok((scope, Step::Evaluate(value))),
+        Control::Eval => Ok((scope, Step::Evaluate(value.identify_code()))),
         Control::Apply => {
             let Value::List(operands) = value.into_datum() else {
                 return Err("apply expects a list of arguments".into());

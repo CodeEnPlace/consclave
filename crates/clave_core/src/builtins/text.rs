@@ -47,7 +47,7 @@ pub(super) fn string_to_symbol([value]: [Value; 1]) -> Result<Value, Fault> {
     if name.starts_with('\0') {
         return Err("reserved symbol name".into());
     }
-    Ok(Value::Symbol(name))
+    Ok(Value::source(Value::Symbol(name)))
 }
 
 // r[impl builtin.text]
@@ -62,7 +62,7 @@ pub(super) fn symbol_to_string([value]: [Value; 1]) -> Result<Value, Fault> {
 // r[impl builtin.meta]
 // r[impl primitive.serialization]
 pub(super) fn read([value]: [Value; 1]) -> Result<Value, Fault> {
-    Ok(tagged(reader::read(&string(value)?)))
+    Ok(tagged(reader::read(&string(value)?).map(Value::source)))
 }
 
 // r[impl builtin.meta]

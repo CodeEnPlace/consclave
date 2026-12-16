@@ -24,7 +24,7 @@ struct Memos {
 type Transition = Result<(Option<Scope>, Value), Fault>;
 struct Memo {
     scope: ScopeKey,
-    source: Weak<Value>,
+    source: Weak<()>,
     result: Shared<LocalBoxFuture<'static, Transition>>,
 }
 
@@ -55,9 +55,9 @@ pub(super) enum Lookup {
     Hit(Outcome),
     Miss(Writer),
 }
-pub(super) async fn lookup(mut scope: Scope, form: &Rc<Value>) -> Lookup {
+pub(super) async fn lookup(mut scope: Scope, form: &Rc<crate::SourceForm>) -> Lookup {
     let key = scope.key();
-    let address = key.address(form);
+    let address = key.address(&form.identity);
     let registry = scope.registry.clone();
     let hit = registry
         .1
@@ -88,7 +88,7 @@ pub(super) async fn lookup(mut scope: Scope, form: &Rc<Value>) -> Lookup {
         address,
         Memo {
             scope: key.clone(),
-            source: Rc::downgrade(form),
+            source: Rc::downgrade(&form.identity),
             result: async move { rx.await.map_err(|_| "evaluation interrupted".to_owned())? }
                 .boxed_local()
                 .shared(),
@@ -100,11 +100,11 @@ pub(super) async fn lookup(mut scope: Scope, form: &Rc<Value>) -> Lookup {
         caller: None,
     })
 }
-pub(super) async fn identified(scope: Scope, form: Rc<Value>) -> Outcome {
+pub(super) async fn identified(scope: Scope, form: Rc<crate::SourceForm>) -> Outcome {
     match lookup(scope.clone(), &form).await {
         Lookup::Hit(result) => result,
         Lookup::Miss(writer) => {
-            let result = evaluate(scope, form.as_ref().clone()).await;
+            let result = evaluate(scope, form.value.clone()).await;
             writer.finish(&result);
             result
         }
@@ -112,8 +112,8 @@ pub(super) async fn identified(scope: Scope, form: Rc<Value>) -> Outcome {
 }
 
 enum Entry {
-    Active(Weak<Value>, Scope, Rc<Node>),
-    Done(Weak<Value>, Result<Value, Fault>),
+    Active(Weak<()>, Scope, Rc<Node>),
+    Done(Weak<()>, Result<Value, Fault>),
 }
 
 #[derive(Default)]
@@ -308,11 +308,11 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
     Ok((next, value))
 }
 
-fn key(source: &Value) -> Result<(&Rc<Value>, usize), Fault> {
+fn key(source: &Value) -> Result<(&Rc<crate::SourceForm>, usize), Fault> {
     let Value::Source(form) = source else {
         return Err("no associated evaluation".into());
     };
-    Ok((form, Rc::as_ptr(form) as usize))
+    Ok((form, Rc::as_ptr(&form.identity) as usize))
 }
 
 // r[impl observation.history]
@@ -332,7 +332,7 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
         registry.0.borrow_mut().insert(
             id,
             Entry::Active(
-                Rc::downgrade(form),
+                Rc::downgrade(&form.identity),
                 detached(scope.clone()),
                 Rc::clone(&node),
             ),
@@ -342,7 +342,7 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
         registry.0.borrow_mut().insert(
             id,
             Entry::Done(
-                Rc::downgrade(form),
+                Rc::downgrade(&form.identity),
                 result
                     .as_ref()
                     .map(|(_, v)| v.clone())
@@ -378,7 +378,7 @@ pub(super) async fn peek(scope: &Scope, source: &Value) -> Result<Value, Fault> 
     entry.registry = scope.registry.clone();
     entry.evaluation_depth = scope.evaluation_depth;
     entry.cursor = Some(Cursor::new(node, true));
-    evaluate(entry, form.as_ref().clone()).await.map(|(_, v)| v)
+    evaluate(entry, form.value.clone()).await.map(|(_, v)| v)
 }
 
 pub fn inspect(mut scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {

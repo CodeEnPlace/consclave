@@ -23,6 +23,60 @@ pub trait SettlingSource {
     fn settled(&self) -> LocalBoxFuture<'static, Result<Value, Fault>>;
 }
 
+/// Relinking closure captures for recursive storage changes their Rust representation.
+#[derive(Clone)]
+pub struct SourceForm {
+    pub(crate) identity: Rc<()>,
+    pub value: Value,
+}
+
+impl std::ops::Deref for SourceForm {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        &self.value
+    }
+}
+
+/// Clones share an occurrence token. Editing a persistent list produces a fresh occurrence.
+#[derive(Clone)]
+pub struct List {
+    pub(crate) values: Rc<Vector<Value>>,
+    pub(crate) identity: Rc<()>,
+}
+
+impl From<Vector<Value>> for List {
+    fn from(values: Vector<Value>) -> Self {
+        Self {
+            values: Rc::new(values),
+            identity: Rc::new(()),
+        }
+    }
+}
+impl FromIterator<Value> for List {
+    fn from_iter<I: IntoIterator<Item = Value>>(items: I) -> Self {
+        Self::from(items.into_iter().collect::<Vector<_>>())
+    }
+}
+impl IntoIterator for List {
+    type Item = Value;
+    type IntoIter = <Vector<Value> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        Rc::unwrap_or_clone(self.values).into_iter()
+    }
+}
+impl std::ops::Deref for List {
+    type Target = Vector<Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+impl std::ops::DerefMut for List {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.identity = Rc::new(());
+        Rc::make_mut(&mut self.values)
+    }
+}
+
 // r[impl value.variants]
 // r[impl value.persistence]
 #[derive(Clone)]
@@ -30,7 +84,7 @@ pub enum Value {
     Number(OrderedFloat<f64>),
     Symbol(String),
     String(String),
-    List(Vector<Value>),
+    List(List),
     Map(OrdMap<Value, Value>),
     External(String, Resolver),
     Native(String, NativeFn),
@@ -38,13 +92,27 @@ pub enum Value {
     PreviewNative(String, NativeFn),
     Function(Rc<Function>),
     Settling(String, Rc<dyn SettlingSource>),
-    Source(Rc<Value>),
+    Source(Rc<SourceForm>),
 }
 
 impl Value {
     // r[impl observation.identity]
     pub fn source(form: Value) -> Self {
-        Self::Source(Rc::new(form))
+        Self::Source(Rc::new(SourceForm {
+            identity: Rc::new(()),
+            value: form,
+        }))
+    }
+
+    pub(crate) fn identify_code(self) -> Self {
+        match self {
+            Value::List(ref list) => Self::Source(Rc::new(SourceForm {
+                identity: list.identity.clone(),
+                value: self,
+            })),
+            Value::Symbol(_) => Self::source(self),
+            value => value,
+        }
     }
 
     pub fn datum(&self) -> &Value {
@@ -56,7 +124,7 @@ impl Value {
 
     pub fn into_datum(self) -> Value {
         match self {
-            Value::Source(form) => Rc::unwrap_or_clone(form).into_datum(),
+            Value::Source(form) => Rc::unwrap_or_clone(form).value.into_datum(),
             value => value,
         }
     }

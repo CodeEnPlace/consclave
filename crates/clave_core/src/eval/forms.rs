@@ -89,7 +89,7 @@ fn returned((scope, value): (Scope, Value)) -> (Scope, Step) {
 async fn condition(mut scope: Scope, branches: &[Value]) -> Result<(Scope, Step), Fault> {
     let clauses = branches
         .iter()
-        .map(|branch| match branch {
+        .map(|branch| match branch.datum() {
             Value::List(pair) if pair.len() == 2 => Ok((&pair[0], &pair[1])),
             _ => Err("cond expects (condition expression) clauses"),
         })
@@ -105,8 +105,8 @@ async fn condition(mut scope: Scope, branches: &[Value]) -> Result<(Scope, Step)
 }
 
 fn operator(value: &Value) -> Option<&str> {
-    match value {
-        Value::List(list) => match list.front() {
+    match value.datum() {
+        Value::List(list) => match list.front().map(Value::datum) {
             Some(Value::Symbol(symbol)) => Some(symbol),
             _ => None,
         },
@@ -115,7 +115,7 @@ fn operator(value: &Value) -> Option<&str> {
 }
 
 fn template_operand(name: &str, value: &Value) -> Result<Value, Fault> {
-    match value {
+    match value.datum() {
         Value::List(list) if list.len() == 2 => Ok(list[1].clone()),
         _ => Err(format!("{name} expects one operand")),
     }
@@ -152,7 +152,7 @@ fn template(scope: Scope, value: Value, depth: usize) -> LocalBoxFuture<'static,
                     if depth == 1 && operator(&entry) == Some("unquote-splicing") {
                         (scope, value) =
                             evaluate(scope, template_operand("unquote-splicing", &entry)?).await?;
-                        let Value::List(list) = value else {
+                        let Value::List(list) = value.into_datum() else {
                             return Err("unquote-splicing expects a list".into());
                         };
                         values.extend(list);

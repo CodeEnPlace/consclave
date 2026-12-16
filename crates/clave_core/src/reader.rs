@@ -108,7 +108,7 @@ impl Reader<'_> {
         while !self.close(')') {
             items.push_back(self.form(depth)?);
         }
-        Ok(Value::List(items))
+        Ok(Value::List(items.into()))
     }
 
     // r[impl reader.collection]

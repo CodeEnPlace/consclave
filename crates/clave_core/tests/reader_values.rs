@@ -88,7 +88,8 @@ fn map_edits_accept_any_value_key_and_preserve_shared_list_data() {
     let payload = Value::List(
         (0..256)
             .map(|n| Value::num(f64::from(n)))
-            .collect::<Vector<_>>(),
+            .collect::<Vector<_>>()
+            .into(),
     );
     let original: OrdMap<_, _> = [(read("{list (1 2)}").unwrap(), payload)]
         .into_iter()

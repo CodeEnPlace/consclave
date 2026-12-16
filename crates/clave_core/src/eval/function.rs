@@ -69,7 +69,7 @@ struct Signature {
 }
 
 fn parameter_name(value: &Value) -> Result<&str, Fault> {
-    match value {
+    match value.datum() {
         Value::Symbol(name) if name != "&" => Ok(name),
         _ => Err("expected a parameter name".into()),
     }
@@ -79,14 +79,14 @@ fn parameter_name(value: &Value) -> Result<&str, Fault> {
 // r[impl function.parameters]
 // r[impl eval.parameter-validation]
 fn signature(parameters: &Value) -> Result<Signature, Fault> {
-    let Value::List(parameters) = parameters else {
+    let Value::List(parameters) = parameters.datum() else {
         return Err("expected a parameter list".into());
     };
     let mut signature = Signature::default();
     let mut seen = HashSet::new();
     let mut parameters = parameters.iter();
     while let Some(parameter) = parameters.next() {
-        let (name, default) = match parameter {
+        let (name, default) = match parameter.datum() {
             Value::Symbol(marker) if marker == "&" => {
                 let rest = parameters.next().ok_or("expected a rest parameter name")?;
                 let name = parameter_name(rest)?;

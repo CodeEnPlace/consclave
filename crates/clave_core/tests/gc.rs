@@ -53,8 +53,8 @@ fn collection_keeps_references_from_distinct_versions_and_closures() {
             second.get_min().unwrap()
         ));
         let versions = Value::list([
-            Value::List(left),
-            Value::List(right),
+            Value::List(left.into()),
+            Value::List(right.into()),
             Value::Map(first),
             Value::Map(second),
         ]);

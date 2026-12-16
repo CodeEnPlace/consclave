@@ -4,7 +4,7 @@ use im::Vector;
 
 pub(super) fn list(value: Value) -> Result<Vector<Value>, Fault> {
     match value.into_datum() {
-        Value::List(list) => Ok(list),
+        Value::List(list) => Ok(std::rc::Rc::unwrap_or_clone(list.values)),
         _ => Err("expected a list".into()),
     }
 }
@@ -14,7 +14,7 @@ pub(super) fn list(value: Value) -> Result<Vector<Value>, Fault> {
 pub(super) fn cons([value, tail]: [Value; 2]) -> Result<Value, Fault> {
     let mut tail = list(tail)?;
     tail.push_front(value);
-    Ok(Value::List(tail))
+    Ok(Value::List(tail.into()))
 }
 
 // r[impl builtin.collection]
@@ -30,7 +30,7 @@ pub(super) fn first([value]: [Value; 1]) -> Result<Value, Fault> {
 pub(super) fn rest([value]: [Value; 1]) -> Result<Value, Fault> {
     let mut values = list(value)?;
     values.pop_front();
-    Ok(Value::List(values))
+    Ok(Value::List(values.into()))
 }
 
 fn list_index(key: Value, length: usize) -> Result<Option<usize>, Fault> {

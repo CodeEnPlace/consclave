@@ -62,7 +62,18 @@ impl<'a> Relink<'a> {
                 self.functions.insert(identity, changed.clone());
                 changed
             }
-            Value::List(list) => self.list(list).map(Value::List),
+            Value::Source(form) => self.value(&form.value).map(|value| {
+                Value::Source(Rc::new(crate::SourceForm {
+                    value,
+                    identity: form.identity.clone(),
+                }))
+            }),
+            Value::List(list) => self.list(list).map(|values| {
+                Value::List(crate::List {
+                    identity: list.identity.clone(),
+                    values: Rc::new(values),
+                })
+            }),
             Value::Map(map) => self.map(map).map(Value::Map),
             _ => None,
         }

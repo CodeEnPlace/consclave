@@ -100,9 +100,10 @@ async fn trampoline(
     loop {
         if let Step::Evaluate(Value::Source(form)) = step {
             if scope.cursor.as_ref().is_some_and(|c| c.preview)
-                || std::rc::Rc::strong_count(&form) == 1
+                || (std::rc::Rc::strong_count(&form) == 1
+                    && std::rc::Rc::strong_count(&form.identity) == 1)
             {
-                step = Step::Evaluate(form.as_ref().clone());
+                step = Step::Evaluate(form.value.clone());
             } else {
                 match observation::lookup(scope.clone(), &form).await {
                     observation::Lookup::Hit(result) => {
@@ -112,7 +113,7 @@ async fn trampoline(
                     }
                     observation::Lookup::Miss(writer) => {
                         writers.push(writer);
-                        step = Step::Evaluate(form.as_ref().clone());
+                        step = Step::Evaluate(form.value.clone());
                     }
                 }
             }
