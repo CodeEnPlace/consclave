@@ -11,6 +11,12 @@ Hands are planned. The [language guide](spec/clave.md#running-a-mind) and [engin
 - The hand streams all combined stdout and stderr to the core without an output cap or truncation. While Bash runs, a preview yields `{status running output "..."}`. A normal exit yields a value such as `{status exited exit_code 1 output "..."}`. Nonzero exit is a process outcome. Timeout yields `{status timeout output "..."}`. Losing the connection yields `{status disconnected output "..."}` with the output received by the core. Both omit `exit_code`.
 - On disconnect the core errors all outstanding calls. The hand discards its queue and waits for reconnection before accepting fresh commands. The discussion assumed an already-running command could finish with its result discarded. No automatic retry or result recovery was requested.
 
+## Discovering hands
+
+The top-level External `hands` resolves on each read to an immutable map from iroh peer ID strings to `"user@hostname:path"` strings. Use `(keys hands)` to discover hand IDs and `(get hands hand-id)` to read one description. With no registered live hands, `hands` yields `{}`.
+
+The core adds an entry when a hand registers on a live iroh connection and removes it when that connection is lost. A reconnecting hand registers its current description again. A late disconnect from an older connection must preserve the newer registration. While connected, the hand reports changes to its user, hostname or working directory automatically. The path describes the hand process’s working directory. A `cd` inside a child Bash process is local to that command.
+
 ## Visibility and transactions
 
 A caller can publish a pending binding such as `(let job (bash hand-id "pwd"))`. Another client can inspect it with `(peek job)`. For a mind tool call, the UI can also peek the recorded source occurrence. Both observe the same execution. Peeking must never launch another command.
