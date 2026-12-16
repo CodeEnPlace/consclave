@@ -125,6 +125,7 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
     io::stdout().flush().map_err(message)?;
     let stop = tokio::signal::ctrl_c();
     tokio::pin!(stop);
+    let health = store.health.clone();
     let published = store.published();
     let worker = worker::run(store, &mut requests);
     // r[impl observation.history]
@@ -133,8 +134,10 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
         while let Some(request) = previews.recv().await {
             let root = published.borrow().clone();
             let result = match read(&request.source) {
-                Ok(form) => eval::inspect(root, form)
+                Ok(form) => health
+                    .drive(eval::inspect(root, form))
                     .await
+                    .and_then(|out| out)
                     .map(|(_, value)| print(&value)),
                 Err(reason) => Err(reason),
             }

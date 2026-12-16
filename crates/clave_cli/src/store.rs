@@ -1,7 +1,10 @@
 use crate::snapshots;
 use clave_core::{PRELUDE, Scope, Value, eval, print};
 use futures::{StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -13,6 +16,32 @@ use tokio::sync::mpsc;
 pub(crate) type SharedStore = Rc<RefCell<Store>>;
 type Job = LocalBoxFuture<'static, ()>;
 
+/// Shared by all local tasks so a failed directory sync also stops detached continuations.
+#[derive(Clone, Default)]
+pub(crate) struct StoreHealth(Rc<Cell<bool>>);
+
+impl StoreHealth {
+    // r[impl server.poison]
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if self.0.get() {
+            Err("state durability uncertain; restart required".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn drive<F: Future>(&self, work: F) -> Result<F::Output, String> {
+        let mut work = std::pin::pin!(work);
+        std::future::poll_fn(|cx| {
+            self.check()?;
+            let progress = work.as_mut().poll(cx);
+            self.check()?;
+            progress.map(Ok)
+        })
+        .await
+    }
+}
+
 /// The lock spans the whole lifetime of this root, including every read and replacement of the primary inode.
 pub struct Store {
     path: PathBuf,
@@ -21,7 +50,8 @@ pub struct Store {
     published: tokio::sync::watch::Sender<Scope>,
     persisted: bool,
     last_checkpoint: Option<String>,
-    poisoned: bool,
+    pub(crate) health: StoreHealth,
+    sync_directory: fn(&File) -> io::Result<()>,
 }
 
 fn canonical(path: &Path) -> io::Result<PathBuf> {
@@ -96,7 +126,8 @@ impl Store {
             root,
             persisted,
             last_checkpoint: None,
-            poisoned: false,
+            health: StoreHealth::default(),
+            sync_directory: File::sync_all,
         })
     }
 
@@ -142,12 +173,9 @@ impl Store {
         &self.path
     }
 
-    pub fn is_poisoned(&self) -> bool {
-        self.poisoned
-    }
-
     // r[impl cli.commit] r[impl server.durability] r[impl server.retention]
     fn commit(&mut self, text: &str) -> Result<(), String> {
+        self.health.check()?;
         let parent = self.path.parent().expect("absolute primary has a parent");
         let dir = File::open(parent).map_err(|err| format!("open state directory: {err}"))?;
         let mut temp =
@@ -170,8 +198,8 @@ impl Store {
         }
         temp.persist(&self.path)
             .map_err(|err| format!("replace primary: {err}"))?;
-        if let Err(err) = dir.sync_all() {
-            self.poisoned = true;
+        if let Err(err) = (self.sync_directory)(&dir) {
+            self.health.0.set(true);
             return Err(format!(
                 "primary replaced but directory sync failed; durability uncertain, restart required: {err}"
             ));
@@ -190,6 +218,7 @@ impl Store {
 
     // r[impl server.session] r[impl cli.form] r[impl cli.abort] r[impl server.durability]
     pub(crate) fn accept(&mut self, candidate: Scope) -> Result<(), String> {
+        self.health.check()?;
         if !self.persisted || !self.root.same_root(&candidate) {
             crate::inference::protect_tool_history(&self.root, &candidate)?;
             self.save(candidate)?;
@@ -202,12 +231,17 @@ impl Store {
         let current = Rc::downgrade(&store);
         let weak = current.clone();
         let (send, receive) = mpsc::unbounded_channel();
+        let health = store.borrow().health.clone();
         let root = store
             .borrow()
             .root
             .clone()
             .with_driver(Rc::new(move |job| {
-                let _ = send.send(job);
+                let health = health.clone();
+                let guarded: Job = Box::pin(async move {
+                    let _ = health.drive(job).await;
+                });
+                let _ = send.send(guarded);
             }))
             .with_current_root(Rc::new(move || {
                 current.upgrade().map(|store| store.borrow().root.clone())
@@ -224,13 +258,18 @@ impl Store {
     }
 
     pub(crate) async fn submit(store: &SharedStore, source: &str) -> Result<Value, String> {
+        let health = store.borrow().health.clone();
+        health.check()?;
         let root = store.borrow().root.clone();
-        let (candidate, value) = eval::submit(root, clave_core::read(source)?).await?;
+        let (candidate, value) = health
+            .drive(eval::submit(root, clave_core::read(source)?))
+            .await??;
         store.borrow_mut().accept(candidate)?;
         Ok(value)
     }
 
     pub(crate) fn checkpoint(&mut self) -> Result<(), String> {
+        self.health.check()?;
         let Some(previous) = &self.last_checkpoint else {
             return Ok(());
         };
@@ -244,11 +283,7 @@ impl Store {
 
     #[cfg(test)]
     pub async fn eval(&mut self, source: &str) -> Result<String, String> {
-        if self.poisoned {
-            return Err(tagged(
-                "state durability uncertain; restart required".into(),
-            ));
-        }
+        self.health.check().map_err(tagged)?;
         let (candidate, result) =
             eval::submit(self.root.clone(), clave_core::read(source).map_err(tagged)?)
                 .await
@@ -265,10 +300,12 @@ impl Store {
 pub async fn probe(path: &Path, source: &str) -> Result<String, String> {
     let (store, mut jobs) = Store::load(path).await?.driven();
     let value = Store::submit(&store, source).await.map_err(tagged)?;
-    let mut completion = eval::settle(value);
+    let health = store.borrow().health.clone();
+    let mut completion = std::pin::pin!(health.drive(eval::settle(value)));
     let mut active = FuturesUnordered::new();
     let mut result = None;
     loop {
+        health.check().map_err(tagged)?;
         while let Ok(job) = jobs.try_recv() {
             active.push(job);
         }
@@ -276,7 +313,7 @@ pub async fn probe(path: &Path, source: &str) -> Result<String, String> {
             break;
         }
         tokio::select! {
-            value = &mut completion, if result.is_none() => result = Some(value),
+            value = &mut completion, if result.is_none() => result = Some(value.map_err(tagged)?),
             Some(job) = jobs.recv() => active.push(job),
             Some(()) = active.next(), if !active.is_empty() => {}
         }
