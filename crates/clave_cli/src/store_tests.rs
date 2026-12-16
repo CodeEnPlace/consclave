@@ -548,7 +548,7 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
         let key = fs::read(path.with_added_extension("key")).unwrap();
         let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
         let endpoint = Endpoint::bind(presets::N0).await.unwrap();
-        crate::network::exchange(&endpoint, peer, r#"(cond ((let other-id (cond (gate (mind/new "echo")))) (mind/send first-id "one two three four five")))"#).await.unwrap();
+        crate::network::exchange(&endpoint, peer, r#"(cond ((let other-id (cond (gate (mind/new "echo"))) conflict (cond (gate (mind/send first-id "conflict")))) (mind/send first-id "one two three four five")))"#).await.unwrap();
         published
             .wait_for(|s| {
                 s.global("minds")
@@ -557,6 +557,24 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             .await
             .unwrap();
         open.send_replace(true);
+        published
+            .wait_for(|root| {
+                crate::inference::ready_minds(root).is_some_and(|minds| {
+                    minds.len() == 2
+                        && print(&minds[&root.global("first-id").unwrap()])
+                            .contains("status active")
+                })
+            })
+            .await
+            .unwrap();
+        published
+            .wait_for(|root| {
+                crate::inference::ready_minds(root).is_some_and(|minds| {
+                    print(&minds[&root.global("first-id").unwrap()]).contains("reason end_turn")
+                })
+            })
+            .await
+            .unwrap();
         let reply = crate::network::exchange(&endpoint, peer, "(get minds other-id)")
             .await
             .unwrap();
@@ -564,6 +582,17 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             reply.starts_with("(ok "),
             "concurrent mind disappeared: {reply}"
         );
+        let error = crate::network::exchange(&endpoint, peer, "conflict")
+            .await
+            .unwrap_err();
+        assert!(error.contains("active stream"), "{error}");
+        let root = published.borrow().clone();
+        let restored = Scope::load_state(&root, &fs::read_to_string(&path).unwrap()).unwrap();
+        let minds = crate::inference::ready_minds(&restored).unwrap();
+        assert!(minds.contains_key(&restored.global("other-id").unwrap()));
+        let history = print(&minds[&restored.global("first-id").unwrap()]);
+        assert!(history.contains("reason end_turn"));
+        assert!(!history.contains("conflict"));
     };
     tokio::select! {
         r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),

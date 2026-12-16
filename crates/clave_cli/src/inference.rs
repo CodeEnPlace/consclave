@@ -496,6 +496,35 @@ pub(crate) struct LiveTool {
     pub accepting: tokio::sync::watch::Sender<bool>,
 }
 
+// r[impl minds.checkpoint-isolation]
+// Compare the previous version of this history, then replace it in the latest registry.
+struct HistoryCheckpoint<'a> {
+    scope: &'a Scope,
+    live: Option<&'a LiveTool>,
+    mind: &'a Value,
+    previous: Value,
+}
+
+impl HistoryCheckpoint<'_> {
+    fn update(&mut self, events: clave_core::List) -> Result<Option<Scope>, String> {
+        let root = self
+            .live
+            .map_or_else(|| self.scope.clone(), |live| live.latest.borrow().clone());
+        let Some(minds) = ready_minds(&root) else {
+            return Ok(None);
+        };
+        if self.live.is_some() && minds.get(self.mind) != Some(&self.previous) {
+            return Ok(None);
+        }
+        self.previous = Value::List(events);
+        root.with_binding(
+            "minds",
+            Value::Map(minds.update(self.mind.clone(), self.previous.clone())),
+        )
+        .map(Some)
+    }
+}
+
 pub(crate) async fn next_live(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
@@ -516,6 +545,12 @@ pub(crate) async fn next_live(
         }
         let Some(mut turn) = Turn::read(events) else {
             continue;
+        };
+        let mut checkpoint = HistoryCheckpoint {
+            scope,
+            live,
+            mind: id,
+            previous: history.clone(),
         };
         if let Some(Value::List(last)) = events.back().map(Value::datum)
             && let Value::Map(payload) = last[3].datum()
@@ -538,11 +573,7 @@ pub(crate) async fn next_live(
                     ("detail", string("server restarted during inference")),
                 ]),
             ));
-            let minds = minds.update(id.clone(), Value::List(updated));
-            return scope
-                .clone()
-                .with_binding("minds", Value::Map(minds))
-                .map(Some);
+            return checkpoint.update(updated);
         }
         if !turn.pending
             || turn.model.is_none()
@@ -574,11 +605,7 @@ pub(crate) async fn next_live(
                     )
                 });
             updated.push_back(initial);
-            let minds = minds.update(id.clone(), Value::List(updated));
-            return scope
-                .clone()
-                .with_binding("minds", Value::Map(minds))
-                .map(Some);
+            return checkpoint.update(updated);
         };
         let input = Request::new(&turn, system, context);
         let request = string(&turn.fresh_id());
@@ -591,13 +618,11 @@ pub(crate) async fn next_live(
                 ("parts", Value::Map(Map::new())),
             ]),
         ));
-        let checkpoint = |events: &Vector<Value>| {
-            scope.clone().with_binding(
-                "minds",
-                Value::Map(minds.update(id.clone(), Value::List(events.clone().into()))),
-            )
+        let Some(start) = checkpoint.update(updated.clone())? else {
+            return Ok(None);
         };
-        save(checkpoint(&updated)?)?;
+        save(start)?;
+        let mut stale = false;
         let mut storage_error = None;
         let mut emit = |channel: &str, index: usize, delta: &str| {
             if delta.is_empty() {
@@ -613,9 +638,13 @@ pub(crate) async fn next_live(
                 unreachable!("stream parts contain strings")
             };
             part.push_str(delta);
-            checkpoint(&updated)
-                .and_then(&mut save)
-                .inspect_err(|e| storage_error = Some(e.clone()))
+            match checkpoint.update(updated.clone())? {
+                Some(root) => save(root).inspect_err(|e| storage_error = Some(e.clone())),
+                None => {
+                    stale = true;
+                    Err("inference history replaced".into())
+                }
+            }
         };
         let response = match remote {
             Some(provider) => provider.infer(&input, &mut emit).await,
@@ -623,6 +652,9 @@ pub(crate) async fn next_live(
         };
         if let Some(error) = storage_error {
             return Err(error);
+        }
+        if stale {
+            return Ok(None);
         }
         let status = if response.is_ok() {
             "complete"
@@ -687,11 +719,7 @@ pub(crate) async fn next_live(
                 append("finish", finish);
             }
         }
-        let minds = minds.update(id.clone(), Value::List(updated));
-        return scope
-            .clone()
-            .with_binding("minds", Value::Map(minds))
-            .map(Some);
+        return checkpoint.update(updated);
     }
     Ok(None)
 }
@@ -699,6 +727,49 @@ pub(crate) async fn next_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // r[verify minds.checkpoint-isolation]
+    #[test]
+    fn a_stale_provider_batch_cannot_recreate_a_deleted_or_replaced_history() {
+        let mind = string("mind0001");
+        let history = Value::list([string("original")]);
+        let original = Scope::initial()
+            .with_binding(
+                "minds",
+                Value::Map([(mind.clone(), history.clone())].into_iter().collect()),
+            )
+            .unwrap();
+        let (published, latest) = tokio::sync::watch::channel(original.clone());
+        let live = LiveTool {
+            latest,
+            accepting: tokio::sync::watch::channel(false).0,
+        };
+        for newer in [
+            Map::new(),
+            [(mind.clone(), Value::list([string("replacement")]))]
+                .into_iter()
+                .collect(),
+        ] {
+            published.send_replace(
+                original
+                    .clone()
+                    .with_binding("minds", Value::Map(newer))
+                    .unwrap(),
+            );
+            let mut checkpoint = HistoryCheckpoint {
+                scope: &original,
+                live: Some(&live),
+                mind: &mind,
+                previous: history.clone(),
+            };
+            assert!(
+                checkpoint
+                    .update([string("stale")].into_iter().collect())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
 
     // r[verify minds.startup]
     #[test]
