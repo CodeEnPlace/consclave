@@ -232,14 +232,6 @@ impl Scope {
         }
     }
 
-    pub(super) fn forkable(&self) -> bool {
-        self.root.bindings.pending.is_empty()
-            && self
-                .locals
-                .inner_first()
-                .all(|frame| frame.bindings.pending.is_empty())
-    }
-
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
         self.driver = Some(driver);
         self
@@ -417,6 +409,17 @@ impl Scope {
                     .link
                     .group()
                     .ok_or("recursive binding is no longer available")?;
+                // r[impl peek.private-initializer]
+                let group =
+                    if let Some(groups) = self.cursor.as_ref().and_then(|c| c.groups.as_ref()) {
+                        groups
+                            .borrow_mut()
+                            .entry(group.id)
+                            .or_insert_with(|| Rc::new((*group).clone()))
+                            .clone()
+                    } else {
+                        group
+                    };
                 let (scope, value) = group.force(self, pending.index).await?;
                 Ok((scope, Some(value)))
             }
@@ -454,9 +457,16 @@ impl Scope {
             declaration: RefCell::new(Some(self.locals.clone())),
             dependencies: RefCell::default(),
         });
+        let preview_groups = self.cursor.as_ref().and_then(|c| c.groups.clone());
+        if let Some(groups) = &preview_groups {
+            groups.borrow_mut().insert(group.id, group.clone());
+        }
         group.install(&mut self);
         for index in 0..group.names.len() {
             (self, _) = group.force(self, index).await?;
+        }
+        if let Some(groups) = preview_groups {
+            groups.borrow_mut().remove(&group.id);
         }
         group.declaration.borrow_mut().take();
         let mut restore = Relink::restore();
@@ -601,6 +611,7 @@ enum State {
     Failed(Fault),
 }
 
+#[derive(Clone)]
 pub(super) struct Group {
     pub(super) id: u64,
     frame: Option<u64>,
@@ -712,7 +723,7 @@ impl Group {
             locals
         });
         let evaluation =
-            if scope.waiting.is_some() && !scope.cursor.as_ref().is_some_and(|c| c.preview) {
+            if scope.waiting.is_some() && !scope.cursor.as_ref().is_some_and(|c| c.is_preview()) {
                 super::volatile::initialize(scope, initializer).await
             } else {
                 evaluate(scope, initializer).await
@@ -876,5 +887,37 @@ mod updates {
             concurrent.merge_updates(&original, &after).global("x"),
             Some(Value::num(1.))
         );
+    }
+}
+
+#[cfg(test)]
+mod previews {
+    use super::*;
+
+    // r[verify peek.private-initializer]
+    #[test]
+    fn a_fault_in_a_speculative_forward_reference_leaves_its_initializer_pending() {
+        futures::executor::block_on(async {
+            let mut scope = Scope::initial();
+            let group = Rc::new(Group {
+                id: fresh_id(),
+                frame: None,
+                names: vec![Value::sym("x")],
+                slots: RefCell::new(vec![State::Pending(Value::sym("x"))]),
+                declaration: RefCell::new(Some(scope.locals.clone())),
+                dependencies: Default::default(),
+            });
+            group.install(&mut scope);
+            for form in ["x", "(peek x)"] {
+                let result = super::super::inspect(scope.clone(), crate::read(form).unwrap()).await;
+                assert_eq!(result.err().as_deref(), Some("eager binding cycle at x"));
+                assert!(matches!(group.slots.borrow()[0], State::Pending(_)));
+            }
+            assert_eq!(
+                evaluate(scope, Value::sym("x")).await.err().as_deref(),
+                Some("eager binding cycle at x")
+            );
+            assert!(matches!(group.slots.borrow()[0], State::Failed(_)));
+        })
     }
 }

@@ -91,12 +91,12 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
         if let Step::Evaluate(form) = &step
             && let Some(cursor) = &scope.cursor
         {
-            if cursor.preview {
+            if cursor.is_preview() {
                 if !cursor.tail(form) {
                     return Ok((scope, Value::list([])));
                 }
             } else {
-                cursor.checkpoint(&scope, form, &caller)
+                cursor.save_continuation(&scope, form, &caller)
             }
         }
         (scope, step) = match step {
@@ -116,7 +116,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                 } else {
                     let (scope, operator) = evaluate(scope, head).await?;
                     if let Some(cursor) = &scope.cursor
-                        && cursor.preview
+                        && cursor.is_preview()
                     {
                         cursor.operands()
                     }
@@ -184,7 +184,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                         operands
                     };
                     if let Some(cursor) = &scope.cursor
-                        && cursor.preview
+                        && cursor.is_preview()
                         && !preview_safe
                     {
                         let cursor = cursor.clone();
@@ -202,7 +202,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                     let (scope, value) = native(scope, forms).await?;
                     if matches!(value, Value::Settling(..) | Value::Volatile(_)) {
                         if let Some(cursor) = &scope.cursor
-                            && !cursor.preview
+                            && !cursor.is_preview()
                         {
                             cursor.save_continuation(&scope, &value, &caller);
                         }
@@ -232,7 +232,7 @@ async fn resolve_external(scope: &mut Scope, value: Value) -> Result<Value, Faul
         Value::Volatile(job) => job.read(scope).await,
         Value::Settling(_, source) => {
             let sample = source.sample()?;
-            if scope.cursor.as_ref().is_some_and(|c| c.preview) {
+            if scope.cursor.as_ref().is_some_and(|c| c.is_preview()) {
                 volatile::refresh_preview(scope);
                 Ok(sample.value)
             } else if !sample.volatile {
@@ -243,7 +243,7 @@ async fn resolve_external(scope: &mut Scope, value: Value) -> Result<Value, Faul
         }
         Value::External(_, resolver) => {
             if let Some(cursor) = &scope.cursor
-                && cursor.preview
+                && cursor.is_preview()
             {
                 cursor.block();
                 return Ok(Value::list([]));

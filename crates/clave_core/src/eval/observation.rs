@@ -1,6 +1,9 @@
 //! A source entry owns one execution. Its child slots follow evaluator dispatch order,
 //! including repeated calls of the same function body. Previews use private cursors.
-use super::{Scope, evaluate, scope::ScopeKey};
+use super::{
+    Scope, evaluate,
+    scope::{Group, ScopeKey},
+};
 use crate::{Fault, Outcome, Value};
 use futures::{
     FutureExt,
@@ -60,11 +63,13 @@ struct Checkpoint {
     next: usize,
     caller: Option<super::scope::Locals>,
 }
+type Groups = Rc<RefCell<HashMap<u64, Rc<Group>>>>;
+
 #[derive(Clone)]
 pub(super) struct Cursor {
     node: Rc<Node>,
     next: Rc<Cell<usize>>,
-    pub preview: bool,
+    pub groups: Option<Groups>,
     residual: Rc<Cell<bool>>,
     tail: Rc<RefCell<Option<Value>>>,
     samples: Rc<RefCell<Vec<(Value, Value)>>>,
@@ -72,9 +77,13 @@ pub(super) struct Cursor {
 
 impl Cursor {
     pub(super) fn new(node: Rc<Node>, preview: bool) -> Rc<Self> {
+        Self::with_groups(node, preview.then(Default::default))
+    }
+
+    fn with_groups(node: Rc<Node>, groups: Option<Groups>) -> Rc<Self> {
         Rc::new(Self {
             node,
-            preview,
+            groups,
             next: Default::default(),
             residual: Default::default(),
             tail: Default::default(),
@@ -88,14 +97,18 @@ impl Cursor {
         let mut children = self.node.children.borrow_mut();
         let node = match children.get(index) {
             Some((saved, node)) if saved == form => node.clone(),
-            _ if self.preview => Rc::default(),
+            _ if self.is_preview() => Rc::default(),
             _ => {
                 let node = Rc::default();
                 children.push((form.clone(), Rc::clone(&node)));
                 node
             }
         };
-        Self::new(node, self.preview)
+        Self::with_groups(node, self.groups.clone())
+    }
+
+    pub(super) fn is_preview(&self) -> bool {
+        self.groups.is_some()
     }
 
     pub fn resume_from(&self) -> Option<Scope> {
@@ -107,12 +120,7 @@ impl Cursor {
         self.node.resume_from.replace(Some(detached(baseline)));
     }
 
-    pub fn checkpoint(&self, scope: &Scope, form: &Value, caller: &Option<super::scope::Locals>) {
-        if scope.forkable() {
-            self.save_continuation(scope, form, caller);
-        }
-    }
-
+    // r[impl observation.tail-retention]
     pub fn save_continuation(
         &self,
         scope: &Scope,
@@ -175,7 +183,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
             saved.cursor = scope.cursor;
             scope = saved;
         }
-        if parent.preview {
+        if parent.is_preview() {
             parent.samples.borrow_mut().push((form, value.clone()));
         }
         return Ok((scope, value));
@@ -183,7 +191,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
     let entry = scope.clone();
     let mut actual_form = form.clone();
     let mut caller = None;
-    if cursor.preview
+    if cursor.is_preview()
         && let Some(checkpoint) = cursor.node.checkpoint.borrow().clone()
     {
         let registry = scope.registry;
@@ -202,7 +210,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
             }
             (scope, value)
         });
-    let (mut next, value) = if cursor.preview && cursor.residual.get() {
+    let (mut next, value) = if cursor.is_preview() && cursor.residual.get() {
         parent.block();
         let tail = cursor.tail.borrow();
         let context = tail.as_ref().unwrap_or(&form);
@@ -241,7 +249,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
         result?
     };
     next.cursor = Some(parent.clone());
-    if cursor.preview {
+    if cursor.is_preview() {
         parent.samples.borrow_mut().push((form, value.clone()));
     } else {
         let transition = (!entry.same_bindings(&next)).then(|| detached(next.clone()));
@@ -394,7 +402,16 @@ pub(super) async fn peek(scope: &Scope, source: &Value) -> Result<Value, Fault> 
 
 pub fn inspect(mut scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
     let entry = scope.clone();
-    scope.cursor = Some(Cursor::new(Rc::default(), true));
+    let groups = Groups::default();
+    if let Some(parent) = scope.cursor.as_ref().and_then(|c| c.groups.as_ref()) {
+        groups.borrow_mut().extend(
+            parent
+                .borrow()
+                .iter()
+                .map(|(id, group)| (*id, Rc::new((**group).clone()))),
+        );
+    }
+    scope.cursor = Some(Cursor::with_groups(Rc::default(), Some(groups)));
     async move { evaluate(scope, form).await.map(|(_, value)| (entry, value)) }.boxed_local()
 }
 

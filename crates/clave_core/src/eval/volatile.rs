@@ -66,7 +66,7 @@ impl Invocation {
         if let Some(result) = self.terminal() {
             return result;
         }
-        if scope.cursor.as_ref().is_some_and(|c| c.preview) {
+        if scope.cursor.as_ref().is_some_and(|c| c.is_preview()) {
             let sample = self.sample().await?;
             refresh_preview(scope);
             return Ok(sample);
@@ -309,5 +309,57 @@ impl Settlement {
             }
         }
         .boxed_local()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Sample, SettlingSource};
+
+    struct Gate;
+    impl SettlingSource for Gate {
+        fn sample(&self) -> Result<Sample, Fault> {
+            Ok(Sample {
+                value: Value::num(7.),
+                volatile: true,
+            })
+        }
+        fn settled(&self) -> LocalBoxFuture<'static, Result<Value, Fault>> {
+            futures::future::pending().boxed_local()
+        }
+    }
+
+    // r[verify observation.tail-retention]
+    #[test]
+    fn tail_loop_inside_initializer_retains_only_the_live_continuation() {
+        futures::executor::block_on(async {
+            let scope = Scope::initial()
+                .with_binding("gate", Value::Settling("gate".into(), Rc::new(Gate)))
+                .unwrap();
+            let (scope, _) = crate::eval::run(
+                scope,
+                "(let loop (fn (n) (cond ((<= n 0) gate) (true (loop (- n 1))))))",
+            )
+            .await
+            .unwrap();
+            let mut sizes = Vec::new();
+            for n in [10, 500] {
+                let (scope, _) = submit(
+                    scope.clone(),
+                    crate::read(&format!("(let answer (loop {n}))")).unwrap(),
+                )
+                .await
+                .unwrap();
+                let Some(Value::Volatile(job)) = scope.global("answer") else {
+                    panic!("expected suspended initializer")
+                };
+                assert_eq!(job.sample().await.unwrap(), Value::num(7.));
+                let mut retained = Vec::new();
+                job.trace(&mut retained);
+                sizes.push(retained.len());
+            }
+            assert_eq!(sizes[0], sizes[1], "tail prefixes retained: {sizes:?}");
+        });
     }
 }
