@@ -165,6 +165,9 @@ impl Scope {
 // r[impl scope.root]
 #[derive(Clone)]
 pub struct Scope {
+    pub(super) driver: Option<super::volatile::Driver>,
+    pub(super) waiting: Option<Rc<super::volatile::Waitpoint>>,
+    pub(super) updates: Option<super::volatile::Updates>,
     pub(super) registry: super::observation::Registry,
     pub(super) cursor: Option<Rc<super::observation::Cursor>>,
     root: Rc<Root>,
@@ -203,6 +206,9 @@ impl Scope {
             }),
             locals: Locals::default(),
             evaluation_depth: 0,
+            driver: None,
+            updates: None,
+            waiting: None,
             registry: Default::default(),
             cursor: None,
         }
@@ -214,6 +220,74 @@ impl Scope {
                 .locals
                 .inner_first()
                 .all(|frame| frame.bindings.pending.is_empty())
+    }
+
+    pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
+        self.driver = Some(driver);
+        self
+    }
+
+    pub(super) fn mark_wait(&self) -> Result<(), Fault> {
+        if let Some(waiting) = &self.waiting {
+            waiting.reached(self)?;
+        }
+        Ok(())
+    }
+
+    pub fn with_updates(mut self, updates: super::volatile::Updates) -> Self {
+        self.updates = Some(match self.updates.take() {
+            Some(previous) => Rc::new(move |before, after| {
+                previous(before.clone(), after.clone())?;
+                updates(before, after)
+            }),
+            None => updates,
+        });
+        self
+    }
+
+    /// Apply the globals written by a resumed computation to the latest host root.
+    pub fn merge_updates(&self, before: &Scope, after: &Scope) -> Scope {
+        let mut next = self.clone();
+        if !before.same_root(after) {
+            let before = &before.root.bindings.values;
+            let after = &after.root.bindings.values;
+            for diff in before.diff(after) {
+                use im::ordmap::DiffItem;
+                let bindings = &mut Rc::make_mut(&mut next.root).bindings;
+                match diff {
+                    DiffItem::Add(key, value)
+                    | DiffItem::Update {
+                        new: (key, value), ..
+                    } => {
+                        bindings.define(key.clone(), value.clone());
+                    }
+                    DiffItem::Remove(key, _) => {
+                        bindings.values.remove(key);
+                    }
+                }
+            }
+        }
+        next
+    }
+
+    pub(super) fn ready_binding(&self, name: &str) -> Option<Value> {
+        let key = Value::sym(name);
+        self.locals
+            .inner_first()
+            .find_map(|frame| frame.bindings.get(&key))
+            .or_else(|| self.root.bindings.get(&key))
+            .and_then(Slot::ready)
+    }
+
+    pub(super) fn at_wait(&self, blocked: &Scope) -> Self {
+        let mut next = self.clone();
+        next.root = blocked.root.clone();
+        if let Some(original) = next.locals.back()
+            && let Some(frame) = blocked.locals.inner_first().find(|f| f.id == original.id)
+        {
+            *next.locals.back_mut().unwrap() = frame.clone();
+        }
+        next
     }
 
     pub fn same_root(&self, other: &Self) -> bool {
@@ -372,6 +446,7 @@ impl Scope {
         let mut work = vec![value];
         let mut collections = trace::Collections::default();
         let mut functions = HashSet::new();
+        let mut jobs = HashSet::new();
         work.extend(self.root.bindings.pending.keys().cloned());
         while let Some(value) = work.pop() {
             match value {
@@ -391,6 +466,7 @@ impl Scope {
                 Value::Function(function) if functions.insert(function.id()) => {
                     function.trace(&mut work)
                 }
+                Value::Volatile(job) if jobs.insert(job.id) => job.trace(&mut work),
                 _ => {}
             }
         }
@@ -587,7 +663,13 @@ impl Group {
             }
             locals
         });
-        match evaluate(scope, initializer).await {
+        let evaluation =
+            if scope.waiting.is_some() && !scope.cursor.as_ref().is_some_and(|c| c.preview) {
+                super::volatile::initialize(scope, initializer).await
+            } else {
+                evaluate(scope, initializer).await
+            };
+        match evaluation {
             Ok((mut scope, value)) => {
                 let value = match value {
                     Value::Symbol(_) => value.identify_code(),
@@ -727,6 +809,9 @@ impl Scope {
             }),
             locals: Locals::default(),
             evaluation_depth: 0,
+            driver: host.driver.clone(),
+            updates: host.updates.clone(),
+            waiting: None,
             registry: Default::default(),
             cursor: None,
         })

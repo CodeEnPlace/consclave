@@ -1,0 +1,253 @@
+//! The ordinary future owns execution. Its trace supports read-only projections while it waits.
+use super::{
+    Scope, evaluate, fresh_id,
+    observation::{Cursor, Node},
+};
+use crate::{Fault, Outcome, Value};
+use futures::{
+    FutureExt,
+    future::{LocalBoxFuture, Shared},
+};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+pub type Updates = Rc<dyn Fn(Scope, Scope) -> Result<(), Fault>>;
+pub type Driver = Rc<dyn Fn(LocalBoxFuture<'static, ()>)>;
+type Completion = Shared<LocalBoxFuture<'static, Result<Value, Fault>>>;
+
+type Preview = (Scope, Value, Rc<Node>);
+
+pub struct Invocation {
+    pub(crate) id: u64,
+    completion: Completion,
+    preview: Rc<RefCell<Option<Preview>>>,
+}
+
+impl Invocation {
+    pub(super) fn trace(&self, work: &mut Vec<Value>) {
+        if let Some(Ok(value)) = self.terminal() {
+            work.push(value);
+        } else if let Some((scope, form, node)) = self.preview.borrow().as_ref() {
+            work.push(form.clone());
+            for frame in scope.locals.inner_first() {
+                frame.bindings.trace(work);
+            }
+            node.trace(work);
+        }
+    }
+
+    pub fn terminal(&self) -> Option<Result<Value, Fault>> {
+        self.completion.peek().cloned()
+    }
+
+    pub fn failed(reason: Fault) -> Rc<Self> {
+        let completion = futures::future::ready(Err(reason)).boxed_local().shared();
+        let _ = completion.clone().now_or_never();
+        Rc::new(Self {
+            id: fresh_id(),
+            completion,
+            preview: Default::default(),
+        })
+    }
+
+    pub(super) async fn sample(&self) -> Result<Value, Fault> {
+        if let Some(result) = self.terminal() {
+            return result;
+        }
+        let (mut scope, form, node) = self
+            .preview
+            .borrow()
+            .clone()
+            .expect("running invocation has a trace");
+        scope.cursor = Some(Cursor::new(node, true));
+        evaluate(scope, form).await.map(|(_, v)| v)
+    }
+
+    pub(super) async fn read(&self, scope: &Scope) -> Result<Value, Fault> {
+        if let Some(result) = self.terminal() {
+            return result;
+        }
+        if scope.cursor.as_ref().is_some_and(|c| c.preview) {
+            return self.sample().await;
+        }
+        scope.mark_wait()?;
+        self.completion.clone().await
+    }
+}
+
+// r[impl volatile.publication] r[impl volatile.continuation] r[impl volatile.demand]
+pub fn submit(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    capture(scope, form)
+}
+
+pub(super) fn initialize(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    async move {
+        if let Value::Symbol(name) = form.datum()
+            && let Some(value @ Value::Volatile(_)) = scope.ready_binding(name)
+        {
+            return Ok((scope, value));
+        }
+        capture(scope, form).await
+    }
+    .boxed_local()
+}
+
+pub(super) struct Waitpoint {
+    first: RefCell<Option<futures::channel::oneshot::Sender<Scope>>>,
+    previous: RefCell<Option<Scope>>,
+}
+
+impl Waitpoint {
+    pub(super) fn reached(&self, scope: &Scope) -> Result<(), Fault> {
+        let mut snapshot = scope.clone();
+        snapshot.waiting = None;
+        snapshot.cursor = None;
+        if let Some(first) = self.first.borrow_mut().take() {
+            let _ = first.send(snapshot.clone());
+        } else if let Some(before) = self.previous.borrow().as_ref()
+            && !before.same_root(&snapshot)
+            && let Some(publish) = &snapshot.updates
+        {
+            publish(before.clone(), snapshot.clone())?;
+        }
+        self.previous.replace(Some(snapshot));
+        Ok(())
+    }
+}
+
+pub(super) fn capture(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+    async move {
+        let node = Rc::<Node>::default();
+        let (first, signal) = futures::channel::oneshot::channel();
+        let waiting = Rc::new(Waitpoint {
+            first: RefCell::new(Some(first)),
+            previous: RefCell::default(),
+        });
+        let mut input = scope.clone();
+        input.cursor = Some(Cursor::new(node.clone(), false));
+        input.waiting = Some(waiting.clone());
+        let task = evaluate(input, form.clone());
+        match futures::future::select(task, signal).await {
+            futures::future::Either::Left((result, _)) => result.map(|(mut next, value)| {
+                next.cursor = scope.cursor;
+                next.waiting = scope.waiting;
+                (next, value)
+            }),
+            futures::future::Either::Right((blocked, task)) => {
+                let blocked =
+                    scope.at_wait(&blocked.expect("only a volatile read signals suspension"));
+                let preview = Rc::new(RefCell::new(Some((scope.clone(), form, node))));
+                let release = preview.clone();
+                let completion = async move {
+                    let outcome = task.await;
+                    release.borrow_mut().take();
+                    let (next, v) = outcome?;
+                    waiting.reached(&next)?;
+                    match v {
+                        Value::Volatile(job) => job.completion.clone().await,
+                        value => Ok(value),
+                    }
+                }
+                .boxed_local()
+                .shared();
+                let job = Rc::new(Invocation {
+                    id: fresh_id(),
+                    completion: completion.clone(),
+                    preview,
+                });
+                if let Some(driver) = &scope.driver {
+                    driver(
+                        async move {
+                            let _ = completion.await;
+                        }
+                        .boxed_local(),
+                    );
+                }
+                Ok((blocked, Value::Volatile(job)))
+            }
+        }
+    }
+    .boxed_local()
+}
+
+// r[impl volatile.alias]
+pub fn settle(value: Value) -> LocalBoxFuture<'static, Result<Value, Fault>> {
+    async move {
+        let resolved = Settlement::default().resolve(&value).await?;
+        Ok(resolved.unwrap_or(value))
+    }
+    .boxed_local()
+}
+
+type Map = im::OrdMap<Value, Value>;
+type MapVersions = Vec<(Map, Option<Value>)>;
+#[derive(Default)]
+struct Settlement {
+    lists: HashMap<*const im::Vector<Value>, (crate::List, Option<Value>)>,
+    maps: HashMap<*const (Value, Value), MapVersions>,
+}
+
+impl Settlement {
+    fn resolve<'a>(
+        &'a mut self,
+        value: &'a Value,
+    ) -> LocalBoxFuture<'a, Result<Option<Value>, Fault>> {
+        async move {
+            match value {
+                Value::Volatile(job) => {
+                    let value = job.completion.clone().await?;
+                    Ok(Some(self.resolve(&value).await?.unwrap_or(value)))
+                }
+                Value::List(list) => {
+                    let id = Rc::as_ptr(&list.values);
+                    if let Some((_, result)) = self.lists.get(&id) {
+                        return Ok(result.clone());
+                    }
+                    let mut changed: Option<crate::List> = None;
+                    for (index, v) in list.iter().enumerate() {
+                        if let Some(v) = self.resolve(v).await? {
+                            changed.get_or_insert_with(|| list.clone()).set(index, v);
+                        }
+                    }
+                    let result = changed.map(Value::List);
+                    self.lists.insert(id, (list.clone(), result.clone()));
+                    Ok(result)
+                }
+                Value::Map(map) => {
+                    let Some(id) = map.get_min().map(std::ptr::from_ref) else {
+                        return Ok(None);
+                    };
+                    if let Some((_, result)) = self
+                        .maps
+                        .get(&id)
+                        .and_then(|versions| versions.iter().find(|(m, _)| m.ptr_eq(map)))
+                    {
+                        return Ok(result.clone());
+                    }
+                    let mut changed: Option<Map> = None;
+                    for (key, value) in map.iter() {
+                        let k = self.resolve(key).await?;
+                        let v = self.resolve(value).await?;
+                        if k.is_some() || v.is_some() {
+                            let next = changed.get_or_insert_with(|| map.clone());
+                            if k.is_some() {
+                                next.remove(key);
+                            }
+                            next.insert(
+                                k.unwrap_or_else(|| key.clone()),
+                                v.unwrap_or_else(|| value.clone()),
+                            );
+                        }
+                    }
+                    let result = changed.map(Value::Map);
+                    self.maps
+                        .entry(id)
+                        .or_default()
+                        .push((map.clone(), result.clone()));
+                    Ok(result)
+                }
+                _ => Ok(None),
+            }
+        }
+        .boxed_local()
+    }
+}

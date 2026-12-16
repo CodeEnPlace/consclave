@@ -154,6 +154,7 @@ fn type_of([value]: [Value; 1]) -> Result<Value, Fault> {
         Value::External(..) | Value::Settling(..) => "external",
         Value::Native(..) | Value::PreviewNative(..) => "native",
         Value::Function(_) => "function",
+        Value::Volatile(_) => "volatile",
     };
     Ok(Value::sym(name))
 }

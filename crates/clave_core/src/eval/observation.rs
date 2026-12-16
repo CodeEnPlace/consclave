@@ -27,11 +27,29 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Node {
+pub(super) struct Node {
     children: RefCell<Vec<(Value, Rc<Node>)>>,
     checkpoint: RefCell<Option<Checkpoint>>,
     native_args: RefCell<Option<Vec<Value>>>,
     complete: RefCell<Option<(Option<Scope>, Value)>>,
+}
+
+impl Node {
+    pub(super) fn trace(&self, work: &mut Vec<Value>) {
+        if let Some(checkpoint) = self.checkpoint.borrow().as_ref() {
+            work.push(checkpoint.form.clone());
+            for frame in checkpoint.scope.locals.inner_first() {
+                frame.bindings.trace(work);
+            }
+        }
+        if let Some((_, value)) = self.complete.borrow().as_ref() {
+            work.push(value.clone());
+        }
+        for (form, child) in self.children.borrow().iter() {
+            work.push(form.clone());
+            child.trace(work);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -52,7 +70,7 @@ pub(super) struct Cursor {
 }
 
 impl Cursor {
-    fn new(node: Rc<Node>, preview: bool) -> Rc<Self> {
+    pub(super) fn new(node: Rc<Node>, preview: bool) -> Rc<Self> {
         Rc::new(Self {
             node,
             preview,
@@ -81,17 +99,26 @@ impl Cursor {
 
     pub fn checkpoint(&self, scope: &Scope, form: &Value, caller: &Option<super::scope::Locals>) {
         if scope.forkable() {
-            // Completed tail prefixes are unreachable from the current continuation.
-            self.next.set(0);
-            self.node.children.borrow_mut().clear();
-            self.node.native_args.borrow_mut().take();
-            self.node.checkpoint.replace(Some(Checkpoint {
-                scope: detached(scope.clone()),
-                form: form.clone(),
-                next: self.next.get(),
-                caller: caller.clone(),
-            }));
+            self.save_continuation(scope, form, caller);
         }
+    }
+
+    pub fn save_continuation(
+        &self,
+        scope: &Scope,
+        form: &Value,
+        caller: &Option<super::scope::Locals>,
+    ) {
+        // Completed tail prefixes are unreachable from the current continuation.
+        self.next.set(0);
+        self.node.children.borrow_mut().clear();
+        self.node.native_args.borrow_mut().take();
+        self.node.checkpoint.replace(Some(Checkpoint {
+            scope: detached(scope.clone()),
+            form: form.clone(),
+            next: self.next.get(),
+            caller: caller.clone(),
+        }));
     }
     pub fn tail(&self, form: &Value) -> bool {
         if self.residual.get() {
@@ -272,7 +299,11 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
             },
         );
         scope.cursor = Some(Cursor::new(node, false));
-        let result = occurrence(scope, form.value.clone()).await;
+        let result = if scope.driver.is_some() {
+            super::volatile::capture(scope, form.value.clone()).await
+        } else {
+            occurrence(scope, form.value.clone()).await
+        };
         {
             let mut entries = registry.0.borrow_mut();
             let entry = entries.get_mut(&id).unwrap();
@@ -300,24 +331,21 @@ pub fn recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outc
 
 // r[impl peek.source] r[impl observation.preview]
 pub(super) async fn peek(scope: &Scope, source: &Value) -> Result<Value, Fault> {
-    let missing = || {
-        Value::list([
-            Value::sym("error"),
-            Value::String("no associated evaluation".into()),
-        ])
-    };
     let Ok((form, id)) = key(source) else {
-        return Ok(missing());
+        return Ok(source.clone());
     };
     let (active, completion) = {
         let registry = scope.registry.0.borrow();
         let Some(entry) = registry.get(&id) else {
-            return Ok(missing());
+            return Ok(source.clone());
         };
         (entry.active.clone(), entry.completion.clone())
     };
     let Some((mut entry, node)) = active else {
-        return completion.await;
+        return match completion.await? {
+            Value::Volatile(job) => job.sample().await,
+            value => Ok(value),
+        };
     };
     entry.registry = scope.registry.clone();
     entry.evaluation_depth = scope.evaluation_depth;

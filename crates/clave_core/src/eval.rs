@@ -2,6 +2,8 @@
 
 mod observation;
 pub use observation::{inspect, recorded};
+mod volatile;
+pub use volatile::{Invocation, settle, submit};
 mod forms;
 mod function;
 mod meta;
@@ -27,7 +29,12 @@ fn fresh_id() -> u64 {
 }
 
 pub async fn run(scope: Scope, source: &str) -> Outcome {
-    evaluate(scope, crate::read(source)?).await
+    let form = crate::read(source)?;
+    if scope.driver.is_some() {
+        let (scope, value) = submit(scope, form).await?;
+        return Ok((scope, settle(value).await?));
+    }
+    evaluate(scope, form).await
 }
 
 // r[impl error.abort]
@@ -197,7 +204,16 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                         _ => forms,
                     };
                     let (scope, value) = native(scope, forms).await?;
-                    (scope, Step::Return(value))
+                    if matches!(value, Value::Settling(..) | Value::Volatile(_)) {
+                        if let Some(cursor) = &scope.cursor
+                            && !cursor.preview
+                        {
+                            cursor.save_continuation(&scope, &value, &caller);
+                        }
+                        (scope, Step::Evaluate(value))
+                    } else {
+                        (scope, Step::Return(value))
+                    }
                 }
             }
             Step::Call { .. } => return Err("operator is not a function".into()),
@@ -217,11 +233,13 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
 // r[impl peek.observation]
 async fn resolve_external(scope: &Scope, value: Value) -> Result<Value, Fault> {
     match value {
+        Value::Volatile(job) => job.read(scope).await,
         Value::Settling(_, source) => {
             let sample = source.sample()?;
             if !sample.volatile || scope.cursor.as_ref().is_some_and(|c| c.preview) {
                 Ok(sample.value)
             } else {
+                scope.mark_wait()?;
                 source.settled().await
             }
         }
