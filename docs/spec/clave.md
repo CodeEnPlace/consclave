@@ -436,3 +436,14 @@ A mind can call the `clave` tool with one S-expression as its `source`. It reads
 ```
 
 Submit the forms separately. The four calls return `1 1 2 2`. Each `cond` selects `x` after its binding has been installed. The temporary `saved` binding reads the earlier value of `x` before rebinding it.
+
+## Observing an evaluation with `peek`
+
+r[peek.source]
+`(peek source)` evaluates its operand to the source occurrence of a registered call, such as the source stored in a mind's tool-call entry. Keeping an alias preserves the association. Parsing or constructing another equal expression creates a different occurrence. An unassociated source yields `(error "no associated evaluation")`. Each function call gets its own frame, even when another call uses identical arguments.
+
+r[peek.observation]
+Consider `(list clock (string-concat "out: " output))`, where the host supplies a clock and the progress of one running command. If the clock reads 100, successive peeks can return `(100 "out: h")`, `(100 "out: hel")`, and finally `(100 "out: hello")`. A fresh invocation samples its own clock. Ordinary evaluation waits at the output read and returns the final list even when nobody peeks. The source signals completion explicitly and can settle without changing its last sample.
+
+r[peek.dependencies]
+A preview follows the forms evaluation actually selects. A changing condition can change which branch appears. Preview bindings are private. When a preview needs an effect that ordinary evaluation has yet to start, it leaves that call as source in the surrounding expression. For example, observing `(list output (start-job))` can yield the data `(list "hel" (start-job))`. Ordinary evaluation starts the job only after the preceding output settles.

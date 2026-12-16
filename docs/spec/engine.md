@@ -29,7 +29,7 @@ r[host.binding]
 An External must resolve a host-managed binding asynchronously, taking a scope and yielding a value.
 
 r[host.dereference]
-Every dereference of an External must invoke its resolver anew with the scope at that dereference, including repeated reads during one top-level evaluation. For example, if the resolver for `x` yields 1 on its first call and 2 on its second, `(list x x)` must call it twice and produce `(1 2)`. Quoting the symbol with `(quote x)` performs zero reads.
+Every fresh evaluated occurrence of an External must invoke its resolver anew with the scope at that dereference, including repeated reads during one top-level evaluation. For example, if the resolver for `x` yields 1 on its first call and 2 on its second, `(list x x)` must call it twice and produce `(1 2)`. Quoting the symbol with `(quote x)` performs zero reads.
 
 r[eval.external-fault]
 **Review.** A resolver failure aborts evaluation using the resolver's fault reason. Reading an externally supplied value does not commit binding updates by a nested resolver evaluation.
@@ -103,7 +103,7 @@ r[writer.source]
 Given a Clave value, the engine must emit one reader-valid source form for reconstructing it in a fresh session with the corresponding host bindings. Numbers, strings, ordinary symbols, lists, and maps must round-trip as data, including symbols in operator position inside a stored list and arbitrary map keys. A stored list such as `(missing 1)` must reload without attempting to call `missing`.
 
 r[writer.host-symbol]
-Write a Native or an External as its registered binding symbol, applying ordinary symbol escaping when required. Direct installation through `Scope::with_binding` sets the registered name to the binding key. A later Clave `let` alias preserves the registered name. For example, the entire source for an External named `clock` is `clock`. Saving must perform zero resolver calls. Loading a stored host reference must recover the destination host’s binding by name, including inside collections and captures. Ordinary language evaluation of an External continues to resolve it on every dereference.
+Write a Native or an External as its registered binding symbol, applying ordinary symbol escaping when required. Direct installation through `Scope::with_binding` sets the registered name to the binding key. A later Clave `let` alias preserves the registered name. For example, the entire source for an External named `clock` is `clock`. Saving must perform zero resolver calls. Loading a stored host reference must recover the destination host’s binding by name, including inside collections and captures. Ordinary language evaluation of an External resolves it at each fresh occurrence.
 
 r[writer.closures]
 Restore functions and macros with their parameter lists, defaults, rest parameters, body forms, captured locals, and any arguments supplied by currying. Mutually recursive local functions must remain callable after reload. A free global must still resolve against the destination scope when the function runs. Saving or loading a closure must not execute its body.
@@ -179,3 +179,17 @@ r[minds.remote]
 
 r[minds.streaming]
 **Review.** Before contacting the provider, commit one `stream` event with the generated request ID, `status active`, and an empty `parts` map. For every nonempty assistant text or tool-argument fragment, append its literal text to the string keyed by `(channel index)` in that map, using `text` or `tool_arguments` for the channel and the provider’s block or call index. Amend the same event in the next durable root, preserving its ID, timestamp, position, and request ID. Each checkpoint uses the ordinary atomic root and snapshot writer. Seal the event with `status complete` alongside the terminal batch, or `status provider_error` on a broken stream. Preserve partial output on failure. On recovery, seal a trailing active stream with `status interrupted` and append its matching finish. Earlier snapshots retain their original event contents. Legacy `stream_start` and `stream_delta` histories remain readable, and a trailing legacy checkpoint receives its original interrupted finish. Replay only completed assistant messages and tool calls to subsequent inference. A tool executes after the provider’s terminal handoff and durable batch commit. A persistence fault stops the server. Client evaluations remain serialized behind inference.
+
+## Evaluation records and volatility
+
+r[observation.identity]
+Key each evaluated occurrence by immutable scope identity and source occurrence identity. Share immutable parent frames and retain the actual callee frame for each invocation. Equal source text, equal bindings, or an address into temporary storage cannot establish identity. Copies of a source reference preserve identity. Internal occurrence identity preserves existing language equality, including function identity.
+
+r[observation.cache]
+Retain stable results with their scope transitions. Sample ordinary Externals once per occurrence. Retain a settling External's live source until it reports a final sample, then reuse that result. Preserve already started effects and fresh allocations when revisiting an invocation. Stability depends on the observations used, including control dependencies, and propagates through nested forms, function calls and Native operands.
+
+r[observation.preview]
+Ordinary Rust evaluation suspends at a volatile read until settlement, preserving sequencing and transaction boundaries. A preview uses available samples immediately and revisits dependencies in the recorded frames. Reuse completed work. Isolate preview writes, allow safe computations, and residualize an unreached effect with its surrounding expression. Host callbacks require an explicit preview-safe classification before speculative invocation.
+
+r[observation.history]
+Register a mind tool-call source occurrence after recording the invocation and before executing it. Concurrent inspection must be able to observe a suspended call. Durable history keeps its ordinary invocation and result data. **Review.** Live associations are process-local and a reloaded source without a registered evaluation yields the ordinary missing-association error.
