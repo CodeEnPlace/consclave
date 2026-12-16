@@ -77,6 +77,9 @@ impl<'a> Turn<'a> {
         let mut turn = Self::default();
         let mut last_request = None;
         let mut response_start = 0;
+        let mut handed_off = false;
+        let mut finished_requests = HashSet::new();
+        let mut assistant_request = None;
         for value in events {
             let Value::List(event) = value.datum() else {
                 return None;
@@ -101,7 +104,20 @@ impl<'a> Turn<'a> {
             if let Some(id) = field("request_id") {
                 turn.ids.insert(text(id)?.into());
             }
-            match symbol(&event[2])? {
+            let kind = symbol(&event[2])?;
+            // r[impl minds.tool-handoff]
+            if let Some(call) = turn.calls.front() {
+                let legal = if handed_off {
+                    matches!(kind, "tool_start" | "tool_wait" | "tool_result")
+                } else {
+                    request == Some(call.request_id)
+                        && matches!(kind, "tool_call" | "usage" | "finish")
+                };
+                if !legal {
+                    return None;
+                }
+            }
+            match kind {
                 "configure" => {
                     if let Some(v) = field("provider") {
                         turn.provider = Some(text(v)?);
@@ -122,23 +138,34 @@ impl<'a> Turn<'a> {
                         .push(Message::Text(role, text(field("text")?)?));
                     match role {
                         "user" => {
+                            assistant_request = None;
                             turn.pending = true;
                             turn.paused = false;
                         }
-                        "assistant" => turn.pending = false,
+                        "assistant" => {
+                            assistant_request = request.filter(|_| turn.pending);
+                            turn.pending = false;
+                        }
                         "system" => (),
                         _ => return None,
                     }
                 }
                 "tool_call" => {
-                    if text(field("tool")?)? != tool::CLAVE.name {
+                    let request = request?;
+                    if (!turn.pending && assistant_request != Some(request))
+                        || finished_requests.contains(request)
+                        || turn.model.is_none()
+                        || turn.thinking_level.is_none()
+                        || turn.provider.and_then(Provider::named).is_none()
+                        || text(field("tool")?)? != tool::CLAVE.name
+                    {
                         return None;
                     }
                     let call = Call {
                         started: false,
                         id,
                         wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
-                        request_id: text(field("request_id")?)?,
+                        request_id: request,
                         source: field("source_text")
                             .or_else(|| field("source"))
                             .and_then(text)?,
@@ -160,6 +187,9 @@ impl<'a> Turn<'a> {
                     {
                         return None;
                     }
+                    if turn.calls.is_empty() {
+                        handed_off = false;
+                    }
                     let status = symbol(field("status")?)?;
                     if !matches!(status, "ok" | "error") {
                         return None;
@@ -180,14 +210,26 @@ impl<'a> Turn<'a> {
                         });
                     }
                     let reason = symbol(field("reason")?)?;
-                    turn.paused = reason == "pause_turn";
+                    if let Some(request) = request
+                        && !finished_requests.insert(request)
+                    {
+                        return None;
+                    }
+                    let open_turn =
+                        turn.pending || (request.is_some() && request == assistant_request);
+                    assistant_request = None;
+                    handed_off = reason == "tool_use" && !turn.calls.is_empty();
+                    if !handed_off && !turn.calls.is_empty() {
+                        return None;
+                    }
+                    turn.paused = open_turn && reason == "pause_turn";
                     turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
                 }
                 "thinking" | "usage" | "stream" | "stream_start" | "stream_delta" => (),
                 _ => return None,
             }
         }
-        Some(turn)
+        (turn.calls.is_empty() || handed_off).then_some(turn)
     }
 
     fn fresh_id(&mut self) -> String {
@@ -386,15 +428,24 @@ impl<'a> Request<'a> {
     }
 }
 
+struct ProviderCall {
+    source: String,
+    wire_id: Option<String>,
+}
+
+struct ProviderReplay {
+    provider: &'static str,
+    data: String,
+}
+
 struct Response {
-    calls: Vec<String>,
+    calls: Vec<ProviderCall>,
     summary: Option<String>,
     answer: Option<String>,
     usage: Map,
     reason: &'static str,
     raw_reason: String,
-    wire_ids: Vec<String>,
-    replay: Option<String>,
+    replay: Option<ProviderReplay>,
 }
 
 type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
@@ -402,6 +453,29 @@ type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
 // r[impl minds.provider]
 trait InferenceProvider {
     async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String>;
+}
+
+enum Provider {
+    Test,
+    Remote(remote::Provider),
+}
+
+impl Provider {
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "test" => Some(Self::Test),
+            name => remote::Provider::named(name).map(Self::Remote),
+        }
+    }
+}
+
+impl InferenceProvider for Provider {
+    async fn infer(&self, request: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String> {
+        match self {
+            Self::Test => TestProvider.infer(request, emit).await,
+            Self::Remote(provider) => provider.infer(request, emit).await,
+        }
+    }
 }
 
 struct TestProvider;
@@ -438,10 +512,15 @@ impl InferenceProvider for TestProvider {
         }
         let tool_use = !calls.is_empty();
         Ok(Response {
-            wire_ids: Vec::new(),
             replay: None,
             summary: (turn.thinking_level != Some("none")).then(|| "Test provider echo.".into()),
-            calls,
+            calls: calls
+                .into_iter()
+                .map(|source| ProviderCall {
+                    source,
+                    wire_id: None,
+                })
+                .collect(),
             answer,
             usage: map([(
                 "cost",
@@ -496,6 +575,35 @@ pub(crate) struct LiveTool {
     pub accepting: tokio::sync::watch::Sender<bool>,
 }
 
+// r[impl minds.checkpoint-isolation]
+// Compare the previous version of this history, then replace it in the latest registry.
+struct HistoryCheckpoint<'a> {
+    scope: &'a Scope,
+    live: Option<&'a LiveTool>,
+    mind: &'a Value,
+    previous: Value,
+}
+
+impl HistoryCheckpoint<'_> {
+    fn update(&mut self, events: clave_core::List) -> Result<Option<Scope>, String> {
+        let root = self
+            .live
+            .map_or_else(|| self.scope.clone(), |live| live.latest.borrow().clone());
+        let Some(minds) = ready_minds(&root) else {
+            return Ok(None);
+        };
+        if self.live.is_some() && minds.get(self.mind) != Some(&self.previous) {
+            return Ok(None);
+        }
+        self.previous = Value::List(events);
+        root.with_binding(
+            "minds",
+            Value::Map(minds.update(self.mind.clone(), self.previous.clone())),
+        )
+        .map(Some)
+    }
+}
+
 pub(crate) async fn next_live(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
@@ -516,6 +624,12 @@ pub(crate) async fn next_live(
         }
         let Some(mut turn) = Turn::read(events) else {
             continue;
+        };
+        let mut checkpoint = HistoryCheckpoint {
+            scope,
+            live,
+            mind: id,
+            previous: history.clone(),
         };
         if let Some(Value::List(last)) = events.back().map(Value::datum)
             && let Value::Map(payload) = last[3].datum()
@@ -538,11 +652,7 @@ pub(crate) async fn next_live(
                     ("detail", string("server restarted during inference")),
                 ]),
             ));
-            let minds = minds.update(id.clone(), Value::List(updated));
-            return scope
-                .clone()
-                .with_binding("minds", Value::Map(minds))
-                .map(Some);
+            return checkpoint.update(updated);
         }
         if !turn.pending
             || turn.model.is_none()
@@ -554,10 +664,9 @@ pub(crate) async fn next_live(
         {
             continue;
         }
-        let remote = turn.provider.and_then(remote::Provider::named);
-        if turn.provider != Some("test") && remote.is_none() {
+        let Some(provider) = turn.provider.and_then(Provider::named) else {
             continue;
-        }
+        };
         let mut updated = events.clone();
         let Some((system, context)) = turn.startup else {
             let event_id = turn.fresh_id();
@@ -574,11 +683,7 @@ pub(crate) async fn next_live(
                     )
                 });
             updated.push_back(initial);
-            let minds = minds.update(id.clone(), Value::List(updated));
-            return scope
-                .clone()
-                .with_binding("minds", Value::Map(minds))
-                .map(Some);
+            return checkpoint.update(updated);
         };
         let input = Request::new(&turn, system, context);
         let request = string(&turn.fresh_id());
@@ -591,13 +696,11 @@ pub(crate) async fn next_live(
                 ("parts", Value::Map(Map::new())),
             ]),
         ));
-        let checkpoint = |events: &Vector<Value>| {
-            scope.clone().with_binding(
-                "minds",
-                Value::Map(minds.update(id.clone(), Value::List(events.clone().into()))),
-            )
+        let Some(start) = checkpoint.update(updated.clone())? else {
+            return Ok(None);
         };
-        save(checkpoint(&updated)?)?;
+        save(start)?;
+        let mut stale = false;
         let mut storage_error = None;
         let mut emit = |channel: &str, index: usize, delta: &str| {
             if delta.is_empty() {
@@ -613,16 +716,20 @@ pub(crate) async fn next_live(
                 unreachable!("stream parts contain strings")
             };
             part.push_str(delta);
-            checkpoint(&updated)
-                .and_then(&mut save)
-                .inspect_err(|e| storage_error = Some(e.clone()))
+            match checkpoint.update(updated.clone())? {
+                Some(root) => save(root).inspect_err(|e| storage_error = Some(e.clone())),
+                None => {
+                    stale = true;
+                    Err("inference history replaced".into())
+                }
+            }
         };
-        let response = match remote {
-            Some(provider) => provider.infer(&input, &mut emit).await,
-            None => TestProvider.infer(&input, &mut emit).await,
-        };
+        let response = provider.infer(&input, &mut emit).await;
         if let Some(error) = storage_error {
             return Err(error);
+        }
+        if stale {
+            return Ok(None);
         }
         let status = if response.is_ok() {
             "complete"
@@ -655,8 +762,7 @@ pub(crate) async fn next_live(
                         ]),
                     );
                 }
-                let mut ids = response.wire_ids.into_iter();
-                for source in response.calls {
+                for ProviderCall { source, wire_id } in response.calls {
                     let mut data = map([
                         ("tool", string(tool::CLAVE.name)),
                         (
@@ -667,7 +773,7 @@ pub(crate) async fn next_live(
                         ),
                         ("source_text", Value::String(source)),
                     ]);
-                    if let Some(id) = ids.next() {
+                    if let Some(id) = wire_id {
                         data.insert(Value::sym("provider_call_id"), string(&id));
                     }
                     append("tool_call", data);
@@ -678,20 +784,13 @@ pub(crate) async fn next_live(
                     ("raw_reason", string(&response.raw_reason)),
                 ]);
                 if let Some(replay) = response.replay {
-                    finish.insert(Value::sym("replay"), Value::String(replay));
-                    finish.insert(
-                        Value::sym("replay_provider"),
-                        string(remote.unwrap().name()),
-                    );
+                    finish.insert(Value::sym("replay"), Value::String(replay.data));
+                    finish.insert(Value::sym("replay_provider"), string(replay.provider));
                 }
                 append("finish", finish);
             }
         }
-        let minds = minds.update(id.clone(), Value::List(updated));
-        return scope
-            .clone()
-            .with_binding("minds", Value::Map(minds))
-            .map(Some);
+        return checkpoint.update(updated);
     }
     Ok(None)
 }
@@ -699,6 +798,49 @@ pub(crate) async fn next_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // r[verify minds.checkpoint-isolation]
+    #[test]
+    fn a_stale_provider_batch_cannot_recreate_a_deleted_or_replaced_history() {
+        let mind = string("mind0001");
+        let history = Value::list([string("original")]);
+        let original = Scope::initial()
+            .with_binding(
+                "minds",
+                Value::Map([(mind.clone(), history.clone())].into_iter().collect()),
+            )
+            .unwrap();
+        let (published, latest) = tokio::sync::watch::channel(original.clone());
+        let live = LiveTool {
+            latest,
+            accepting: tokio::sync::watch::channel(false).0,
+        };
+        for newer in [
+            Map::new(),
+            [(mind.clone(), Value::list([string("replacement")]))]
+                .into_iter()
+                .collect(),
+        ] {
+            published.send_replace(
+                original
+                    .clone()
+                    .with_binding("minds", Value::Map(newer))
+                    .unwrap(),
+            );
+            let mut checkpoint = HistoryCheckpoint {
+                scope: &original,
+                live: Some(&live),
+                mind: &mind,
+                previous: history.clone(),
+            };
+            assert!(
+                checkpoint
+                    .update([string("stale")].into_iter().collect())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
 
     // r[verify minds.startup]
     #[test]

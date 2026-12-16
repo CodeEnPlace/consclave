@@ -538,3 +538,54 @@ fn review_recovery_leaves_a_tool_call_without_handoff_idle() {
     let history = success(run(&peer, "(get minds \"mind0001\")"));
     assert!(!history.contains("tool_start"));
 }
+
+// r[verify minds.tool-handoff]
+#[test]
+fn mismatched_and_mixed_tool_batches_do_not_block_an_independent_mind() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let event = |id: &str, kind: &str, data: &str| {
+        format!(r#"("{id}" "2026-01-01T00:00:00Z" {kind} {data})"#)
+    };
+    let configure = event(
+        "config01",
+        "configure",
+        r#"{model "tool" provider "test" thinking_level none}"#,
+    );
+    let user = event("user0001", "statement", r#"{role user text "go"}"#);
+    let call = |id, request| {
+        event(
+            id,
+            "tool_call",
+            &format!(
+                r#"{{tool "clave" request_id "{request}" source "(cond ((let leaked 99) leaked))"}}"#
+            ),
+        )
+    };
+    let finish = event(
+        "finish01",
+        "finish",
+        r#"{reason tool_use request_id "request2"}"#,
+    );
+    let first = call("call0001", "request1");
+    let second = call("call0002", "request2");
+    let source = format!(
+        r#"(let minds {{"invalid1" ({configure} {user} {first} {finish}) "invalid2" ({configure} {user} {first} {second} {finish})}})"#
+    );
+    success(
+        Command::new(CLAVE)
+            .arg("probe")
+            .arg(&state)
+            .arg(source)
+            .output()
+            .unwrap(),
+    );
+    let (_server, peer) = start(&state);
+    success(run(&peer, r#"(let independent (mind/new "tool"))"#));
+    success(run(
+        &peer,
+        r#"(mind/send independent "(cond ((let valid-tool true) valid-tool))")"#,
+    ));
+    assert_eq!(success(run(&peer, "valid-tool")), "true\n");
+    assert!(!run(&peer, "leaked").status.success());
+}

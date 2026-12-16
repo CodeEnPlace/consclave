@@ -39,6 +39,14 @@ pub(crate) fn protect(before: &Scope, after: &Scope) -> Result<(), String> {
             continue;
         };
         let unchanged = matches!(&current, Some(m) if m.get(id) == Some(history));
+        if !unchanged
+            && matches!(events.back().map(Value::datum), Some(Value::List(fields))
+            if fields.get(2).and_then(super::symbol) == Some("stream")
+            && matches!(fields.get(3).map(Value::datum), Some(Value::Map(data))
+                if data.get(&Value::sym("status")).and_then(super::symbol) == Some("active")))
+        {
+            return Err("cannot change a mind history during an active stream".into());
+        }
         if !unchanged && Turn::read(events).is_some_and(|t| !t.calls.is_empty()) {
             return Err("cannot change a mind history with outstanding tool calls".into());
         }

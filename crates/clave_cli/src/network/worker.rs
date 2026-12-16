@@ -38,6 +38,7 @@ pub(super) async fn run(
     store: Store,
     requests: &mut mpsc::Receiver<Request>,
 ) -> Result<(), String> {
+    let health = store.health.clone();
     let (store, mut incoming) = store.driven();
     let mut updates = store.borrow().published();
     let (accepting, mut gate) = watch::channel(false);
@@ -45,6 +46,7 @@ pub(super) async fn run(
     let mut drivers = FuturesUnordered::new();
     let mut replies = FuturesUnordered::<LocalBoxFuture<'static, (Request, Reply)>>::new();
     loop {
+        health.check()?;
         let open = inference.is_none() || *gate.borrow_and_update();
         tokio::select! {
             biased;
@@ -65,14 +67,15 @@ pub(super) async fn run(
             request = requests.recv(), if open => {
                 let Some(request) = request else { return Ok(()) };
                 let value = Store::submit(&store, &request.source).await;
-                if store.borrow().is_poisoned() {
+                if let Err(fatal) = health.check() {
                     let _ = request.reply.send(reply(value));
                     let _ = tokio::time::timeout(IO_TIMEOUT, request.delivered).await;
-                    return Err("state durability uncertain; server stopped".into());
+                    return Err(fatal);
                 }
+                let health = health.clone();
                 let mut result = async move {
                     let value = match value {
-                        Ok(value) => eval::settle(value).await,
+                        Ok(value) => health.drive(eval::settle(value)).await.and_then(|v| v),
                         Err(reason) => Err(reason),
                     };
                     reply(value)
