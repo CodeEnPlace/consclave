@@ -14,6 +14,25 @@ const GC_REGISTRY: &str = "clave-gc-keep";
 #[derive(Clone, Default)]
 struct Root {
     bindings: Bindings,
+    writes: OrdMap<Value, u64>,
+}
+
+impl Root {
+    fn new(values: OrdMap<Value, Value>) -> Self {
+        let writes = values.keys().cloned().map(|key| (key, 0_u64)).collect();
+        Self {
+            bindings: Bindings {
+                values,
+                pending: OrdMap::new(),
+            },
+            writes,
+        }
+    }
+
+    fn define(&mut self, key: Value, value: Value) {
+        self.writes.insert(key.clone(), fresh_id());
+        self.bindings.define(key, value);
+    }
 }
 
 #[derive(Clone, Default)]
@@ -196,14 +215,11 @@ impl Scope {
             ])
             .chain([(GC_REGISTRY.to_owned(), Value::Map(OrdMap::new()))]);
         Self {
-            root: Rc::new(Root {
-                bindings: Bindings {
-                    values: bindings
-                        .map(|(name, value)| (Value::sym(name), value))
-                        .collect(),
-                    pending: OrdMap::new(),
-                },
-            }),
+            root: Rc::new(Root::new(
+                bindings
+                    .map(|(name, value)| (Value::sym(name), value))
+                    .collect(),
+            )),
             locals: Locals::default(),
             evaluation_depth: 0,
             driver: None,
@@ -249,20 +265,23 @@ impl Scope {
     pub fn merge_updates(&self, before: &Scope, after: &Scope) -> Scope {
         let mut next = self.clone();
         if !before.same_root(after) {
-            let before = &before.root.bindings.values;
-            let after = &after.root.bindings.values;
-            for diff in before.diff(after) {
+            // An explicit write of the previous value must still win against an intervening rebind.
+            for diff in before.root.writes.diff(&after.root.writes) {
                 use im::ordmap::DiffItem;
-                let bindings = &mut Rc::make_mut(&mut next.root).bindings;
+                let root = Rc::make_mut(&mut next.root);
                 match diff {
-                    DiffItem::Add(key, value)
+                    DiffItem::Add(key, stamp)
                     | DiffItem::Update {
-                        new: (key, value), ..
+                        new: (key, stamp), ..
                     } => {
-                        bindings.define(key.clone(), value.clone());
+                        if let Some(value) = after.root.bindings.get(key).and_then(Slot::ready) {
+                            root.writes.insert(key.clone(), *stamp);
+                            root.bindings.define(key.clone(), value);
+                        }
                     }
                     DiffItem::Remove(key, _) => {
-                        bindings.values.remove(key);
+                        root.writes.remove(key);
+                        root.bindings.values.remove(key);
                     }
                 }
             }
@@ -324,7 +343,7 @@ impl Scope {
             Value::External(_, resolver) => Value::External(name, resolver),
             other => other,
         };
-        Rc::make_mut(&mut self.root).bindings.define(key, value);
+        Rc::make_mut(&mut self.root).define(key, value);
         Ok(self)
     }
 
@@ -422,7 +441,11 @@ impl Scope {
                 unreachable!()
             };
             let value = group.restore(value.clone(), &mut restore);
-            self.bindings_mut().define(name.clone(), value);
+            if let Some(frame) = self.locals.back_mut() {
+                frame.bindings.define(name.clone(), value);
+            } else {
+                Rc::make_mut(&mut self.root).define(name.clone(), value);
+            }
         }
         let map = self.bindings().snapshot();
         Ok((self, Value::Map(map)))
@@ -479,6 +502,7 @@ impl Scope {
             .cloned()
             .collect();
         for key in discard {
+            root.writes.remove(&key);
             root.bindings.values.remove(&key);
         }
         Ok((self, Value::list([])))
@@ -801,12 +825,7 @@ impl Scope {
             return Err("invalid state fields or binding names".into());
         }
         Ok(Self {
-            root: Rc::new(Root {
-                bindings: Bindings {
-                    values,
-                    pending: OrdMap::new(),
-                },
-            }),
+            root: Rc::new(Root::new(values)),
             locals: Locals::default(),
             evaluation_depth: 0,
             driver: host.driver.clone(),
@@ -815,5 +834,22 @@ impl Scope {
             registry: Default::default(),
             cursor: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod updates {
+    use super::*;
+
+    #[test]
+    fn an_explicit_write_of_the_same_value_wins_against_an_intervening_rebind() {
+        let original = Scope::initial().with_binding("x", Value::num(1.)).unwrap();
+        let concurrent = original.clone().with_binding("x", Value::num(2.)).unwrap();
+        let (after, _) =
+            futures::executor::block_on(super::super::run(original.clone(), "(let x 1)")).unwrap();
+        assert_eq!(
+            concurrent.merge_updates(&original, &after).global("x"),
+            Some(Value::num(1.))
+        );
     }
 }
