@@ -196,7 +196,7 @@ pub struct Scope {
     pub(super) cursor: Option<Rc<super::observation::Cursor>>,
     root: Rc<Root>,
     pub(super) locals: Locals,
-    pub(super) evaluation_depth: usize,
+    pub(super) evaluation_depth: u8,
     pub(super) read_only: bool,
 }
 

@@ -2,6 +2,7 @@
 pub(crate) mod hand;
 mod identity;
 mod output;
+pub(crate) mod query;
 mod worker;
 
 use crate::store::Store;
@@ -109,7 +110,15 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
         .map_err(message)?;
     let (evaluations, mut requests) = mpsc::channel::<Request>(32);
     let (inspections, mut previews) = mpsc::channel::<Request>(32);
+    let (queries, subscriptions) = mpsc::channel(32);
+    let subscriber = query::serve(
+        subscriptions,
+        store.published(),
+        store.hands.changes(),
+        store.health.clone(),
+    );
     let router = Router::builder(endpoint)
+        .accept(query::ALPN, query::Protocol(queries))
         .accept(hand::ALPN, hand::Protocol::new(store.hands.clone()))
         .accept(
             ALPN,
@@ -148,6 +157,7 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
         }
     };
     let result = tokio::select! {
+        () = subscriber => Ok(()),
         result = worker => result,
         () = inspector => Ok(()),
         signal = &mut stop => signal.map_err(message),

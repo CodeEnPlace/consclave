@@ -14,7 +14,10 @@ pub(crate) struct Job {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Registry(Arc<Mutex<State>>);
+pub(crate) struct Registry {
+    state: Arc<Mutex<State>>,
+    changes: watch::Sender<()>,
+}
 #[derive(Default)]
 struct State {
     serial: u64,
@@ -74,13 +77,17 @@ impl Drop for Peer {
 
 // r[impl hands.registration] r[impl hands.discovery] r[impl hands.disconnect]
 impl Registry {
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
     pub fn register(
         &self,
         id: String,
         description: String,
         jobs: mpsc::UnboundedSender<Job>,
     ) -> u64 {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.serial += 1;
         let token = state.serial;
         state.peers.insert(
@@ -92,39 +99,52 @@ impl Registry {
                 pending: Default::default(),
             },
         );
+        self.changes.send_replace(());
         token
     }
-    fn with_peer(&self, id: &str, token: u64, f: impl FnOnce(&mut Peer)) {
-        if let Some(p) = self.0.lock().unwrap().peers.get_mut(id)
+    fn with_peer(&self, id: &str, token: u64, f: impl FnOnce(&mut Peer) -> bool) {
+        if let Some(p) = self.state.lock().unwrap().peers.get_mut(id)
             && p.token == token
+            && f(p)
         {
-            f(p)
+            self.changes.send_replace(());
         }
     }
     pub fn update(&self, id: &str, token: u64, description: String) {
-        self.with_peer(id, token, |p| p.description = description);
+        self.with_peer(id, token, |p| {
+            if p.description == description {
+                return false;
+            }
+            p.description = description;
+            true
+        });
     }
     pub fn disconnect(&self, id: &str, token: u64) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         if state.peers.get(id).is_some_and(|p| p.token == token) {
             state.peers.remove(id);
+            self.changes.send_replace(());
         }
     }
     pub fn progress(&self, id: &str, token: u64, job: u64, delta: &str) {
         self.with_peer(id, token, |p| {
-            if let Some(tx) = p.pending.get(&job) {
-                tx.send_modify(|v| v.text.push_str(delta));
-            }
+            let Some(tx) = p.pending.get(&job) else {
+                return false;
+            };
+            tx.send_modify(|v| v.text.push_str(delta));
+            true
         });
     }
     pub fn finish(&self, id: &str, token: u64, job: u64, status: &str, exit_code: Option<i32>) {
         self.with_peer(id, token, |p| {
-            if let Some(tx) = p.pending.remove(&job) {
-                tx.send_modify(|v| {
-                    v.status = status.into();
-                    v.exit_code = exit_code;
-                });
-            }
+            let Some(tx) = p.pending.remove(&job) else {
+                return false;
+            };
+            tx.send_modify(|v| {
+                v.status = status.into();
+                v.exit_code = exit_code;
+            });
+            true
         });
     }
     fn install_binding(&self) -> Value {
@@ -133,7 +153,7 @@ impl Registry {
             "hands".into(),
             Rc::new(move |_| {
                 let map = registry
-                    .0
+                    .state
                     .lock()
                     .unwrap()
                     .peers
@@ -208,7 +228,7 @@ impl Registry {
     }
 
     fn start(&self, id: &str, timeout: u64, command: String) -> Result<Value, String> {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         state.serial += 1;
         let serial = state.serial;
         let peer = state.peers.get_mut(id).ok_or("hand offline")?;

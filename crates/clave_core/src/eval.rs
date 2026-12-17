@@ -83,13 +83,13 @@ where
     F: Future<Output = Outcome>,
 {
     // Debug builds and host workers may have only a 2 MiB thread stack.
-    const LIMIT: usize = 32;
+    const LIMIT: u8 = 32;
     let depth = scope.evaluation_depth;
     if depth >= LIMIT {
         return Err("evaluation nesting limit exceeded".into());
     }
     scope.evaluation_depth = depth + 1;
-    let (mut scope, value) = operation(scope).await?;
+    let (mut scope, value) = Box::pin(operation(scope)).await?;
     scope.evaluation_depth = depth;
     Ok((scope, value))
 }

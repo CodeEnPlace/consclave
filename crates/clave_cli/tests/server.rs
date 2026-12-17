@@ -778,3 +778,59 @@ fn failing_halt_hook_preserves_the_provider_stop_and_both_histories() {
     assert!(!history.contains("should roll back"), "{history}");
     assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
 }
+
+// r[verify server.query] r[verify query.read-only]
+#[test]
+fn query_multiplexes_live_values_and_closes_only_the_mutating_subscription() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, peer) = start(&dir.path().join("state"));
+    success(run(&peer, "(let score 10)"));
+    let mut query = Server(
+        Command::new(CLAVE)
+            .env("CLAVE_PEER", &peer)
+            .args([
+                "query",
+                "score",
+                r#"(string-append "two" "\nlines")"#,
+                "(cond ((<= 11 score) (let illegal 1)) (true -1))",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let output = query.0.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut first: Vec<_> = (0..3)
+        .map(|_| rx.recv_timeout(Duration::from_secs(8)).unwrap())
+        .collect();
+    first.sort();
+    assert_eq!(first, [r#""two\nlines""#, "-1", "10"]);
+    success(run(&peer, "(let score 11)"));
+    let mut second: Vec<_> = (0..2)
+        .map(|_| rx.recv_timeout(Duration::from_secs(8)).unwrap())
+        .collect();
+    second.sort();
+    assert_eq!(second, [r#""two\nlines""#, "11"]);
+    assert!(!run(&peer, "illegal").status.success());
+    success(run(&peer, "(let score 12)"));
+    let mut third: Vec<_> = (0..2)
+        .map(|_| rx.recv_timeout(Duration::from_secs(8)).unwrap())
+        .collect();
+    third.sort();
+    assert_eq!(third, [r#""two\nlines""#, "12"]);
+    let failed = Command::new(CLAVE)
+        .args(["query", "--peer", &peer, "(gc)"])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(!failed.stderr.is_empty());
+}

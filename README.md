@@ -19,7 +19,7 @@ Pass one expression as a shell argument. On first use, a missing state file star
 
 Run `clave serve state.clave` and copy the endpoint ID printed on startup. Anyone who knows this ID can evaluate expressions and change the state. From another terminal, set `CLAVE_PEER` to that ID and run `clave run '(+ 20 22)'`. You can also supply `--peer <server-id>` on an individual call. Evaluation faults exit nonzero. Once a mutation returns successfully, it survives a server restart.
 
-The server holds the state lock until it exits. Use `run` to query it during that time. The sibling `state.clave.snapshots/` directory contains ordinary Clave state files. For recovery, stop the server, copy a selected snapshot over the primary, and restart. The endpoint identity is stored separately, so restoring Lisp state preserves the server ID. The [engine spec](docs/spec/engine.md#serving-a-clave-state-over-iroh) gives the UTC retention windows.
+The server holds the state lock until it exits. Use `run` for one evaluation or `query` for live subscriptions. The sibling `state.clave.snapshots/` directory contains ordinary Clave state files. For recovery, stop the server, copy a selected snapshot over the primary, and restart. The endpoint identity is stored separately, so restoring Lisp state preserves the server ID. The [engine spec](docs/spec/engine.md#serving-a-clave-state-over-iroh) gives the UTC retention windows.
 
 ```lisp
 (do
@@ -53,6 +53,8 @@ For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then 
 To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
 
 Each inference request updates one `stream` event in place in the current mind history. Its ID and start time stay fixed. The `parts` map holds accumulated strings keyed by `(text index)` or `(tool_arguments index)`. Each fragment reaches disk before the next one. When the request ends, the event records `complete`, `provider_error`, or `interrupted`. A tool call’s entry carries its original source, its status, and its result. A running call can expose a Volatile result. Completed entries keep the literal value or fault reason. A subsequent `clave run` reads the history after the server finishes draining inference.
+
+Watch several expressions with `clave query --peer "$CLAVE_PEER" 'score' '(length (keys minds))'`. Each subscription prints an initial value and then updates as state changes. Lines contain only the value. A subscription that attempts a global write reports an error on stderr and closes. Other expressions keep streaming.
 
 ### Hands
 
