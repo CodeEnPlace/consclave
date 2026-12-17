@@ -7,7 +7,6 @@ use futures::future::LocalBoxFuture;
 use im::{OrdMap, Vector};
 use std::collections::{HashSet, VecDeque};
 use tool::Call;
-pub(crate) use tool::protect as protect_tool_history;
 
 type Map = OrdMap<Value, Value>;
 
@@ -574,6 +573,19 @@ pub(crate) fn ready_minds(scope: &Scope) -> Option<Map> {
     }
 }
 
+fn active_stream(event: &Value) -> Option<&Map> {
+    let Value::List(fields) = event.datum() else {
+        return None;
+    };
+    if fields.get(2).and_then(symbol) != Some("stream") {
+        return None;
+    }
+    let Value::Map(payload) = fields.get(3)?.datum() else {
+        return None;
+    };
+    (payload.get(&Value::sym("status")).and_then(symbol) == Some("active")).then_some(payload)
+}
+
 // Only the active stream envelope has a recovery protocol. Aliases elsewhere keep the ordinary restart semantics.
 // r[impl minds.stream-volatile]
 pub(crate) fn durable_state(root: &Scope) -> Result<String, String> {
@@ -585,32 +597,40 @@ pub(crate) fn durable_state(root: &Scope) -> Result<String, String> {
         let Value::List(events) = history.datum() else {
             continue;
         };
-        let Some(Value::List(event)) = events.back().map(Value::datum) else {
-            continue;
-        };
-        if event.get(2).and_then(symbol) != Some("stream") {
-            continue;
-        }
-        let Some(Value::Map(payload)) = event.get(3).map(Value::datum) else {
-            continue;
-        };
-        if payload.get(&Value::sym("status")).and_then(symbol) != Some("active") {
-            continue;
-        }
-        let Some(Value::Map(parts)) = payload.get(&Value::sym("parts")).map(Value::datum) else {
-            continue;
-        };
-        let mut durable = parts.clone();
-        for (key, value) in parts {
-            if let Value::Volatile(job) = value
-                && let Some(prefix) = job.published_sample()
+        let mut concrete = events.clone();
+        for (i, event) in events.iter().enumerate() {
+            if let Some(payload) = active_stream(event)
+                && let Some(Value::Map(parts)) = payload.get(&Value::sym("parts")).map(Value::datum)
             {
-                durable.insert(key.clone(), prefix);
+                let mut durable = parts.clone();
+                for (key, value) in parts {
+                    if let Value::Volatile(job) = value
+                        && let Some(prefix) = job.published_sample()
+                    {
+                        durable.insert(key.clone(), prefix);
+                    }
+                }
+                if !durable.ptr_eq(parts) {
+                    let Value::List(fields) = event.datum() else {
+                        unreachable!()
+                    };
+                    concrete.set(
+                        i,
+                        Value::List(
+                            fields
+                                .update(
+                                    3,
+                                    Value::Map(
+                                        payload.update(Value::sym("parts"), Value::Map(durable)),
+                                    ),
+                                )
+                                .into(),
+                        ),
+                    );
+                }
             }
         }
-        if !durable.ptr_eq(parts) {
-            let mut concrete = events.clone();
-            stream_payload(&mut concrete).insert(Value::sym("parts"), Value::Map(durable));
+        if !concrete.ptr_eq(events) {
             registry.insert(id.clone(), Value::List(concrete));
         }
     }
@@ -684,18 +704,54 @@ pub(crate) async fn next_live(
             mind: id,
             previous: history.clone(),
         };
+        // A client may append to an active history. Close the interrupted stream at its original position
+        // so that subsequent user statements can still open a new turn, including after a process restart.
+        if let Some((i, request)) = events.iter().enumerate().find_map(|(i, event)| {
+            Some((
+                i,
+                active_stream(event)?
+                    .get(&Value::sym("request_id"))?
+                    .clone(),
+            ))
+        }) {
+            let mut updated = events.clone();
+            let Value::List(fields) = events[i].datum() else {
+                unreachable!()
+            };
+            let payload = active_stream(&events[i])
+                .unwrap()
+                .update(Value::sym("status"), Value::sym("interrupted"));
+            updated.set(i, Value::List(fields.update(3, Value::Map(payload)).into()));
+            let already_finished = events.iter().any(|event| {
+                matches!(event.datum(), Value::List(fields) if fields.get(2).and_then(symbol) == Some("finish")
+                    && matches!(fields.get(3).map(Value::datum), Some(Value::Map(payload))
+                        if payload.get(&Value::sym("request_id")) == Some(&request)))
+            });
+            if !already_finished {
+                updated.insert(
+                    i + 1,
+                    event(
+                        &turn.fresh_id(),
+                        "finish",
+                        map([
+                            ("request_id", request),
+                            ("reason", Value::sym("interrupted")),
+                            (
+                                "detail",
+                                string("inference interrupted before its terminal batch"),
+                            ),
+                        ]),
+                    ),
+                );
+            }
+            return checkpoint.update(updated);
+        }
         if let Some(Value::List(last)) = events.back().map(Value::datum)
+            && matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
             && let Value::Map(payload) = last[3].datum()
-            && (matches!(symbol(&last[2]), Some("stream_start" | "stream_delta"))
-                || (symbol(&last[2]) == Some("stream")
-                    && payload.get(&Value::sym("status")).and_then(symbol) == Some("active")))
             && let Some(request) = payload.get(&Value::sym("request_id"))
         {
             let mut updated = events.clone();
-            if symbol(&last[2]) == Some("stream") {
-                stream_payload(&mut updated)
-                    .insert(Value::sym("status"), Value::sym("interrupted"));
-            }
             updated.push_back(event(
                 &turn.fresh_id(),
                 "finish",
@@ -754,6 +810,20 @@ pub(crate) async fn next_live(
             return Ok(None);
         };
         save(start)?;
+        let checkpoint = std::cell::RefCell::new(checkpoint);
+        let changed = async {
+            if let Some(live) = live {
+                let mut roots = live.latest.clone();
+                let _ = roots
+                    .wait_for(|root| {
+                        ready_minds(root).as_ref().and_then(|m| m.get(id))
+                            != Some(&checkpoint.borrow().previous)
+                    })
+                    .await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         let mut stale = false;
         let mut storage_error = None;
         let mut emit = |channel: &str, index: usize, delta: &str| {
@@ -775,7 +845,7 @@ pub(crate) async fn next_live(
                     });
             prefix.push_str(delta);
             publisher.publish(string(prefix));
-            match checkpoint.update(updated.clone())? {
+            match checkpoint.borrow_mut().update(updated.clone())? {
                 Some(root) => save(root).inspect_err(|e| storage_error = Some(e.clone())),
                 None => {
                     stale = true;
@@ -786,16 +856,23 @@ pub(crate) async fn next_live(
         if let Some(live) = live {
             live.accepting.send_replace(true);
         }
-        let response = provider.infer(&input, &mut emit).await;
+        let response = tokio::select! {
+            biased;
+            _ = changed => None,
+            result = provider.infer(&input, &mut emit) => Some(result),
+        };
         if let Some(live) = live {
             live.accepting.send_replace(false);
         }
         if let Some(error) = storage_error {
             return Err(error);
         }
-        if stale {
+        let Some(response) = response.filter(|_| !stale) else {
+            for (_, (publisher, prefix)) in streams {
+                publisher.finish(Value::String(prefix));
+            }
             return Ok(None);
-        }
+        };
         let status = if response.is_ok() {
             "complete"
         } else {
@@ -867,7 +944,7 @@ pub(crate) async fn next_live(
                 append("finish", finish);
             }
         }
-        let next = checkpoint.update(updated)?;
+        let next = checkpoint.into_inner().update(updated)?;
         if next.is_some() {
             // The worker commits this batch in the same poll, before any waiting reader can run.
             for (_, (publisher, prefix)) in streams {

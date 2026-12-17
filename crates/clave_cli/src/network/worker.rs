@@ -23,7 +23,10 @@ async fn drain(store: SharedStore, accepting: watch::Sender<bool>) -> Result<(),
             Ok(())
         };
         let Some(next) = inference::next_live(&root, &mut save, Some(&live)).await? else {
-            return Ok(());
+            if root.same_root(store.borrow().root()) {
+                return Ok(());
+            }
+            continue;
         };
         save(next)?;
     }

@@ -605,9 +605,9 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             .await
             .unwrap();
         let settled = ordinary.await.unwrap();
-        assert_eq!(
-            settled,
-            r#"(ok "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty")"#
+        assert!(
+            settled.starts_with("(ok \"one ") && !settled.contains("twenty"),
+            "{settled}"
         );
         let reply = crate::network::exchange(&endpoint, peer, "(get minds other-id)")
             .await
@@ -616,17 +616,76 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             reply.starts_with("(ok "),
             "concurrent mind disappeared: {reply}"
         );
-        let error = crate::network::exchange(&endpoint, peer, "conflict")
+        let accepted = crate::network::exchange(&endpoint, peer, "conflict")
             .await
-            .unwrap_err();
-        assert!(error.contains("active stream"), "{error}");
+            .unwrap();
+        assert!(accepted.starts_with("(ok "), "{accepted}");
         let root = published.borrow().clone();
         let restored = Scope::load_state(&root, &fs::read_to_string(&path).unwrap()).unwrap();
         let minds = crate::inference::ready_minds(&restored).unwrap();
         assert!(minds.contains_key(&restored.global("other-id").unwrap()));
         let history = print(&minds[&restored.global("first-id").unwrap()]);
         assert!(history.contains("reason end_turn"));
-        assert!(!history.contains("conflict"));
+        assert!(history.contains("role assistant text \"conflict\""));
+        assert!(history.contains("status interrupted"));
+    };
+    tokio::select! {
+        r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),
+        r = tokio::time::timeout(std::time::Duration::from_secs(12), client) => r.unwrap(),
+    }
+}
+
+// r[verify minds.history-authority] r[verify minds.checkpoint-isolation]
+#[tokio::test]
+async fn client_deletes_streaming_mind_and_new_work_completes() {
+    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    store
+        .eval("(let target (mind/new \"stream\") survivor (mind/new))")
+        .await
+        .unwrap();
+    let mut published = store.published();
+    let client = async {
+        while !path.with_added_extension("key").exists() {
+            tokio::task::yield_now().await;
+        }
+        let key = fs::read(path.with_added_extension("key")).unwrap();
+        let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        let long = "word ".repeat(200);
+        crate::network::exchange(&endpoint, peer, &format!("(mind/send target \"{long}\")"))
+            .await
+            .unwrap();
+        published
+            .wait_for(|s| {
+                s.global("minds")
+                    .is_some_and(|m| print(&m).contains("(volatile)"))
+            })
+            .await
+            .unwrap();
+        crate::network::exchange(&endpoint, peer, "(cond ((let saved minds) (cond ((let minds (del saved target)) (mind/send survivor \"after edit\")))))").await.unwrap();
+        published
+            .wait_for(|s| {
+                s.global("minds")
+                    .is_some_and(|m| print(&m).contains("reason end_turn"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, "(keys minds)")
+                .await
+                .unwrap(),
+            format!(
+                "({})",
+                print(&published.borrow().global("survivor").unwrap())
+            )
+        );
+        let history = crate::network::exchange(&endpoint, peer, "(get minds survivor)")
+            .await
+            .unwrap();
+        assert!(history.contains("role assistant text \"after edit\""));
     };
     tokio::select! {
         r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),
