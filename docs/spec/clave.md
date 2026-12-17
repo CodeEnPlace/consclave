@@ -390,14 +390,17 @@ r[minds.commands]
 Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. An optional second argument selects the provider, for example `(mind/new "claude-haiku-4-5" "anthropic")`. The server also accepts `"openai"` (alias `"oai"`) and `"moonshot"`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
 
 r[minds.skills]
-The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. Read it with `(get-or (get-or skills 'clave {}) 'body false)`. The default `mind/on-startup` renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.
+The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. Read it with `(get-or (get-or skills 'clave {}) 'body false)`. The default `(mind/on-startup mind-id)` tells the mind its own ID, then renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.
 
-Set the defaults for new minds by rebinding the system prompt and project instructions. The hook takes zero arguments and must return a string. Both texts are captured at creation, so existing minds keep their original instructions. The bundled system prompt is `"minimal system prompt"`.
+Set the defaults for new minds by rebinding the system prompt and project instructions. The hook takes the newly allocated mind ID and must return a string. Both texts are captured at creation, so existing minds keep their original instructions. The bundled system prompt is `"minimal system prompt"`.
 
 ```lisp
 (let SYSTEM.md "You help maintain this codebase."
-     mind/on-startup (fn () "Run the integration tests before reporting success."))
+     mind/on-startup (fn (id) (string-append "Your mind ID is " id ". Run the integration tests.")))
 ```
+
+r[minds.halt]
+The server calls `(on-halt mind-id)` after a provider finishes a turn with a normal stop. Its default does nothing. The hook can inspect the completed history, append a user message with `(mind/send mind-id message)`, or replace its own history with `(mind/replace-history mind-id history)`. The scheduler checks the edited history again. To continue once, append a message only when your condition holds. An unconditional send continues after every normal stop.
 
 Run the following expressions as separate `clave run` calls to create a mind, send a message, and inspect the completed turn.
 
