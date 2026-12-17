@@ -278,6 +278,23 @@ impl Scope {
         Ok(())
     }
 
+    /// Install a host publication check for this execution and its continuations, before durable writes.
+    pub fn guard_updates(
+        mut self,
+        check: impl Fn(&Scope, &Scope, &Scope) -> Result<Scope, Fault> + 'static,
+    ) -> Self {
+        let publish = self.updates.take();
+        self.updates = Some(Rc::new(move |before, after| {
+            let latest = before.current().unwrap_or_else(|| before.clone());
+            let candidate = check(&latest, &before, &after)?;
+            if let Some(publish) = &publish {
+                publish(latest, candidate)?;
+            }
+            Ok(())
+        }));
+        self
+    }
+
     pub fn with_updates(mut self, updates: super::volatile::Updates) -> Self {
         self.updates = Some(match self.updates.take() {
             Some(previous) => Rc::new(move |before, after| {
@@ -287,6 +304,12 @@ impl Scope {
             None => updates,
         });
         self
+    }
+
+    /// Detect an explicit write, including rebinding a global to its previous value.
+    pub fn global_written_since(&self, before: &Scope, name: &str) -> bool {
+        let key = Value::sym(name);
+        self.root.writes.get(&key) != before.root.writes.get(&key)
     }
 
     /// Apply the globals written by a resumed computation to the latest host root.
