@@ -107,7 +107,7 @@ async fn tool_revises_own_history_then_continues_without_touching_another_mind()
         history.contains("role user text \"revised\"") && history.contains("reason end_turn"),
         "{history}"
     );
-    assert_eq!(history.matches(" tool_result ").count(), 1);
+    assert_eq!(history.matches(" tool_call ").count(), 1);
     store
         .eval(r#"(mind/send id "(mind/send other \"foreign\")")"#)
         .await
@@ -200,7 +200,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         store.save(queued).unwrap();
         let history = store.eval("(get minds id)").await.unwrap();
         assert_eq!(history.matches(" tool_call ").count(), 6);
-        assert!(!history.contains(" tool_result "));
+        assert_eq!(history.matches("status queued").count(), 6);
 
         let first = crate::inference::next(&store.root().clone(), |root| store.save(root))
             .await
@@ -223,7 +223,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
                 .eval("(get minds id)")
                 .await
                 .unwrap()
-                .matches(" tool_result ")
+                .matches("status ok")
                 .count(),
             1
         );
@@ -235,7 +235,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         assert_eq!(store.eval("y").await.unwrap(), "8");
         assert!(store.eval("partial").await.is_err());
         let history = store.eval("(get minds id)").await.unwrap();
-        assert_eq!(history.matches(" tool_result ").count(), 6);
+        assert_eq!(history.matches(" tool_call ").count(), 6);
         assert_eq!(history.matches("status error").count(), 3);
         assert!(history.contains("reason end_turn"));
         assert!(
@@ -247,7 +247,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
     });
 }
 
-// r[verify observation.history] r[verify peek.observation]
+// r[verify observation.history] r[verify peek.observation] r[verify minds.tool-entry] r[verify minds.tool-lifecycle]
 #[tokio::test]
 async fn network_peek_reads_suspended_tool_before_settlement() {
     use clave_core::{Sample, SettlingSource};
@@ -314,12 +314,41 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
             "7"
         );
         let crash_snapshot = fs::read_to_string(&path).unwrap();
-        assert!(crash_snapshot.contains("tool_start"));
+        let result = format!(
+            "(get (first (rest (get (first (rest (get (first (rest (get minds id))) {index}))) 3))) 'result)"
+        );
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, &format!("(peek {result})"))
+                .await
+                .unwrap(),
+            "(ok 7)"
+        );
+        let volatile = format!("(clave/is-volatile (first (rest {result})))");
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, &volatile)
+                .await
+                .unwrap(),
+            "true"
+        );
+        let read = crate::network::exchange(&endpoint, peer, &result);
+        tokio::pin!(read);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), &mut read)
+                .await
+                .is_err()
+        );
         finish.send(true).unwrap();
+        assert_eq!(read.await.unwrap(), "(ok 12)");
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, &volatile)
+                .await
+                .unwrap(),
+            "false"
+        );
         let history = crate::network::exchange(&endpoint, peer, "(get minds id)")
             .await
             .unwrap();
-        assert!(history.contains("output \"12\""), "{history}");
+        assert!(history.contains("result 12"), "{history}");
         assert_eq!(
             crate::network::exchange(&endpoint, peer, &preview)
                 .await
@@ -331,7 +360,7 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
         recovery.save(snapshot).unwrap();
         recovery.infer_until_idle().await.unwrap();
         let history = recovery.eval("(get minds id)").await.unwrap();
-        assert_eq!(history.matches(" tool_result ").count(), 1);
+        assert_eq!(history.matches(" tool_call ").count(), 1);
         assert!(
             history.contains("tool evaluation interrupted by restart"),
             "{history}"
@@ -567,8 +596,8 @@ async fn claimed_tool_does_not_start_again_after_process_loss() {
     assert!(store.root().global("first-call").is_none());
     assert_eq!(store.eval("second-call").await.unwrap(), "true");
     let history = store.eval("(get minds id)").await.unwrap();
-    assert_eq!(history.matches(" tool_start ").count(), 2);
-    assert_eq!(history.matches(" tool_result ").count(), 2);
+    assert!(!history.contains(" tool_start ") && !history.contains(" tool_result "));
+    assert_eq!(history.matches("status ok").count(), 1);
     assert!(history.contains("tool evaluation interrupted by restart"));
 }
 
@@ -844,4 +873,27 @@ async fn resumed_write_with_uncertain_directory_sync_stops_the_server() {
         saved.contains("'resumed"),
         "failed sync follows successful primary replacement"
     );
+}
+
+// r[verify minds.tool-lifecycle]
+#[tokio::test]
+async fn legacy_wait_claim_is_interrupted_and_next_split_call_runs() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    store.eval(r#"(let minds '{"legacy01" (
+        ("config01" "2026-01-01T00:00:00Z" configure {model "tool" provider "test" thinking_level none})
+        ("user0001" "2026-01-01T00:00:01Z" statement {role user text "run"})
+        ("call0001" "2026-01-01T00:00:02Z" tool_call {request_id "request1" tool "clave" source "(cond ((let replayed true) 1))"})
+        ("call0002" "2026-01-01T00:00:02Z" tool_call {request_id "request1" tool "clave" source "(cond ((let resumed true) 2))"})
+        ("finish01" "2026-01-01T00:00:03Z" finish {request_id "request1" reason tool_use})
+        ("claimed1" "2026-01-01T00:00:04Z" tool_wait {call_id "call0001"}))})"#).await.unwrap();
+    drop(store);
+    let mut store = Store::open(&path).await.unwrap();
+    store.infer_until_idle().await.unwrap();
+    assert!(store.root().global("replayed").is_none());
+    assert_eq!(store.eval("resumed").await.unwrap(), "true");
+    let history = store.eval(r#"(get minds "legacy01")"#).await.unwrap();
+    assert!(history.contains("tool evaluation interrupted by restart"));
+    assert!(history.contains("reason end_turn"));
 }

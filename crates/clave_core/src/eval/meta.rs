@@ -72,14 +72,14 @@ pub(super) async fn dispatch(
 fn eval(scope: Scope, operands: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
     Box::pin(async move {
         let (scope, step) = dispatch(scope, Control::Eval, operands, false).await?;
-        drive(scope, step).await
+        drive(scope, step, super::Demand::Ordinary).await
     })
 }
 
 fn apply(scope: Scope, operands: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
     Box::pin(async move {
         let (scope, step) = dispatch(scope, Control::Apply, operands, false).await?;
-        drive(scope, step).await
+        drive(scope, step, super::Demand::Ordinary).await
     })
 }
 

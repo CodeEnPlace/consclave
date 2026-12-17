@@ -348,7 +348,7 @@ pub(super) fn test_response(messages: &[Message<'_>]) -> (Vec<String>, Option<St
                 status: "ok",
                 output,
                 ..
-            } => Some((*output).to_owned()),
+            } => Some(output.to_string()),
             Message::Result { output, .. } => {
                 Some(format!("(error {})", clave_core::print(&string(output))))
             }

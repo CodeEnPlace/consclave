@@ -37,15 +37,30 @@ pub async fn run(scope: Scope, source: &str) -> Outcome {
 // r[impl eval.transaction]
 // r[impl value.persistence]
 pub fn evaluate(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
-    if scope.cursor.is_some() {
-        return Box::pin(observation::occurrence(scope, form));
-    }
-    plain(scope, form)
+    evaluate_result(scope, form, Demand::Ordinary)
 }
 
-fn plain(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Demand {
+    Ordinary,
+    OuterHandle,
+}
+
+// Only tail results inherit the requested demand. Computing a key or a branch condition still evaluates normally.
+pub(crate) fn evaluate_result(
+    scope: Scope,
+    form: Value,
+    demand: Demand,
+) -> LocalBoxFuture<'static, Outcome> {
+    if scope.cursor.is_some() {
+        return Box::pin(observation::occurrence(scope, form, demand));
+    }
+    plain(scope, form, demand)
+}
+
+fn plain(scope: Scope, form: Value, demand: Demand) -> LocalBoxFuture<'static, Outcome> {
     Box::pin(with_evaluation_depth(scope, move |scope| {
-        drive(scope, Step::Evaluate(form))
+        drive(scope, Step::Evaluate(form), demand)
     }))
 }
 
@@ -80,7 +95,7 @@ enum Step {
 // r[impl function.tail]
 // r[impl eval.tail-positions]
 // r[impl eval.fresh]
-async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
+async fn drive(mut scope: Scope, mut step: Step, demand: Demand) -> Outcome {
     // A tail call can discard its frame, keeping the original continuation's locals.
     let mut caller = None;
     let mut expansions = 0;
@@ -103,7 +118,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
             Step::Evaluate(Value::Symbol(name)) => {
                 let (mut scope, value) = scope.lookup(&name).await?;
                 let value = value.ok_or_else(|| format!("unbound symbol {name}"))?;
-                let value = resolve_external(&mut scope, value).await?;
+                let value = resolve_external(&mut scope, value, demand).await?;
                 (scope, Step::Return(value))
             }
             Step::Evaluate(Value::List(mut forms)) if !forms.is_empty() => {
@@ -131,7 +146,7 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                 }
             }
             Step::Evaluate(value) => {
-                let value = resolve_external(&mut scope, value).await?;
+                let value = resolve_external(&mut scope, value, demand).await?;
                 (scope, Step::Return(value))
             }
             Step::Call {
@@ -200,7 +215,9 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
                         _ => forms,
                     };
                     let (scope, value) = native(scope, forms).await?;
-                    if matches!(value, Value::Settling(..) | Value::Volatile(_)) {
+                    if demand == Demand::Ordinary
+                        && matches!(value, Value::Settling(..) | Value::Volatile(_))
+                    {
                         if let Some(cursor) = &scope.cursor
                             && !cursor.is_preview()
                         {
@@ -227,7 +244,10 @@ async fn drive(mut scope: Scope, mut step: Step) -> Outcome {
 // r[impl host.dereference]
 // r[impl eval.external-fault]
 // r[impl peek.observation]
-async fn resolve_external(scope: &mut Scope, value: Value) -> Result<Value, Fault> {
+async fn resolve_external(scope: &mut Scope, value: Value, demand: Demand) -> Result<Value, Fault> {
+    if demand == Demand::OuterHandle {
+        return Ok(value);
+    }
     match value {
         Value::Volatile(job) => job.read(scope).await,
         Value::Settling(_, source) => {

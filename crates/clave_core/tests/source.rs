@@ -254,3 +254,18 @@ fn restart_interrupts_pending_work_and_a_settled_snapshot_restores_the_value() {
         assert_eq!(settled.global("x"), Some(Value::num(3.)));
     });
 }
+
+#[test]
+fn loading_legacy_predicates_preserves_custom_names_and_later_gc() {
+    let host = clave_core::Scope::initial();
+    let legacy = "{bindings {type-of type-of clave/is-number 42 clave-gc-keep {}}}";
+    let root = clave_core::Scope::load_state(&host, legacy).unwrap();
+    assert_eq!(
+        root.global("clave/is-number"),
+        Some(clave_core::Value::num(42.0))
+    );
+    assert!(root.global("clave/is-external").is_some());
+    let (swept, _) = futures::executor::block_on(clave_core::eval::run(root, "(gc)")).unwrap();
+    let restored = clave_core::Scope::load_state(&host, &swept.write_state().unwrap()).unwrap();
+    assert!(restored.global("clave/is-external").is_none());
+}

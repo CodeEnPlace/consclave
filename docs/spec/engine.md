@@ -118,7 +118,7 @@ r[writer.layout]
 ## On-disk probe transactions
 
 r[cli.state]
-**Review.** Persist one writer expression for a map with the symbol key `bindings`. The bindings map contains exactly the committed root bindings. When loading older states, accept and discard the legacy `locks` list of symbols. Load named host handles from the host scope and restore the saved bindings as a complete root. A collected name stays absent on reload. An embedded host can use `Scope::write_state` and `Scope::load_state` for the same format.
+**Review.** Persist one writer expression for a map with the symbol key `bindings`. The bindings map contains exactly the committed root bindings. When loading older states, accept and discard the legacy `locks` list of symbols. Load named host handles from the host scope and restore the saved bindings as a complete root. A collected name stays absent on reload. **Review.** Writers mark the state envelope with `version 2`. On loading an unversioned root containing `type-of`, install any missing value predicates once and extend the standard GC core group if it retains `type-of`. Preserve custom bindings. Version 2 restores the exact saved bindings. An embedded host can use `Scope::write_state` and `Scope::load_state` for the same format.
 
 r[cli.commit]
 **Review.** Serialize probes on the same state path from read through commit using a stable sibling lock file. For a changed or newly created root, write the state to a temporary file in the destination directory and atomically replace the old file after serialization completes. **Review.** Offline probe updates share the server’s durable commit and backup policy. A one-shot probe drives its started work to completion before releasing the file lock and exiting.
@@ -251,3 +251,6 @@ Start the execution budget at Bash launch. The default is 10 seconds and the max
 r[hands.disconnect]
 On disconnect settle all outstanding invocations for that connection as disconnected with output received so far. Drop queued work and keep the hand available for reconnection. Never replay a command automatically.
 
+
+r[value.predicate-inspection]
+**Review.** Predicate argument inspection preserves the outer handle across symbol lookup and selection from a collection. Do not invoke a plain External resolver, wait for a pending invocation, or recursively settle a container to classify it. A settling source may supply its immediate sample. Unwrap source occurrence metadata for type checks. Evaluate computations needed to obtain the inspected operand once, observing ordinary effects and faults during their evaluation. Predicate calls are first-class natives, including through aliases and `apply`. Wrong arity faults.

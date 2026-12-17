@@ -865,14 +865,35 @@ impl Group {
     }
 }
 
+fn upgrade_legacy_predicates(values: &mut OrdMap<Value, Value>) {
+    let type_of = Value::sym("type-of");
+    if !values.contains_key(&type_of) {
+        return;
+    }
+    let mut added = Vec::new();
+    for (name, native) in builtins::predicate_bindings() {
+        let key = Value::sym(name);
+        if !values.contains_key(&key) {
+            values.insert(key.clone(), native);
+            added.push(key);
+        }
+    }
+    if let Some(Value::Map(keep)) = values.get_mut(&Value::sym(GC_REGISTRY))
+        && let Some(Value::List(core)) = keep.get_mut(&Value::String("core".into()))
+        && core.contains(&type_of)
+    {
+        core.extend(added);
+    }
+}
+
 impl Scope {
     /// Serialize the committed root bindings.
     // r[impl cli.state]
     pub fn write_state(&self) -> Result<String, Fault> {
-        let state = Value::Map(OrdMap::unit(
-            Value::sym("bindings"),
-            Value::Map(self.root.bindings.snapshot()),
-        ));
+        let state = Value::Map(im::ordmap! {
+            Value::sym("bindings") => Value::Map(self.root.bindings.snapshot()),
+            Value::sym("version") => Value::num(2.0)
+        });
         crate::write_source(&state)
     }
 
@@ -882,9 +903,14 @@ impl Scope {
         let Value::Map(mut state) = crate::load_source(host, source)? else {
             return Err("expected a state map".into());
         };
-        let Some(Value::Map(values)) = state.remove(&Value::sym("bindings")) else {
+        let Some(Value::Map(mut values)) = state.remove(&Value::sym("bindings")) else {
             return Err("expected a bindings map".into());
         };
+        match state.remove(&Value::sym("version")) {
+            None => upgrade_legacy_predicates(&mut values),
+            Some(version) if version == Value::num(2.0) => (),
+            Some(_) => return Err("unknown state version".into()),
+        }
         // Older roots carry a list of reserved binding names.
         if let Some(legacy) = state.remove(&Value::sym("locks"))
             && !matches!(legacy, Value::List(names) if names.iter().all(|v| matches!(v, Value::Symbol(_))))
