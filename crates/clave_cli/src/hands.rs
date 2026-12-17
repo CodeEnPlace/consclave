@@ -231,8 +231,11 @@ fn submit(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
             return Err("expected hand ID string, numeric timeout and Bash string".into());
         };
         let seconds = seconds.0;
-        if !(1.0..=300.0).contains(&seconds) || seconds.fract() != 0.0 {
-            return Err("timeout must be a whole number of seconds from 1 to 300".into());
+        let max = crate::hand_runner::MAX_TIMEOUT_SECONDS;
+        if !(1.0..=max as f64).contains(&seconds) || seconds.fract() != 0.0 {
+            return Err(format!(
+                "timeout must be a whole number of seconds from 1 to {max}"
+            ));
         }
         let value = scope
             .host_context::<Registry>()

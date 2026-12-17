@@ -11,6 +11,8 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, net::UnixStream, process::Command, time};
 
+pub(crate) const MAX_TIMEOUT_SECONDS: u64 = 8 * 60 * 60;
+
 struct Group(i32);
 
 impl Drop for Group {
@@ -67,8 +69,8 @@ pub async fn run(
     if !allowed.iter().any(|entry| entry == command) {
         return Err("command not approved on this hand".into());
     }
-    if !(1..=300).contains(&timeout) {
-        return Err("timeout must be 1..300 seconds".into());
+    if !(1..=MAX_TIMEOUT_SECONDS).contains(&timeout) {
+        return Err(format!("timeout must be 1..{MAX_TIMEOUT_SECONDS} seconds"));
     }
     let (reader, writer) = std::os::unix::net::UnixStream::pair().map_err(err)?;
     reader.set_nonblocking(true).map_err(err)?;
@@ -229,6 +231,12 @@ mod tests {
     #[tokio::test]
     async fn exact_source_merged_stream_and_timeout() {
         let source = "printf A; printf B >&2; exit 7";
+        assert!(
+            run(&[source.into()], source, 28_801, |_| Ok(()))
+                .await
+                .unwrap_err()
+                .contains("28800")
+        );
         let mut seen = String::new();
         assert_eq!(
             run(&[source.into()], source, 2, |s| {

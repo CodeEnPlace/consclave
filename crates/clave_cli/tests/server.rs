@@ -595,14 +595,15 @@ fn mismatched_and_mixed_tool_batches_do_not_block_an_independent_mind() {
 // r[verify hands.discovery] r[verify hands.registration] r[verify hands.bash]
 // r[verify hands.execution] r[verify hands.timeout] r[verify hands.disconnect]
 #[test]
-fn connected_hand_streams_times_out_and_runs_the_next_command() {
+fn connected_hand_overlaps_commands_and_preserves_independent_results() {
     let dir = tempfile::tempdir().unwrap();
     let (_core, peer) = start(&dir.path().join("state"));
     assert_eq!(success(run(&peer, "(keys hands)")).trim(), "()");
     let hand_dir = dir.path().join("hand");
     fs::create_dir(&hand_dir).unwrap();
-    let slow = "printf started; sleep 60";
-    let next = "printf second >&2; exit 7";
+    let slow =
+        "printf started; while [ ! -f sibling ]; do sleep 0.1; done; printf overlapped; sleep 60";
+    let next = "touch sibling; printf second >&2; exit 7";
     let mut hand = Server(
         Command::new(CLAVE)
             .current_dir(&hand_dir)
@@ -629,7 +630,7 @@ fn connected_hand_streams_times_out_and_runs_the_next_command() {
     success(run(&peer, "(let hand-id (first (keys hands)))"));
     let submit = format!(r#"(cond ((let pending (bash hand-id "{slow}" 6)) 'submitted))"#);
     assert_eq!(success(run(&peer, &submit)).trim(), "submitted");
-    let submit_next = format!(r#"(cond ((let queued (bash hand-id "{next}" 1)) 'queued))"#);
+    let submit_next = format!(r#"(cond ((let queued (bash hand-id "{next}" 28800)) 'queued))"#);
     assert_eq!(success(run(&peer, &submit_next)).trim(), "queued");
     let preview = success(run(&peer, "(peek pending)"));
     assert!(
@@ -638,7 +639,7 @@ fn connected_hand_streams_times_out_and_runs_the_next_command() {
     );
     let result = success(run(&peer, "pending"));
     assert!(
-        result.contains("status timeout") && result.contains("started"),
+        result.contains("status timeout") && result.contains("startedoverlapped"),
         "{result}"
     );
     let result = success(run(&peer, "queued"));

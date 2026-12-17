@@ -1,5 +1,6 @@
 use super::{identity, message};
 use crate::hands::{Job, Registry};
+use futures::{StreamExt, TryStreamExt, stream};
 use iroh::{
     Endpoint, EndpointId,
     endpoint::{Connection, RecvStream, SendStream, presets},
@@ -204,45 +205,15 @@ fn command_output(program: &str, args: &[&str]) -> Result<String, String> {
         .trim()
         .to_owned())
 }
-async fn session(
-    endpoint: &Endpoint,
-    core: EndpointId,
-    hostname: Option<&str>,
+async fn execute(
     allowed: &[String],
+    mut queue: mpsc::UnboundedReceiver<(u64, u64, String)>,
+    out: &mpsc::UnboundedSender<Frame>,
 ) -> Result<(), String> {
-    let conn = endpoint
-        .connect(identity::address(core), ALPN)
-        .await
-        .map_err(message)?;
-    let (mut tx, mut rx) = conn.open_bi().await.map_err(message)?;
-    let (out, mut replies) = mpsc::unbounded_channel::<Frame>();
-    let (jobs, mut queue) = mpsc::unbounded_channel();
-    let (peers, mut roster) = watch::channel(Peers::new());
-    let observe = async {
-        loop {
-            let (user, host, path) = metadata(hostname)?;
-            out.send(Frame::Hello { user, host, path })
-                .map_err(message)?;
-            tokio::time::sleep(HEARTBEAT).await;
-        }
-    };
-    let receive = async {
-        loop {
-            match read(&mut rx).await? {
-                Frame::Run {
-                    id,
-                    timeout,
-                    command,
-                } => jobs.send((id, timeout, command)).map_err(message)?,
-                Frame::Peers(p) => {
-                    peers.send_replace(p);
-                }
-                _ => return Err("unexpected core frame".into()),
-            }
-        }
-    };
-    let execute = async {
-        while let Some((id, timeout, command)) = queue.recv().await {
+    // Dropping this session drops every runner and its process-group guard.
+    stream::poll_fn(|cx| queue.poll_recv(cx))
+        .map(Ok)
+        .try_for_each_concurrent(None, |(id, timeout, command)| async move {
             let result = crate::hand_runner::run(allowed, &command, timeout, |delta| {
                 out.send(Frame::Output {
                     id,
@@ -266,8 +237,47 @@ async fn session(
                 code,
             })
             .map_err(message)?;
+            Ok(())
+        })
+        .await
+}
+
+async fn session(
+    endpoint: &Endpoint,
+    core: EndpointId,
+    hostname: Option<&str>,
+    allowed: &[String],
+) -> Result<(), String> {
+    let conn = endpoint
+        .connect(identity::address(core), ALPN)
+        .await
+        .map_err(message)?;
+    let (mut tx, mut rx) = conn.open_bi().await.map_err(message)?;
+    let (out, mut replies) = mpsc::unbounded_channel::<Frame>();
+    let (jobs, queue) = mpsc::unbounded_channel();
+    let (peers, mut roster) = watch::channel(Peers::new());
+    let observe = async {
+        loop {
+            let (user, host, path) = metadata(hostname)?;
+            out.send(Frame::Hello { user, host, path })
+                .map_err(message)?;
+            tokio::time::sleep(HEARTBEAT).await;
         }
-        Ok(())
+    };
+    let receive = async {
+        loop {
+            match read(&mut rx).await? {
+                Frame::Run {
+                    id,
+                    timeout,
+                    command,
+                } => jobs.send((id, timeout, command)).map_err(message)?,
+                Frame::Peers(p) => {
+                    peers.send_replace(p);
+                }
+                _ => return Err("unexpected core frame".into()),
+            }
+        }
     };
     let checks = async {
         let mut previous = Peers::new();
@@ -295,7 +305,7 @@ async fn session(
         }
         Ok(())
     };
-    tokio::select! {r=observe=>r,r=receive=>r,r=execute=>r,r=send=>r,r=checks=>r}
+    tokio::select! {r=observe=>r,r=receive=>r,r=execute(allowed, queue, &out)=>r,r=send=>r,r=checks=>r}
 }
 
 // r[impl hands.registration] r[impl hands.hostname]
@@ -328,6 +338,45 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // r[verify hands.disconnect]
+    #[tokio::test]
+    async fn cancelling_a_session_terminates_all_running_process_groups() {
+        let command = "sleep 60 & echo $$; wait";
+        let allowed = [command.to_owned()];
+        let (jobs, queue) = mpsc::unbounded_channel();
+        let (out, mut frames) = mpsc::unbounded_channel();
+        for id in 1..=2 {
+            jobs.send((id, 60, command.to_owned())).unwrap();
+        }
+        let mut pids = BTreeMap::new();
+        {
+            let runners = execute(&allowed, queue, &out);
+            let started = async {
+                while pids.len() < 2 {
+                    let Some(Frame::Output { id, delta }) = frames.recv().await else {
+                        panic!("expected output from running Bash")
+                    };
+                    pids.insert(id, delta.trim().parse::<i32>().unwrap());
+                }
+            };
+            tokio::select! {
+                result = runners => panic!("session ended early: {result:?}"),
+                result = tokio::time::timeout(Duration::from_secs(5), started) => result.unwrap(),
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for pid in pids.values() {
+                // Signal zero checks whether any process in the original group remains.
+                while unsafe { libc::kill(-pid, 0) } == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     // r[verify hands.registration]
     #[test]
     fn wire_preserves_metadata_and_stream_chunk_boundaries() {
