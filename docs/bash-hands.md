@@ -6,10 +6,11 @@ The CLI implements hands. The [language guide](spec/clave.md#running-a-mind) and
 
 - A hand is a long-running `clave hand --peer <core-peer-id>` process. It connects to the configured core over iroh and registers. The hand’s peer ID identifies it. The hand trusts that core, and callers admitted to the core can use its hands.
 - The host native is `(run-bash-on-hand hand-id timeout command)`. It takes one Bash source string. The Lisp helper `(bash hand-id command [timeout])` supplies the default timeout. Ordinary evaluation waits for the terminal result when demanded. An agent receives that result in its tool response.
-- The timeout starts when Bash launches. Queue time consumes none of the execution budget. The default is 10 seconds and the maximum is 300 seconds.
-- Each hand stays up indefinitely and runs one command at a time, FIFO by arrival at the core. Different hands can execute concurrently. Calls to an offline hand fail immediately. Each command gets a fresh Bash process in the hand’s startup directory. Files persist across commands. Shell variables, options, and changes to working directory last for that invocation. On timeout the hand terminates the current Bash process. Once Bash exits, the hand starts the next queued invocation, or waits for work if its queue is empty.
+- The Bash timeout starts at launch, defaults to 10 seconds in the wrapper, and accepts up to 8 hours. The mind tool has its own 300-second deadline. A published background job can outlive that deadline.
+- Each invocation starts independently in a fresh Bash process in the hand’s startup directory. Commands overlap on one hand and share its filesystem. Shell variables and working directory changes stay local to each process. Calls to an offline hand fail immediately.
+- The wrapper measures settled output in UTF-8 bytes. Above `bash/output-limit` (initially 131072), it stores the full map in a fresh global binding and returns `(error <symbol>)`.
 - The hand streams all combined stdout and stderr to the core without an output cap or truncation. While Bash runs, a preview yields `{status running output "..."}`. A normal exit yields a value such as `{status exited exit_code 1 output "..."}`. Nonzero exit is a process outcome. Timeout yields `{status timeout output "..."}`. Losing the connection yields `{status disconnected output "..."}` with the output received by the core. Both omit `exit_code`.
-- On disconnect the core errors all outstanding calls. The hand discards its queue and waits for reconnection before accepting fresh commands. On connection loss, the hand drops the current runner and terminates its invocation process group. A reconnect starts a new session.
+- On disconnect the core errors all outstanding calls. The hand terminates its active invocation process groups and waits for reconnection. A reconnect starts a new session.
 
 ## Discovering hands
 

@@ -179,6 +179,9 @@ Commit each new call with `status queued`. Before dispatch, durably change it to
 
 **Review.** A recovered running claim settles to an interruption error without rerunning effects. This covers a crash immediately after claiming, including legacy `tool_start` and `tool_wait` claims. Resume eligible queued calls after their authorized handoff. Respect caller permissions and concurrent edits at every publication. Complete only the surviving claim. A storage failure stops the server before it dispatches another call.
 
+r[minds.tool-deadline]
+Each dispatched mind tool invocation has its own 300-second wall-clock deadline covering Lisp execution and final settlement. Exclude time waiting for dispatch. On expiry complete the surviving claim with a terminal timeout error and continue the batch. Preserve already published bindings and outstanding hand processes. A late completion cannot overwrite the tool error. Independent background work can still settle a saved binding. Ordinary probe and run evaluations retain their existing lifetime.
+
 r[minds.remote]
 **Review.** Dispatch `openai` (alias `oai`) to OpenAI Responses, `anthropic` to Anthropic Messages, and `moonshot` to Moonshot Chat Completions. Read `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `MOONSHOT_API_KEY` from the server environment. Send credentials only to the selected service. A new mind accepts model and provider in that order. Preserve the startup prefix, provider call IDs, ordered tool requests and results, and provider-specific continuation data across durable checkpoints. Other providers receive portable conversation events when a mind switches provider. Record reported token counts and omit unreported prices. Missing credentials, transport faults, HTTP errors, and malformed responses finish the affected turn with `provider_error`. A fresh user statement can open another turn.
 
@@ -243,13 +246,13 @@ r[hands.hostname]
 **Review.** When a distinct hand joins or changes its advertised hostname, other connected hands attempt a bounded peer reachability check using that hostname. New hands also check existing peers. Scope checks to the registered peers. Report the observer, target, hostname and outcome. A successful ping records reachability from that observer. A failed check leaves the iroh registration intact.
 
 r[hands.execution]
-Each hand persists across command exits and processes its queue FIFO by arrival at the core. Separate hands can run concurrently. An offline hand fails immediately. Each invocation starts a fresh Bash process in the hand’s working directory. The hand executes commands enabled by its local operator. **Review.** Command approval uses exact source strings configured at hand startup.
+Launch each arriving invocation independently. Calls on the same hand can overlap and finish in any order. Route every output chunk and completion by invocation ID. An offline hand fails immediately. Each invocation starts a fresh Bash process in the hand’s working directory. The hand executes commands enabled by its local operator. **Review.** Command approval uses exact source strings configured at hand startup.
 
 r[hands.timeout]
-Start the execution budget at Bash launch. The default is 10 seconds and the maximum is 300. On expiry terminate the invocation, reap Bash, then start the next queued invocation. Keep the hand running. Collect all combined stdout and stderr without truncation.
+Start each execution budget at Bash launch. Accept whole seconds from 1 through 28,800. The wrapper default is 10 seconds. On expiry terminate that process group and reap its Bash process. Sibling invocations continue. Keep the hand running. Collect all combined stdout and stderr without truncation.
 
 r[hands.disconnect]
-On disconnect settle all outstanding invocations for that connection as disconnected with output received so far. Drop queued work and keep the hand available for reconnection. Never replay a command automatically.
+On disconnect settle all outstanding invocations for that connection as disconnected with output received so far. Terminate all active process groups for the lost connection and keep the hand available for reconnection. Never replay a command automatically.
 
 
 r[value.predicate-inspection]
