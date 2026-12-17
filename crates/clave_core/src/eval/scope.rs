@@ -250,6 +250,18 @@ impl Scope {
             .is_some_and(|cursor| cursor.is_preview())
     }
 
+    /// Evaluate against this immutable snapshot without publishing speculative writes to its host.
+    pub fn isolated(&self) -> Self {
+        let mut scope = self.clone();
+        scope.driver = None;
+        scope.updates = None;
+        scope.current_root = None;
+        scope.waiting = None;
+        scope.registry = Default::default();
+        scope.cursor = None;
+        scope
+    }
+
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
         self.driver = Some(driver);
         self

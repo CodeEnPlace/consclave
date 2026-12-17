@@ -43,7 +43,7 @@ pub(super) const CLAVE: ToolDefinition = ToolDefinition {
 };
 
 // r[impl minds.history-authority] r[impl minds.history-edit]
-fn tool_updates(
+pub(super) fn tool_updates(
     owner: &Value,
     latest: &Scope,
     before: &Scope,

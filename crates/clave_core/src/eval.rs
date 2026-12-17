@@ -29,7 +29,11 @@ fn fresh_id() -> u64 {
 }
 
 pub async fn run(scope: Scope, source: &str) -> Outcome {
-    let form = crate::read(source)?;
+    run_form(scope, crate::read(source)?).await
+}
+
+/// Evaluate a constructed form with the same settlement and write collection as a source submission.
+pub async fn run_form(scope: Scope, form: Value) -> Outcome {
     volatile::terminal(scope, form, submit).await
 }
 
