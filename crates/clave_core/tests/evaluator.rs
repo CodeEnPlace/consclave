@@ -567,3 +567,48 @@ fn queries_reject_reached_writes_and_allow_pure_lexical_calculations() {
         assert!(scope.global("n").is_none());
     });
 }
+
+// r[verify query.read-only]
+#[test]
+fn query_permissions_follow_the_callback_through_aliases() {
+    use clave_core::{Scope, Value, eval, read};
+    use std::rc::Rc;
+    futures::executor::block_on(async {
+        let blocked = Value::Native("effect".into(), |_, _| panic!("opaque callback ran"));
+        let denied = Value::External("denied".into(), Rc::new(|_| panic!("opaque resolver ran")));
+        let readable = Value::External(
+            "reader".into(),
+            Rc::new(|_| Box::pin(async { Ok(Value::num(7.)) })),
+        );
+        let scope = Scope::initial()
+            .with_query_external("reader", readable.clone())
+            .unwrap()
+            .with_binding("copy", readable)
+            .unwrap()
+            .with_binding("denied", denied)
+            .unwrap()
+            .with_binding("effect", blocked)
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let alias effect write (macro () '(let x 1)))")
+            .await
+            .unwrap();
+        for form in [
+            "(write)",
+            "(alias)",
+            "(apply alias ())",
+            "(peek (alias))",
+            "denied",
+        ] {
+            assert!(
+                eval::query(scope.clone(), read(form).unwrap())
+                    .await
+                    .is_err(),
+                "{form}"
+            );
+        }
+        assert_eq!(
+            eval::query(scope, read("copy").unwrap()).await.unwrap(),
+            Value::num(7.)
+        );
+    });
+}
