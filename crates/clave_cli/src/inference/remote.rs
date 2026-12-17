@@ -49,7 +49,7 @@ impl Provider {
         let mut messages = Vec::new();
         let mut system = Vec::new();
         let mut history = Vec::new();
-        for &message in &request.messages {
+        for (index, &message) in request.messages.iter().enumerate() {
             if let Message::Replay {
                 provider, count, ..
             } = message
@@ -63,19 +63,20 @@ impl Provider {
                     .ok_or("invalid provider replay")?;
                 if !history[start..]
                     .iter()
-                    .all(|m| matches!(m, Message::Text("assistant", _) | Message::Call(_)))
+                    .all(|(_, m)| matches!(m, Message::Text("assistant", _) | Message::Call(_)))
                 {
                     return Err("invalid provider replay range".into());
                 }
                 history.truncate(start);
             }
-            history.push(message);
+            history.push((index, message));
         }
-        for message in history {
+        for (index, message) in history {
             match message {
-                Message::Replay { data, .. } => {
-                    let items: Vec<Json> =
+                Message::Replay { data, count, .. } => {
+                    let mut items: Vec<Json> =
                         serde_json::from_str(data).map_err(|_| "invalid provider replay")?;
+                    self.revise_replay(&mut items, &request.messages[index - count..index]);
                     messages.extend(items);
                 }
                 Message::Text("system", text) if self == Self::Anthropic => system.push(text),
@@ -151,6 +152,93 @@ impl Provider {
         }
         body["model"] = json!(request.model);
         Ok(body)
+    }
+
+    // r[impl minds.history-authority]
+    fn revise_replay(self, items: &mut Vec<Json>, canonical: &[Message<'_>]) {
+        let revised = canonical
+            .iter()
+            .filter_map(|m| match m {
+                Message::Text("assistant", text) => Some(*text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self == Self::Moonshot {
+            if let Some(msg) = items.iter_mut().find(|m| m["role"] == "assistant")
+                && msg["content"].as_str().unwrap_or_default() != revised
+            {
+                msg["content"] = if revised.is_empty() {
+                    Json::Null
+                } else {
+                    json!(revised)
+                };
+            }
+            return;
+        }
+        let kind = if self == Self::Anthropic {
+            "text"
+        } else {
+            "output_text"
+        };
+        let original = items
+            .iter()
+            .filter(|msg| msg["role"] == "assistant" || msg["type"] == "message")
+            .filter_map(|msg| msg["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == kind)
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if original == revised {
+            return;
+        }
+        let mut replacement = (!revised.is_empty()).then(|| {
+            if self == Self::Anthropic {
+                json!({"type":"text","text":revised})
+            } else {
+                json!({"type":"output_text","text":revised,"annotations":[]})
+            }
+        });
+        for msg in items
+            .iter_mut()
+            .filter(|m| m["role"] == "assistant" || m["type"] == "message")
+        {
+            if let Some(blocks) = msg["content"].as_array_mut() {
+                blocks.retain_mut(|block| {
+                    if block["type"] != kind {
+                        return true;
+                    }
+                    if let Some(new) = replacement.take() {
+                        *block = new;
+                        true
+                    } else {
+                        false
+                    }
+                });
+            }
+        }
+        if let Some(block) = replacement {
+            if self == Self::Anthropic {
+                if let Some(blocks) = items.first_mut().and_then(|m| m["content"].as_array_mut()) {
+                    let pos = blocks
+                        .iter()
+                        .position(|b| b["type"] == "tool_use")
+                        .unwrap_or(blocks.len());
+                    blocks.insert(pos, block);
+                }
+            } else {
+                let pos = items
+                    .iter()
+                    .position(|m| m["type"] == "function_call")
+                    .unwrap_or(items.len());
+                items.insert(pos, json!({"role":"assistant","content":revised}));
+            }
+        }
+        items.retain(|m| {
+            !m["content"].as_array().is_some_and(Vec::is_empty)
+                || (m["role"] != "assistant" && m["type"] != "message")
+        });
     }
 
     fn response(self, data: &Json) -> Result<Response, String> {
@@ -395,6 +483,42 @@ mod tests {
         let reply = Provider::OpenAi.response(&incomplete).unwrap();
         assert_eq!(reply.reason, "max_tokens");
         assert!(reply.calls.is_empty());
+    }
+
+    // r[verify minds.history-authority]
+    #[test]
+    fn revised_and_deleted_text_supersedes_wire_replay() {
+        for (provider, data) in [
+            (
+                Provider::Anthropic,
+                json!([{"role":"assistant","content":[{"type":"thinking","signature":"opaque"},{"type":"text","text":"original"},{"type":"tool_use","id":"call1"}]}]),
+            ),
+            (
+                Provider::OpenAi,
+                json!([{"type":"reasoning","encrypted_content":"opaque"},{"type":"message","content":[{"type":"output_text","text":"original"}]},{"type":"function_call","id":"call1"}]),
+            ),
+            (
+                Provider::Moonshot,
+                json!([{"role":"assistant","reasoning_content":"opaque","content":"original","tool_calls":[{"id":"call1"}]}]),
+            ),
+        ] {
+            let raw = data.to_string();
+            for revised in [Some("corrected"), None] {
+                let mut request = Request::new(&Turn::default(), "policy", "");
+                if let Some(text) = revised {
+                    request.messages.push(Message::Text("assistant", text));
+                }
+                request.messages.push(Message::Replay {
+                    provider: provider.name(),
+                    data: &raw,
+                    count: usize::from(revised.is_some()),
+                });
+                let body = provider.body(&request).unwrap().to_string();
+                assert!(!body.contains("original"));
+                assert!(body.contains("opaque") && body.contains("call1"));
+                assert_eq!(body.contains("corrected"), revised.is_some());
+            }
+        }
     }
 
     // r[verify minds.remote]
