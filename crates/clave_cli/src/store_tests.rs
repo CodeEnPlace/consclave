@@ -897,3 +897,117 @@ async fn legacy_wait_claim_is_interrupted_and_next_split_call_runs() {
     assert!(history.contains("tool evaluation interrupted by restart"));
     assert!(history.contains("reason end_turn"));
 }
+
+// r[verify minds.tool-deadline]
+#[tokio::test]
+async fn tool_deadline_ends_a_cpu_loop_and_dispatches_the_next_call() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state")).await.unwrap();
+    store
+        .eval("(let spin (fn () (spin)) id (mind/new \"tool\"))")
+        .await
+        .unwrap();
+    let batch = r#"(calls "(cond ((let uncommitted 1) (spin)))" "(+ 1 2)")"#;
+    store
+        .eval(&format!(
+            "(mind/send id {})",
+            print(&Value::String(batch.into()))
+        ))
+        .await
+        .unwrap();
+    crate::inference::TEST_TOOL_BUDGET
+        .scope(
+            std::time::Duration::from_millis(75),
+            store.infer_until_idle(),
+        )
+        .await
+        .unwrap();
+    let history = store.eval("(get minds id)").await.unwrap();
+    assert!(history.contains("tool evaluation timed out"), "{history}");
+    assert!(history.contains("result 3"), "{history}");
+    assert!(store.eval("uncommitted").await.is_err());
+}
+
+// r[verify minds.tool-deadline]
+#[tokio::test]
+async fn tool_deadline_preserves_a_published_job_after_timing_out() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state")).await.unwrap();
+    store.eval("(let id (mind/new \"tool\"))").await.unwrap();
+    store
+        .eval(r#"(mind/send id "(cond ((let saved job) saved))")"#)
+        .await
+        .unwrap();
+    let publisher = eval::Publisher::new(Value::num(4.0));
+    store
+        .save(
+            store
+                .root()
+                .clone()
+                .with_binding("job", publisher.value())
+                .unwrap(),
+        )
+        .unwrap();
+    crate::inference::TEST_TOOL_BUDGET
+        .scope(
+            std::time::Duration::from_millis(75),
+            store.infer_until_idle(),
+        )
+        .await
+        .unwrap();
+    let history = store.eval("(get minds id)").await.unwrap();
+    assert!(history.contains("tool evaluation timed out"), "{history}");
+    assert_eq!(store.eval("(peek saved)").await.unwrap(), "4");
+    publisher.finish(Value::num(5.0));
+    assert_eq!(store.eval("saved").await.unwrap(), "5");
+    assert_eq!(store.eval("(get minds id)").await.unwrap(), history);
+}
+
+// r[verify minds.tool-deadline]
+#[tokio::test]
+async fn driven_timeout_stops_the_tool_body_but_keeps_bound_jobs() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state")).await.unwrap();
+    store.eval("(let id (mind/new \"tool\"))").await.unwrap();
+    store.eval(r#"(mind/send id "(cond ((let saved (+ job 1)) (cond (job (cond ((let leaked 42) leaked))))))")"#).await.unwrap();
+    let publisher = eval::Publisher::new(Value::num(4.0));
+    store
+        .save(
+            store
+                .root()
+                .clone()
+                .with_binding("job", publisher.value())
+                .unwrap(),
+        )
+        .unwrap();
+    let (store, mut jobs) = store.driven();
+    crate::inference::TEST_TOOL_BUDGET
+        .scope(std::time::Duration::from_millis(75), async {
+            loop {
+                let root = store.borrow().root().clone();
+                let Some(next) =
+                    crate::inference::next(&root, |root| store.borrow_mut().save(root))
+                        .await
+                        .unwrap()
+                else {
+                    break;
+                };
+                store.borrow_mut().save(next).unwrap();
+            }
+        })
+        .await;
+    publisher.finish(Value::num(5.0));
+    while let Ok(job) = jobs.try_recv() {
+        job.await;
+    }
+    let mut store = std::rc::Rc::try_unwrap(store).ok().unwrap().into_inner();
+    assert_eq!(store.eval("saved").await.unwrap(), "6");
+    assert!(store.eval("leaked").await.is_err());
+    assert!(
+        store
+            .eval("(get minds id)")
+            .await
+            .unwrap()
+            .contains("tool evaluation timed out")
+    );
+}

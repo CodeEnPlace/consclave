@@ -1,7 +1,7 @@
 //! Persistent evaluation with a trampoline for calls in tail position.
 
 mod observation;
-pub use observation::{inspect, recorded, submit_recorded};
+pub use observation::{inspect, recorded, submit_recorded, submit_recorded_cancellable};
 mod volatile;
 pub use volatile::{Invocation, Publisher, settle, submit};
 mod forms;
@@ -99,7 +99,22 @@ async fn drive(mut scope: Scope, mut step: Step, demand: Demand) -> Outcome {
     // A tail call can discard its frame, keeping the original continuation's locals.
     let mut caller = None;
     let mut expansions = 0;
+    let mut quantum = 0u8;
     loop {
+        // Let the host poll deadlines even when a tail loop never reads an External.
+        quantum = quantum.wrapping_add(1);
+        if quantum == 0 {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if std::mem::replace(&mut yielded, true) {
+                    std::task::Poll::Ready(())
+                } else {
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
         if let Step::Evaluate(Value::Source(form)) = step {
             step = Step::Evaluate(form.value.clone().into_datum());
         }

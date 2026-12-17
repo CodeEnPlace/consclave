@@ -2,6 +2,23 @@
 use super::{Map, Message, Turn, event, map, string, text};
 use clave_core::{Scope, Value, eval, write_source};
 use im::Vector;
+use std::time::{Duration, Instant};
+
+const TOOL_BUDGET: Duration = Duration::from_secs(300);
+
+// r[impl minds.tool-deadline]
+async fn bounded<T>(
+    until: Instant,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let remaining = until.saturating_duration_since(Instant::now());
+    let timer = futures_timer::Delay::new(remaining);
+    futures::pin_mut!(timer, work);
+    match futures::future::select(timer, work).await {
+        futures::future::Either::Right((result, _)) if Instant::now() < until => result,
+        _ => Err("tool evaluation timed out".into()),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Call<'a> {
@@ -156,6 +173,11 @@ pub(super) async fn execute(
     let mut scope = scope.clone();
     let inline = data.contains_key(&Value::sym("status"));
     let mut original_claim = claim(events, call.id);
+    let budget = TOOL_BUDGET;
+    #[cfg(test)]
+    let budget = super::TEST_TOOL_BUDGET.try_with(|d| *d).unwrap_or(budget);
+    let mut deadline = Instant::now() + budget;
+    let (stop, cancellation) = futures::future::AbortHandle::new_pair();
     let evaluation = if call.started {
         Err("tool evaluation interrupted by restart".to_owned())
     } else {
@@ -195,6 +217,7 @@ pub(super) async fn execute(
         )?;
         // A restart after this commit must never repeat an effect, even before its first suspension.
         save(scope.clone())?;
+        deadline = Instant::now() + budget;
         match source {
             Ok(source) => {
                 let owner = mind_id.clone();
@@ -209,7 +232,11 @@ pub(super) async fn execute(
                         saved_claim.as_ref().map(|event| (call_id.as_str(), event)),
                     )
                 });
-                eval::submit_recorded(guarded, source).await
+                bounded(
+                    deadline,
+                    eval::submit_recorded_cancellable(guarded, source, cancellation),
+                )
+                .await
             }
             Err(reason) => Err(reason),
         }
@@ -221,7 +248,7 @@ pub(super) async fn execute(
             Err(reason) => Err(reason),
             Ok(candidate) => {
                 root = candidate;
-                let mut terminal = eval::settle(value.clone());
+                let mut terminal = Box::pin(bounded(deadline, eval::settle(value.clone())));
                 match futures::poll!(&mut terminal) {
                     std::task::Poll::Ready(result) => result,
                     std::task::Poll::Pending => {
@@ -259,6 +286,7 @@ pub(super) async fn execute(
         },
         Err(reason) => Err(reason),
     };
+    stop.abort();
     let (status, output) = match output {
         Ok(value) => ("ok", value),
         Err(reason) => {
