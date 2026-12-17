@@ -321,7 +321,9 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
     assert_eq!(success(run(&peer, "x")), "2\n");
     let history = success(run(&peer, "(get minds id)"));
     assert_eq!(history.matches(" tool_call ").count(), 4);
-    assert_eq!(history.matches(" tool_result ").count(), 4);
+    assert!(!history.contains(" tool_result ") && !history.contains(" tool_start "));
+    let results = "(map (fn (e) (get-or (get-or e 3 {}) 'result false)) (filter (fn (e) (= (get-or e 2 ()) 'tool_call)) (get-or minds id ())))";
+    assert_eq!(success(run(&peer, results)).trim(), "(1 1 2 2)");
     assert!(history.contains("text \"1 1 2 2\""));
     // r[verify observation.history] r[verify peek.source]
     let selector = "(do (let history (get-or minds id '()) calls (filter (fn (event) (= (get-or event 2 ()) 'tool_call)) history) payload (get-or (first calls) 3 {})) (get-or payload 'source ()))";
@@ -339,7 +341,7 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
     assert_eq!(success(run(&peer, "(get minds id)")), history);
     success(run(&peer, r#"(mind/send id "x")"#));
     let second = success(run(&peer, "(get minds id)"));
-    assert_eq!(second.matches(" tool_result ").count(), 5);
+    assert_eq!(second.matches(" tool_call ").count(), 5);
     assert!(second.contains("text \"1 1 2 2\""));
 }
 
@@ -366,7 +368,7 @@ fn live_provider(provider: &str, model: &str) {
     }
     let call = history.find(" tool_call ").expect("missing tool call");
     let result = history[call..]
-        .find(" tool_result ")
+        .find(" result ")
         .expect("missing tool result")
         + call;
     let reply = &history[result..];
@@ -682,7 +684,7 @@ fn tool_can_revise_its_history_and_cannot_delete_an_idle_sibling() {
     let read_text = "(get-or (get-or (get-or (get-or minds own ()) 2 ()) 3 {}) 'text false)";
     assert_eq!(success(run(&peer, read_text)).trim(), r#""corrected""#);
     let history = success(run(&peer, "(get minds own)"));
-    assert_eq!(history.matches(" tool_result ").count(), 3);
+    assert_eq!(history.matches(" tool_call ").count(), 3);
     assert_eq!(history.matches("status error").count(), 1);
     assert!(history.contains("reason end_turn"));
     assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
