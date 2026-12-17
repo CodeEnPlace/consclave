@@ -1,4 +1,4 @@
-//! A request batch is committed before evaluation. The result event and the expression's root share one commit.
+//! A request batch is committed before evaluation. The terminal result and the expression's root share one commit.
 use super::{Map, Message, Turn, event, map, string, text};
 use clave_core::{Scope, Value, eval, write_source};
 use im::Vector;
@@ -53,7 +53,7 @@ fn tool_updates(
         super::ready_minds(latest).ok_or("minds registry replaced during tool execution")?;
     if old.get(owner) != next.get(owner) {
         if old.get(owner) != current.get(owner) || expected_claim.is_some_and(|(id, expected)| {
-            !matches!(current.get(owner).map(Value::datum), Some(Value::List(history)) if claim(history, id) == Some(expected))
+            !matches!(current.get(owner).map(Value::datum), Some(Value::List(history)) if claim(history, id).as_ref() == Some(expected))
         }) {
             return Err("tool history replaced during evaluation".into());
         }
@@ -69,20 +69,67 @@ fn tool_updates(
     merged.with_binding("minds", Value::Map(current))
 }
 
-fn claim<'a>(history: &'a Vector<Value>, call_id: &str) -> Option<&'a Value> {
-    history.iter().rev().find(|event| {
+// The live result is installed after the durable claim. It is not part of claim identity.
+fn claim(history: &Vector<Value>, call_id: &str) -> Option<Value> {
+    history.iter().rev().find_map(|event| {
         let Value::List(fields) = event.datum() else {
-            return false;
+            return None;
         };
-        matches!(
-            fields.get(2).and_then(super::symbol),
-            Some("tool_start" | "tool_wait")
-        ) && matches!(fields.get(3).map(Value::datum), Some(Value::Map(data))
-                if data.get(&Value::sym("call_id")).and_then(text) == Some(call_id))
+        let Value::Map(data) = fields.get(3)?.datum() else {
+            return None;
+        };
+        match fields.get(2).and_then(super::symbol)? {
+            "tool_call"
+                if fields.front().and_then(text) == Some(call_id)
+                    && data.get(&Value::sym("status")).and_then(super::symbol)
+                        == Some("running") =>
+            {
+                Some(Value::List(
+                    fields
+                        .update(3, Value::Map(data.without(&Value::sym("result"))))
+                        .into(),
+                ))
+            }
+            "tool_start" | "tool_wait"
+                if data.get(&Value::sym("call_id")).and_then(text) == Some(call_id) =>
+            {
+                Some(event.clone())
+            }
+            _ => None,
+        }
     })
 }
 
-// r[impl minds.tool]
+fn amend(
+    history: &mut Vector<Value>,
+    index: usize,
+    status: &str,
+    result: Option<Value>,
+) -> Result<(), String> {
+    let Value::List(fields) = history[index].datum() else {
+        return Err("invalid tool entry".into());
+    };
+    let Some(Value::Map(data)) = fields.get(3).map(Value::datum) else {
+        return Err("invalid tool payload".into());
+    };
+    let mut data = data.update(Value::sym("status"), Value::sym(status));
+    if let Some(value) = result {
+        data.insert(Value::sym("result"), value);
+    }
+    history.set(
+        index,
+        Value::List(fields.update(3, Value::Map(data)).into()),
+    );
+    Ok(())
+}
+
+fn position(history: &Vector<Value>, id: &str) -> Option<usize> {
+    history
+        .iter()
+        .position(|e| matches!(e.datum(), Value::List(f) if f.front().and_then(text)==Some(id)))
+}
+
+// r[impl minds.tool] r[impl minds.tool-entry] r[impl minds.tool-lifecycle]
 pub(super) async fn execute(
     scope: &Scope,
     mind_id: &Value,
@@ -107,7 +154,8 @@ pub(super) async fn execute(
         return Err("invalid pending invocation".into());
     };
     let mut scope = scope.clone();
-    let mut original_claim = claim(events, call.id).cloned();
+    let inline = data.contains_key(&Value::sym("status"));
+    let mut original_claim = claim(events, call.id);
     let evaluation = if call.started {
         Err("tool evaluation interrupted by restart".to_owned())
     } else {
@@ -126,14 +174,18 @@ pub(super) async fn execute(
                 source
             }),
         };
-        let mut turn = Turn::read(events).ok_or("invalid pending turn")?;
-        turn.ids.insert(result_id.to_owned());
-        history.push_back(event(
-            &turn.fresh_id(),
-            "tool_start",
-            map([("call_id", string(call.id))]),
-        ));
-        original_claim = history.back().cloned();
+        if inline {
+            amend(&mut history, index, "running", None)?;
+        } else {
+            let mut turn = Turn::read(events).ok_or("invalid pending turn")?;
+            turn.ids.insert(result_id.to_owned());
+            history.push_back(event(
+                &turn.fresh_id(),
+                "tool_start",
+                map([("call_id", string(call.id))]),
+            ));
+        }
+        original_claim = claim(&history, call.id);
         let Some(minds) = super::ready_minds(&scope) else {
             return Err("lost pending tool history".into());
         };
@@ -169,10 +221,25 @@ pub(super) async fn execute(
             Err(reason) => Err(reason),
             Ok(candidate) => {
                 root = candidate;
-                let mut terminal = eval::settle(value);
+                let mut terminal = eval::settle(value.clone());
                 let result = match futures::poll!(&mut terminal) {
                     std::task::Poll::Ready(result) => result,
                     std::task::Poll::Pending => {
+                        if inline
+                            && let Some(minds) = super::ready_minds(&root)
+                            && let Some(Value::List(history)) = minds.get(mind_id).map(Value::datum)
+                            && claim(history, call.id) == original_claim
+                            && let Some(pos) = position(history, call.id)
+                        {
+                            let mut live_history = history.clone();
+                            amend(&mut live_history, pos, "running", Some(value))?;
+                            root = root.with_binding(
+                                "minds",
+                                Value::Map(
+                                    minds.update(mind_id.clone(), Value::List(live_history)),
+                                ),
+                            )?;
+                        }
                         if !root.same_root(&scope) {
                             save(root.clone())?;
                         }
@@ -188,18 +255,18 @@ pub(super) async fn execute(
                         result
                     }
                 };
-                result.and_then(|v| write_source(&v))
+                result
             }
         },
         Err(reason) => Err(reason),
     };
     let (status, output) = match output {
-        Ok(text) => ("ok", text),
+        Ok(value) => ("ok", value),
         Err(reason) => {
             if !published {
                 root = scope.clone();
             }
-            ("error", reason)
+            ("error", Value::String(reason))
         }
     };
     let Some(minds) = super::ready_minds(&root) else {
@@ -212,22 +279,31 @@ pub(super) async fn execute(
         started: true,
         ..call
     };
-    if original_claim.as_ref() != claim(current, call.id)
+    if original_claim != claim(current, call.id)
         || !Turn::read(current).is_some_and(|turn| turn.calls.front() == Some(&expected))
     {
         return Ok(root);
     }
     let mut history = current.clone();
-    history.push_back(event(
-        result_id,
-        "tool_result",
-        map([
-            ("request_id", string(call.request_id)),
-            ("call_id", string(call.id)),
-            ("status", Value::sym(status)),
-            ("output", Value::String(output)),
-        ]),
-    ));
+    if inline {
+        let pos = position(&history, call.id).ok_or("missing running invocation")?;
+        amend(&mut history, pos, status, Some(output))?;
+    } else {
+        let output = match output {
+            Value::String(reason) if status == "error" => reason,
+            value => write_source(&value)?,
+        };
+        history.push_back(event(
+            result_id,
+            "tool_result",
+            map([
+                ("request_id", string(call.request_id)),
+                ("call_id", string(call.id)),
+                ("status", Value::sym(status)),
+                ("output", Value::String(output)),
+            ]),
+        ));
+    }
     root.with_binding(
         "minds",
         Value::Map(minds.update(mind_id.clone(), Value::List(history))),
