@@ -43,10 +43,8 @@ impl SpecialForm {
                 let (_, source) =
                     super::observation::inspect(scope.clone(), unary("peek", forms)?).await?;
                 let result = super::observation::peek(&scope, &source).await?;
-                Ok((
-                    scope,
-                    Step::Return(Box::pin(super::volatile::sample(result)).await?),
-                ))
+                let sample = Box::pin(super::volatile::sample(result, scope.read_only)).await?;
+                Ok((scope, Step::Return(sample)))
             }
             Self::RestoreValue => {
                 let value = super::source::restore(&scope, forms)?;

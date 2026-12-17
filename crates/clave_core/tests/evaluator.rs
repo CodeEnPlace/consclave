@@ -612,3 +612,37 @@ fn query_permissions_follow_the_callback_through_aliases() {
         );
     });
 }
+
+// r[verify query.read-only]
+#[test]
+fn query_checks_resumed_read_only_initializers_and_recorded_previews() {
+    use clave_core::{Scope, Value, eval, read};
+    use futures::FutureExt;
+    futures::executor::block_on(async {
+        let gate = eval::Publisher::new(Value::sym("true"));
+        let scope = Scope::initial()
+            .with_binding("gate", gate.value())
+            .unwrap()
+            .with_binding(
+                "effect",
+                Value::Native("effect".into(), |_, _| panic!("unexpected effect")),
+            )
+            .unwrap();
+        let (scope, _) = eval::submit(scope, read("(let job (cond (gate (effect))))").unwrap())
+            .await
+            .unwrap();
+        assert!(
+            eval::query(scope.clone(), read("(peek job)").unwrap())
+                .await
+                .is_err()
+        );
+        let read = eval::query(
+            scope,
+            read("((fn () (let ignored (cond (gate (effect)))) 1))").unwrap(),
+        );
+        futures::pin_mut!(read);
+        assert!(read.as_mut().now_or_never().is_none());
+        gate.finish(Value::sym("true"));
+        assert!(read.await.is_err());
+    });
+}

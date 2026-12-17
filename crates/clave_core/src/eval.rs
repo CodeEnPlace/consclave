@@ -33,7 +33,8 @@ pub async fn query(root: Scope, form: Value) -> Result<Value, Fault> {
     let mut scope = root.isolated();
     scope.registry = root.registry;
     scope.read_only = true;
-    run_form(scope, form).await.map(|(_, value)| value)
+    let (_, value) = evaluate(scope, form).await?;
+    settle(value).await
 }
 
 pub async fn run(scope: Scope, source: &str) -> Outcome {

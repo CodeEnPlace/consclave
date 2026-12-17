@@ -191,6 +191,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value, demand: super::Dem
     if let Some((saved, value)) = complete {
         if let Some(mut saved) = saved {
             saved.registry = scope.registry.clone();
+            saved.read_only |= scope.read_only;
             saved.cursor = scope.cursor;
             scope = saved;
         }
@@ -205,8 +206,10 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value, demand: super::Dem
     if cursor.is_preview()
         && let Some(checkpoint) = cursor.node.checkpoint.borrow().clone()
     {
+        let read_only = scope.read_only;
         let registry = scope.registry;
         scope = checkpoint.scope;
+        scope.read_only |= read_only;
         scope.registry = registry;
         caller = checkpoint.caller;
         actual_form = checkpoint.form;
@@ -426,10 +429,11 @@ pub(super) async fn peek(scope: &Scope, source: &Value) -> Result<Value, Fault> 
     };
     let Some((mut entry, node)) = active else {
         return match completion.await? {
-            Value::Volatile(job) => job.sample().await,
+            Value::Volatile(job) => job.sample(scope.read_only).await,
             value => Ok(value),
         };
     };
+    entry.read_only |= scope.read_only;
     entry.registry = scope.registry.clone();
     entry.evaluation_depth = scope.evaluation_depth;
     entry.cursor = Some(Cursor::new(node, true));

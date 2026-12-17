@@ -116,7 +116,7 @@ impl Invocation {
         })
     }
 
-    pub(super) async fn sample(&self) -> Result<Value, Fault> {
+    pub(super) async fn sample(&self, read_only: bool) -> Result<Value, Fault> {
         if let Some(result) = self.terminal() {
             return result;
         }
@@ -129,6 +129,7 @@ impl Invocation {
             Preview::Published(value) => Ok(value),
             Preview::Evaluation(trace) => {
                 let (mut scope, form, node) = *trace;
+                scope.read_only |= read_only;
                 scope.cursor = Some(Cursor::new(node, true));
                 evaluate(scope, form).await.map(|(_, v)| v)
             }
@@ -140,7 +141,7 @@ impl Invocation {
             return result;
         }
         if scope.cursor.as_ref().is_some_and(|c| c.is_preview()) {
-            let sample = self.sample().await?;
+            let sample = self.sample(scope.read_only).await?;
             refresh_preview(scope);
             return Ok(sample);
         }
@@ -320,9 +321,10 @@ pub fn settle(value: Value) -> LocalBoxFuture<'static, Result<Value, Fault>> {
     .boxed_local()
 }
 
-pub(super) async fn sample(value: Value) -> Result<Value, Fault> {
+pub(super) async fn sample(value: Value, read_only: bool) -> Result<Value, Fault> {
     let mut walk = Settlement {
         preview: true,
+        read_only,
         ..Default::default()
     };
     Ok(walk.resolve(&value).await?.unwrap_or(value))
@@ -332,6 +334,7 @@ type Map = im::OrdMap<Value, Value>;
 type MapVersions = Vec<(Map, Option<Value>)>;
 #[derive(Default)]
 struct Settlement {
+    read_only: bool,
     preview: bool,
     visiting: std::collections::HashSet<u64>,
     lists: HashMap<*const im::Vector<Value>, (crate::List, Option<Value>)>,
@@ -350,7 +353,7 @@ impl Settlement {
                         return Err("cyclic volatile result".into());
                     }
                     let value = if self.preview {
-                        job.sample().await?
+                        job.sample(self.read_only).await?
                     } else {
                         job.completion.clone().await?
                     };
@@ -428,7 +431,7 @@ mod tests {
             let pair = Value::list([alias.clone(), second.value()]);
             first.publish(Value::String("hello".into()));
             assert_eq!(
-                sample(pair.clone()).await.unwrap(),
+                sample(pair.clone(), false).await.unwrap(),
                 Value::list([Value::String("hello".into()), Value::num(1.)])
             );
             first.finish(Value::String("hello!".into()));
@@ -449,7 +452,7 @@ mod tests {
             let handle = publisher.value();
             publisher.publish(Value::list([handle.clone()]));
             assert_eq!(
-                sample(handle.clone()).await.unwrap_err(),
+                sample(handle.clone(), false).await.unwrap_err(),
                 "cyclic volatile result"
             );
             publisher.finish(Value::list([handle.clone()]));
@@ -494,7 +497,7 @@ mod tests {
                 let Some(Value::Volatile(job)) = scope.global("answer") else {
                     panic!("expected suspended initializer")
                 };
-                assert_eq!(job.sample().await.unwrap(), Value::num(7.));
+                assert_eq!(job.sample(false).await.unwrap(), Value::num(7.));
                 let mut retained = Vec::new();
                 job.trace(&mut retained);
                 sizes.push(retained.len());
