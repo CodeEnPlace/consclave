@@ -103,15 +103,20 @@ impl Store {
         let host = hands.install(crate::inference::host()?)?;
         let (root, persisted) = match fs::read_to_string(&path) {
             Ok(text) => {
-                let root =
-                    Scope::load_state(&host, &text).map_err(
-                        |reason| match snapshots::candidates(&path) {
+                let (root, version) =
+                    Scope::load_state_versioned(&host, &text).map_err(|reason| {
+                        match snapshots::candidates(&path) {
                             Ok(backups) => recovery(&host, &path, &reason, &backups),
                             Err(err) => format!("{reason}; cannot list backups: {err}"),
-                        },
-                    )?;
+                        }
+                    })?;
                 let root = hands.upgrade(root, &host).await?;
-                (crate::inference::upgrade_hooks(root, &host).await?, true)
+                let root = if version < 3 {
+                    crate::inference::upgrade_hooks(root, &host).await?
+                } else {
+                    root
+                };
+                (root, true)
             }
             Err(err) => {
                 let backups = snapshots::candidates(&path)

@@ -439,13 +439,19 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
     loop {
         let bytes = fs::read(&primary).unwrap();
         let state = std::str::from_utf8(&bytes).unwrap();
-        if state.contains("'stream ")
-            && state.contains("\"alpha \"")
-            && !state.contains("'finish ")
-            && !state.contains("'end_turn")
-        {
+        if state.contains("\"alpha \"") {
             fs::write(&interrupted, bytes).unwrap();
-            break;
+            let sample = success(
+                Command::new(CLAVE)
+                    .arg("probe")
+                    .arg(&interrupted)
+                    .arg("(get minds id)")
+                    .output()
+                    .unwrap(),
+            );
+            if sample.contains("status active") && sample.contains("(text 0) \"alpha \"") {
+                break;
+            }
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -705,5 +711,70 @@ fn tool_can_revise_its_history_and_cannot_delete_an_idle_sibling() {
     drop(server);
     let (_server, peer) = start(&state);
     assert_eq!(success(run(&peer, "(get minds own)")), history);
+    assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
+}
+
+// r[verify minds.halt] r[verify minds.halt-dispatch]
+#[test]
+fn halt_hook_can_rewrite_history_and_continue_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (server, peer) = start(&state);
+    success(run(
+        &peer,
+        r#"(let id (mind/new "pause-once") other (mind/new))"#,
+    ));
+    let other = success(run(&peer, "(get minds other)"));
+    let hook = r#"(let on-halt (fn (me)
+        (let h (get-or minds me ()))
+        (let stops (filter (fn (e) (= (get-or (get-or e 3 {}) 'reason false) 'end_turn)) h))
+        (cond ((= (length stops) 1)
+               (do (mind/replace-history me (filter (fn (e) (not (= (get-or e 2 false) 'usage))) h))
+                   (mind/send me "continued")))
+              (true ()))))"#;
+    success(run(&peer, hook));
+    success(run(&peer, r#"(mind/send id "start")"#));
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let history = loop {
+        let h = success(run(&peer, "(get minds id)"));
+        assert!(!h.contains("halt_error"), "{h}");
+        if h.matches("reason end_turn").count() == 2 {
+            break h;
+        }
+        assert!(std::time::Instant::now() < deadline, "{h}");
+    };
+    assert!(
+        history.contains(r#"role assistant text "continued""#),
+        "{history}"
+    );
+    assert!(history.contains("reason pause_turn"), "{history}");
+    assert_eq!(history.matches("role user").count(), 2, "{history}");
+    assert!(!history.contains("halt_error"), "{history}");
+    let first = history.split_once("reason end_turn").unwrap().0;
+    assert!(!first.contains(" usage "), "{history}");
+    assert_eq!(success(run(&peer, "(get minds other)")), other);
+    drop(server);
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "(get minds id)")), history);
+}
+
+// r[verify minds.halt-dispatch]
+#[test]
+fn failing_halt_hook_preserves_the_provider_stop_and_both_histories() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, peer) = start(&dir.path().join("state"));
+    success(run(&peer, r#"(let owner (mind/new) sibling (mind/new))"#));
+    let sibling = success(run(&peer, "(get minds sibling)"));
+    success(run(
+        &peer,
+        r#"(let on-halt (fn (id) (mind/send id "should roll back") (mind/replace-history sibling ())))"#,
+    ));
+    success(run(&peer, r#"(mind/send owner "done")"#));
+    let history = success(run(&peer, "(get minds owner)"));
+    assert!(
+        history.contains("reason end_turn") && history.contains("halt_error"),
+        "{history}"
+    );
+    assert!(!history.contains("should roll back"), "{history}");
     assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
 }

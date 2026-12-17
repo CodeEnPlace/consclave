@@ -293,9 +293,9 @@ fn event(id: &str, kind: &str, data: Map) -> Value {
     ])
 }
 
-// The caller has created or validated this stream envelope. Mutating through the persistent
+// The caller has created or validated this event envelope. Mutating through the persistent
 // vector copies its path while keeping the event identity and all earlier roots intact.
-fn stream_payload(history: &mut Vector<Value>) -> &mut Map {
+fn last_payload(history: &mut Vector<Value>) -> &mut Map {
     fn mutable_datum(value: &mut Value) -> &mut Value {
         if matches!(value, Value::Source(_)) {
             *value = value.clone().into_datum();
@@ -355,7 +355,7 @@ async fn startup(
         Some(Value::Function(f)) if !f.is_macro() => {
             let argument = f.accepts_another_argument().then(|| mind_id.clone());
             let call = Value::list(std::iter::once(Value::Function(f)).chain(argument));
-            let (_, value) = evaluate(scope.clone(), call).await?;
+            let (_, value) = evaluate(scope.isolated(), call).await?;
             if !matches!(value.datum(), Value::String(_)) {
                 return Err("mind/on-startup must return a string".into());
             }
@@ -373,7 +373,7 @@ async fn startup(
 // r[impl minds.startup]
 pub(crate) async fn upgrade_hooks(mut root: Scope, host: &Scope) -> Result<Scope, String> {
     let names = ["on-halt", "mind/replace-history"];
-    if root.global("mind/new").is_none() || names.iter().all(|name| root.global(name).is_some()) {
+    if root.global("mind/new").is_none() {
         return Ok(root);
     }
     let defaults = clave_core::eval::run(host.clone(), clave_core::PRELUDE)
@@ -485,7 +485,22 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                     Value::list([Value::sym("ok"), string(&event_id)]),
                 )
             }
-            _ => return Err("expected a model string or a mind ID and message string".into()),
+            // r[impl minds.halt]
+            [
+                Value::Symbol(kind),
+                id @ Value::String(_),
+                Value::List(history),
+            ] if kind == "replace-history" => {
+                if !minds.contains_key(id) {
+                    return Ok((scope, failed("unknown mind")));
+                }
+                (
+                    id.clone(),
+                    history.clone(),
+                    Value::list([Value::sym("ok"), id.clone()]),
+                )
+            }
+            _ => return Err("invalid mind/record operation or operands".into()),
         };
         minds.insert(id, Value::List(history));
         Ok((scope.with_binding("minds", Value::Map(minds))?, result))
@@ -764,6 +779,20 @@ impl HistoryCheckpoint<'_> {
     }
 }
 
+async fn run_halt(root: &Scope, id: &Value) -> Result<Scope, String> {
+    let scope = root.isolated();
+    let (scope, hook) = demand_global(scope, "on-halt").await?;
+    let Some(Value::Function(hook)) = hook.map(Value::into_datum) else {
+        return Err("on-halt must be a function".into());
+    };
+    if hook.is_macro() {
+        return Err("on-halt must be a function".into());
+    }
+    let form = Value::list([Value::Function(hook), id.clone()]);
+    let (next, _) = clave_core::eval::run_form(scope, form).await?;
+    Ok(next)
+}
+
 pub(crate) async fn next_live(
     scope: &Scope,
     mut save: impl FnMut(Scope) -> Result<(), String>,
@@ -917,8 +946,7 @@ pub(crate) async fn next_live(
             if delta.is_empty() {
                 return Ok(());
             }
-            let Some(Value::Map(parts)) =
-                stream_payload(&mut updated).get_mut(&Value::sym("parts"))
+            let Some(Value::Map(parts)) = last_payload(&mut updated).get_mut(&Value::sym("parts"))
             else {
                 unreachable!("new streams have a parts map")
             };
@@ -965,7 +993,7 @@ pub(crate) async fn next_live(
         } else {
             "provider_error"
         };
-        let payload = stream_payload(&mut updated);
+        let payload = last_payload(&mut updated);
         payload.insert(
             Value::sym("parts"),
             Value::Map(
@@ -982,6 +1010,7 @@ pub(crate) async fn next_live(
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));
         };
+        let halted = response.as_ref().is_ok_and(|r| r.reason == "end_turn");
         match response {
             Err(error) => append(
                 "finish",
@@ -1032,14 +1061,32 @@ pub(crate) async fn next_live(
                 append("finish", finish);
             }
         }
-        let next = checkpoint.into_inner().update(updated)?;
-        if next.is_some() {
-            // The worker commits this batch in the same poll, before any waiting reader can run.
-            for (_, (publisher, prefix)) in streams {
-                publisher.finish(Value::String(prefix));
+        let mut checkpoint = checkpoint.into_inner();
+        let previous = checkpoint.previous.clone();
+        let Some(terminal) = checkpoint.update(updated.clone())? else {
+            return Ok(None);
+        };
+        for (_, (publisher, prefix)) in streams {
+            publisher.finish(Value::String(prefix));
+        }
+        if !halted || terminal.global("on-halt").is_none() {
+            return Ok(Some(terminal));
+        }
+        // r[impl minds.halt-dispatch] r[impl minds.halt]
+        // Keep the terminal batch private until the hook finishes. Background jobs can advance the live root.
+        let hook = run_halt(&terminal, id).await;
+        checkpoint.previous = previous.clone();
+        let Some(latest) = checkpoint.update(updated.clone())? else {
+            return Ok(None);
+        };
+        match hook.and_then(|after| tool::tool_updates(id, &latest, &terminal, &after, None)) {
+            Ok(next) => return Ok(Some(next)),
+            Err(reason) => {
+                last_payload(&mut updated).insert(Value::sym("halt_error"), string(&reason));
+                checkpoint.previous = previous;
+                return checkpoint.update(updated);
             }
         }
-        return Ok(next);
     }
     Ok(None)
 }

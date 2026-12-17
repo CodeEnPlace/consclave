@@ -400,7 +400,18 @@ Set the defaults for new minds by rebinding the system prompt and project instru
 ```
 
 r[minds.halt]
-The server calls `(on-halt mind-id)` after a provider finishes a turn with a normal stop. Its default does nothing. The hook can inspect the completed history, append a user message with `(mind/send mind-id message)`, or replace its own history with `(mind/replace-history mind-id history)`. The scheduler checks the edited history again. To continue once, append a message only when your condition holds. An unconditional send continues after every normal stop.
+The server calls `(on-halt mind-id)` after a provider finishes a turn with a normal stop. Its default does nothing. The hook can inspect the completed history, append a user message with `(mind/send mind-id message)`, or replace its own history with `(mind/replace-history mind-id history)`. The scheduler checks the edited history again. To continue once, append a message only when your condition holds. An unconditional send continues after every normal stop. For example, this hook asks for a review after the first completed turn and leaves later turns alone.
+
+```lisp
+(let on-halt
+  (fn (id)
+    (let history (get-or minds id ()))
+    (let stops (filter (fn (event)
+                         (= (get-or (get-or event 3 {}) 'reason false) 'end_turn))
+                       history))
+    (cond ((= (length stops) 1) (mind/send id "Review your answer once."))
+          (true ()))))
+```
 
 Run the following expressions as separate `clave run` calls to create a mind, send a message, and inspect the completed turn.
 

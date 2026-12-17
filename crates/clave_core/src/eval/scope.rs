@@ -250,6 +250,18 @@ impl Scope {
             .is_some_and(|cursor| cursor.is_preview())
     }
 
+    /// Evaluate against this immutable snapshot without publishing speculative writes to its host.
+    pub fn isolated(&self) -> Self {
+        let mut scope = self.clone();
+        scope.driver = None;
+        scope.updates = None;
+        scope.current_root = None;
+        scope.waiting = None;
+        scope.registry = Default::default();
+        scope.cursor = None;
+        scope
+    }
+
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
         self.driver = Some(driver);
         self
@@ -898,7 +910,7 @@ impl Scope {
     pub fn write_state(&self) -> Result<String, Fault> {
         let state = Value::Map(im::ordmap! {
             Value::sym("bindings") => Value::Map(self.root.bindings.snapshot()),
-            Value::sym("version") => Value::num(2.0)
+            Value::sym("version") => Value::num(3.0)
         });
         crate::write_source(&state)
     }
@@ -906,17 +918,26 @@ impl Scope {
     /// Reconstruct a committed root. The host scope supplies named handles during decoding.
     // r[impl cli.state]
     pub fn load_state(host: &Scope, source: &str) -> Result<Self, Fault> {
+        Self::load_state_versioned(host, source).map(|(scope, _)| scope)
+    }
+
+    /// Return the envelope version so the host can migrate its own bundled bindings once.
+    pub fn load_state_versioned(host: &Scope, source: &str) -> Result<(Self, u8), Fault> {
         let Value::Map(mut state) = crate::load_source(host, source)? else {
             return Err("expected a state map".into());
         };
         let Some(Value::Map(mut values)) = state.remove(&Value::sym("bindings")) else {
             return Err("expected a bindings map".into());
         };
-        match state.remove(&Value::sym("version")) {
-            None => upgrade_legacy_predicates(&mut values),
-            Some(version) if version == Value::num(2.0) => (),
+        let version = match state.remove(&Value::sym("version")) {
+            None => {
+                upgrade_legacy_predicates(&mut values);
+                1
+            }
+            Some(version) if version == Value::num(2.0) => 2,
+            Some(version) if version == Value::num(3.0) => 3,
             Some(_) => return Err("unknown state version".into()),
-        }
+        };
         // Older roots carry a list of reserved binding names.
         if let Some(legacy) = state.remove(&Value::sym("locks"))
             && !matches!(legacy, Value::List(names) if names.iter().all(|v| matches!(v, Value::Symbol(_))))
@@ -926,17 +947,20 @@ impl Scope {
         if !state.is_empty() || !values.keys().all(|key| matches!(key, Value::Symbol(_))) {
             return Err("invalid state fields or binding names".into());
         }
-        Ok(Self {
-            root: Rc::new(Root::new(values, host.root.host_context.clone())),
-            locals: Locals::default(),
-            evaluation_depth: 0,
-            driver: host.driver.clone(),
-            updates: host.updates.clone(),
-            current_root: host.current_root.clone(),
-            waiting: None,
-            registry: Default::default(),
-            cursor: None,
-        })
+        Ok((
+            Self {
+                root: Rc::new(Root::new(values, host.root.host_context.clone())),
+                locals: Locals::default(),
+                evaluation_depth: 0,
+                driver: host.driver.clone(),
+                updates: host.updates.clone(),
+                current_root: host.current_root.clone(),
+                waiting: None,
+                registry: Default::default(),
+                cursor: None,
+            },
+            version,
+        ))
     }
 }
 
