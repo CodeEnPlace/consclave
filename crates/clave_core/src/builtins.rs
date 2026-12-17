@@ -40,7 +40,36 @@ fn primitives() -> Vec<(String, Value)> {
         native!("read", text::read),
         native!("print", text::print),
     ];
-    primitives
+    preview_natives(primitives)
+}
+
+pub(crate) fn predicate_bindings() -> Vec<(String, Value)> {
+    macro_rules! predicate {
+        ($name:literal, $variant:ident) => {
+            (
+                concat!("clave/is-", $name),
+                (|scope, forms| Predicate::$variant.inspect(scope, forms)) as NativeFn,
+            )
+        };
+    }
+
+    let predicates = [
+        predicate!("number", Number),
+        predicate!("symbol", Symbol),
+        predicate!("string", String),
+        predicate!("list", List),
+        predicate!("map", Map),
+        predicate!("native", Native),
+        predicate!("function", Function),
+        predicate!("macro", Macro),
+        predicate!("external", External),
+        predicate!("volatile", Volatile),
+    ];
+    preview_natives(predicates)
+}
+
+fn preview_natives<const N: usize>(entries: [(&str, NativeFn); N]) -> Vec<(String, Value)> {
+    entries
         .into_iter()
         .map(|(name, function)| {
             (
@@ -53,8 +82,66 @@ fn primitives() -> Vec<(String, Value)> {
 
 pub fn bindings() -> Vec<(String, Value)> {
     let mut bindings = primitives();
+    bindings.extend(predicate_bindings());
     bindings.extend(crate::eval::meta_bindings());
     bindings
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Predicate {
+    Number,
+    Symbol,
+    String,
+    List,
+    Map,
+    Native,
+    Function,
+    Macro,
+    External,
+    Volatile,
+}
+
+// r[impl value.predicate-inspection] r[impl value.predicates]
+impl Predicate {
+    fn inspect(self, scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
+        Box::pin(async move {
+            let [form] =
+                <[Value; 1]>::try_from(forms).map_err(|_| "predicate expects one operand")?;
+            let (scope, value) =
+                crate::eval::evaluate_result(scope, form, crate::eval::Demand::OuterHandle).await?;
+            let matched = self.matches(value)?;
+            Ok((scope, Value::sym(if matched { "true" } else { "false" })))
+        })
+    }
+
+    fn matches(self, mut value: Value) -> Result<bool, Fault> {
+        loop {
+            return Ok(match value.datum() {
+                Value::Volatile(invocation) => match invocation.terminal() {
+                    None => self == Self::Volatile,
+                    Some(Err(_)) => false,
+                    Some(Ok(result)) => {
+                        value = result;
+                        continue;
+                    }
+                },
+                Value::Settling(_, source) => {
+                    self == Self::External || (self == Self::Volatile && source.sample()?.volatile)
+                }
+                Value::External(..) => self == Self::External,
+                Value::Symbol(_) => self == Self::Symbol,
+                Value::Number(_) => self == Self::Number,
+                Value::String(_) => self == Self::String,
+                Value::List(_) => self == Self::List,
+                Value::Map(_) => self == Self::Map,
+                Value::Native(..) | Value::PreviewNative(..) => self == Self::Native,
+                Value::Function(f) => {
+                    self == Self::Function || (self == Self::Macro && f.is_macro())
+                }
+                Value::Source(_) => unreachable!("datum unwraps source metadata"),
+            });
+        }
+    }
 }
 
 // r[impl host.native]

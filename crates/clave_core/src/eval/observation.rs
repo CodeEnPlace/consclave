@@ -173,7 +173,7 @@ fn detached(mut scope: Scope) -> Scope {
 }
 
 // r[impl observation.cache] r[impl observation.identity] r[impl peek.dependencies]
-pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
+pub(super) async fn occurrence(mut scope: Scope, form: Value, demand: super::Demand) -> Outcome {
     let parent = scope.cursor.clone().unwrap();
     let cursor = parent.child(&form);
     let complete = cursor.node.complete.borrow().clone();
@@ -202,7 +202,7 @@ pub(super) async fn occurrence(mut scope: Scope, form: Value) -> Outcome {
         cursor.next.set(checkpoint.next);
     }
     scope.cursor = Some(cursor.clone());
-    let result = super::plain(scope, actual_form)
+    let result = super::plain(scope, actual_form, demand)
         .await
         .map(|(mut scope, value)| {
             if let Some(locals) = caller {
