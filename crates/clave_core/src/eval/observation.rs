@@ -29,6 +29,17 @@ struct Entry {
     active: Option<(Scope, Rc<Node>)>,
 }
 
+// Dropping an unfinished tool evaluation must also release its preview frame.
+struct ActiveEntry(Registry, usize);
+
+impl Drop for ActiveEntry {
+    fn drop(&mut self) {
+        if let Some(entry) = (self.0).0.borrow_mut().get_mut(&self.1) {
+            entry.active = None;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Node {
     resume_from: RefCell<Option<Scope>>,
@@ -292,7 +303,23 @@ pub fn recorded(scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome>
     .boxed_local()
 }
 
-pub fn submit_recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome> {
+pub fn submit_recorded(scope: Scope, source: Value) -> LocalBoxFuture<'static, Outcome> {
+    submit_recorded_inner(scope, source, None)
+}
+
+pub fn submit_recorded_cancellable(
+    scope: Scope,
+    source: Value,
+    cancellation: futures::future::AbortRegistration,
+) -> LocalBoxFuture<'static, Outcome> {
+    submit_recorded_inner(scope, source, Some(cancellation))
+}
+
+fn submit_recorded_inner(
+    mut scope: Scope,
+    source: Value,
+    cancellation: Option<futures::future::AbortRegistration>,
+) -> LocalBoxFuture<'static, Outcome> {
     async move {
         let (form, id) = key(&source)?;
         let registry = scope.registry.clone();
@@ -303,7 +330,13 @@ pub fn submit_recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'stati
             .map(|entry| (entry.original.matches(&scope), entry.completion.clone()));
         if let Some((original, completion)) = previous {
             if !original {
-                return super::volatile::submit(scope, form.value.clone()).await;
+                return super::volatile::capture_with_trace(
+                    scope,
+                    form.value.clone(),
+                    Rc::default(),
+                    cancellation,
+                )
+                .await;
             }
             let value = completion.await?;
             let transition = registry.0.borrow()[&id].retry_scope.clone();
@@ -349,11 +382,14 @@ pub fn submit_recorded(mut scope: Scope, source: Value) -> LocalBoxFuture<'stati
             }
             Ok(())
         }));
-        let result = super::volatile::capture_with_trace(scope, form.value.clone(), node).await;
+        let active = ActiveEntry(registry.clone(), id);
+        let result =
+            super::volatile::capture_with_trace(scope, form.value.clone(), node, cancellation)
+                .await;
+        drop(active);
         {
             let mut entries = registry.0.borrow_mut();
             let entry = entries.get_mut(&id).unwrap();
-            entry.active = None;
             if let Ok((next, _)) = &result
                 && original.live()
                 && !original.matches(next)

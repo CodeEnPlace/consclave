@@ -214,13 +214,14 @@ impl Waitpoint {
 }
 
 pub(super) fn capture(scope: Scope, form: Value) -> LocalBoxFuture<'static, Outcome> {
-    capture_with_trace(scope, form, Rc::default())
+    capture_with_trace(scope, form, Rc::default(), None)
 }
 
 pub(super) fn capture_with_trace(
     scope: Scope,
     form: Value,
     node: Rc<Node>,
+    cancellation: Option<futures::future::AbortRegistration>,
 ) -> LocalBoxFuture<'static, Outcome> {
     async move {
         let (first, signal) = futures::channel::oneshot::channel();
@@ -232,6 +233,13 @@ pub(super) fn capture_with_trace(
         input.cursor = Some(Cursor::new(node.clone(), false));
         input.waiting = Some(waiting.clone());
         let task = evaluate(input, form.clone());
+        // A tool deadline owns this continuation. Nested binding initializers retain their own lifetimes.
+        let task = match cancellation {
+            Some(registration) => futures::future::Abortable::new(task, registration)
+                .map(|result| result.unwrap_or_else(|_| Err("tool evaluation timed out".into())))
+                .boxed_local(),
+            None => task,
+        };
         match futures::future::select(task, signal).await {
             futures::future::Either::Left((result, _)) => result.map(|(mut next, value)| {
                 next.cursor = scope.cursor;

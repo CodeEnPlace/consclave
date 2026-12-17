@@ -450,7 +450,16 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
         thread::sleep(Duration::from_millis(10));
     }
     success(writer.join().unwrap());
-    let history = success(run(&peer, "(get minds id)"));
+    // Clients can read the final text sample before the provider commits its finish event.
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let history = loop {
+        let history = success(run(&peer, "(get minds id)"));
+        if history.contains("reason end_turn") {
+            break history;
+        }
+        assert!(std::time::Instant::now() < deadline, "{history}");
+        thread::sleep(Duration::from_millis(10));
+    };
     assert_eq!(history.matches(" stream ").count(), 1);
     assert!(
         history.contains("(text 0) \"alpha beta gamma\"") && history.contains("status complete")

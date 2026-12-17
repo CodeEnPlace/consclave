@@ -1131,3 +1131,8 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_TOOL_BUDGET: std::time::Duration;
+}

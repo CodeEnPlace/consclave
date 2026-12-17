@@ -62,6 +62,6 @@ Start a hand in the directory where its commands should run. Supply the core’s
 clave hand --peer "$CLAVE_PEER" --identity ./hand-identity --allow-command 'pwd'
 ```
 
-Discover the connected hand with `clave run 'hands'`. From another client, submit `(bash hand-id "pwd")` using its ID string. An ordinary reply contains the terminal status and combined output. While a command runs, `(peek job)` samples a binding created by `(let job (bash hand-id command))`. A timeout in seconds can be supplied as the third argument.
+Discover the connected hand with `clave run 'hands'`. From another client, submit `(bash hand-id "pwd")` using its ID string. An ordinary reply contains the terminal status and combined output. While a command runs, `(peek job)` samples a binding created by `(let job (bash hand-id command))`. The optional third argument sets the Bash timeout in seconds (default 10, maximum 28,800). A hand can run several commands concurrently. Each mind tool invocation has its own 300-second deadline. When the completed output exceeds `bash/output-limit` (default 131072 UTF-8 bytes), `bash` returns `(error <symbol>)`. Evaluate that symbol to retrieve the full result map.
 
 Hands log a bounded hostname ping when another hand registers or advertises a new hostname. A successful check reports public DNS resolution and ICMP reachability from that observer. Iroh authenticates the registration separately.

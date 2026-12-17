@@ -244,6 +244,12 @@ impl Scope {
         self.root.host_context.as_ref()?.downcast_ref()
     }
 
+    pub fn is_preview(&self) -> bool {
+        self.cursor
+            .as_ref()
+            .is_some_and(|cursor| cursor.is_preview())
+    }
+
     pub fn with_driver(mut self, driver: super::volatile::Driver) -> Self {
         self.driver = Some(driver);
         self
