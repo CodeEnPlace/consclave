@@ -41,7 +41,7 @@ fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Message<'a> {
     Text(&'a str, &'a str),
     Replay {
@@ -53,7 +53,7 @@ enum Message<'a> {
     Result {
         call: Call<'a>,
         status: &'a str,
-        output: &'a str,
+        output: std::borrow::Cow<'a, str>,
     },
 }
 
@@ -79,6 +79,8 @@ impl<'a> Turn<'a> {
         let mut handed_off = false;
         let mut finished_requests = HashSet::new();
         let mut assistant_request = None;
+        let mut inline_batch = false;
+        let mut results = Vec::new();
         for value in events {
             let Value::List(event) = value.datum() else {
                 return None;
@@ -107,7 +109,7 @@ impl<'a> Turn<'a> {
             // r[impl minds.tool-handoff]
             if let Some(call) = turn.calls.front() {
                 let legal = if handed_off {
-                    matches!(kind, "tool_start" | "tool_wait" | "tool_result")
+                    !inline_batch && matches!(kind, "tool_start" | "tool_wait" | "tool_result")
                 } else {
                     request == Some(call.request_id)
                         && matches!(kind, "tool_call" | "usage" | "finish")
@@ -160,8 +162,14 @@ impl<'a> Turn<'a> {
                     {
                         return None;
                     }
+                    // r[impl minds.tool-lifecycle] r[impl minds.tool-entry]
+                    let status = field("status").map(symbol);
+                    if !turn.calls.is_empty() && inline_batch != status.is_some() {
+                        return None;
+                    }
+                    inline_batch = status.is_some();
                     let call = Call {
-                        started: false,
+                        started: status == Some(Some("running")),
                         id,
                         wire_id: field("provider_call_id").and_then(text).unwrap_or(id),
                         request_id: request,
@@ -169,6 +177,28 @@ impl<'a> Turn<'a> {
                             .or_else(|| field("source"))
                             .and_then(text)?,
                     };
+                    let result = field("result");
+                    match status {
+                        None => (),
+                        Some(Some("queued")) if result.is_none() => (),
+                        Some(Some("running")) if results.len() == turn.calls.len() => (),
+                        Some(Some(status @ ("ok" | "error")))
+                            if results.len() == turn.calls.len() =>
+                        {
+                            let value = result?;
+                            let output = if status == "error" {
+                                text(value)?.into()
+                            } else {
+                                clave_core::write_source(value).ok()?.into()
+                            };
+                            results.push(Message::Result {
+                                call,
+                                status,
+                                output,
+                            });
+                        }
+                        _ => return None,
+                    }
                     turn.calls.push_back(call);
                     turn.messages.push(Message::Call(call));
                 }
@@ -196,7 +226,7 @@ impl<'a> Turn<'a> {
                     turn.messages.push(Message::Result {
                         call,
                         status,
-                        output: text(field("output")?)?,
+                        output: text(field("output")?)?.into(),
                     });
                 }
                 "finish" => {
@@ -221,8 +251,14 @@ impl<'a> Turn<'a> {
                     if !handed_off && !turn.calls.is_empty() {
                         return None;
                     }
+                    if handed_off && inline_batch {
+                        // Provider replay describes the whole assistant batch. Emit its ordered results afterwards.
+                        turn.calls.drain(..results.len());
+                        turn.messages.append(&mut results);
+                    }
                     turn.paused = open_turn && reason == "pause_turn";
-                    turn.pending = turn.paused || (reason == "tool_use" && !turn.calls.is_empty());
+                    turn.pending = turn.paused || handed_off;
+                    handed_off &= !turn.calls.is_empty();
                 }
                 "thinking" | "usage" | "stream" | "stream_start" | "stream_delta" => (),
                 _ => return None,
@@ -919,6 +955,7 @@ pub(crate) async fn next_live(
                 for ProviderCall { source, wire_id } in response.calls {
                     let mut data = map([
                         ("tool", string(tool::CLAVE.name)),
+                        ("status", Value::sym("queued")),
                         (
                             "source",
                             clave_core::read(&source)
@@ -959,6 +996,68 @@ pub(crate) async fn next_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // r[verify minds.tool-lifecycle] r[verify minds.tool-entry]
+    #[test]
+    fn inline_batch_replays_calls_then_literal_results_after_handoff() {
+        let call = |id, source, status, result: Option<Value>| {
+            let mut data = map([
+                ("tool", string("clave")),
+                ("request_id", string("request1")),
+                ("source_text", string(source)),
+                ("status", Value::sym(status)),
+            ]);
+            if let Some(result) = result {
+                data.insert(Value::sym("result"), result);
+            }
+            event(id, "tool_call", data)
+        };
+        let mut history: Vector<Value> = [
+            event(
+                "config01",
+                "configure",
+                map([
+                    ("provider", string("test")),
+                    ("model", string("tool")),
+                    ("thinking_level", Value::sym("none")),
+                ]),
+            ),
+            event(
+                "user0001",
+                "statement",
+                map([("role", Value::sym("user")), ("text", string("input"))]),
+            ),
+            call("call0001", "x", "ok", Some(Value::list([Value::num(7.)]))),
+            call("call0002", "y", "error", Some(string("missing"))),
+        ]
+        .into_iter()
+        .collect();
+        assert!(Turn::read(&history).is_none());
+        history.push_back(event(
+            "finish01",
+            "finish",
+            map([
+                ("request_id", string("request1")),
+                ("reason", Value::sym("tool_use")),
+            ]),
+        ));
+        let turn = Turn::read(&history).unwrap();
+        assert!(turn.pending && turn.calls.is_empty());
+        assert!(
+            matches!(turn.messages.as_slice(), [Message::Text("user", _), Message::Call(_), Message::Call(_),
+            Message::Result { status: "ok", output: ok, .. }, Message::Result {status: "error", output: err, ..}]
+            if ok == "'(7)" && err == "missing")
+        );
+        history.set(2, call("call0001", "x", "queued", None));
+        assert!(
+            Turn::read(&history).is_none(),
+            "terminal result followed an unfinished predecessor"
+        );
+        history.set(3, call("call0002", "y", "queued", None));
+        let turn = Turn::read(&history).unwrap();
+        assert_eq!(turn.calls.len(), 2);
+        assert!(!turn.calls.front().unwrap().started);
+    }
 
     // r[verify minds.checkpoint-isolation]
     #[test]

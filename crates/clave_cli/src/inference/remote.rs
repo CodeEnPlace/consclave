@@ -49,7 +49,7 @@ impl Provider {
         let mut messages = Vec::new();
         let mut system = Vec::new();
         let mut history = Vec::new();
-        for (index, &message) in request.messages.iter().enumerate() {
+        for (index, message) in request.messages.iter().cloned().enumerate() {
             if let Message::Replay {
                 provider, count, ..
             } = message
@@ -108,9 +108,9 @@ impl Provider {
                     output,
                 } => {
                     let content = if status == "error" {
-                        format!("(error {})", clave_core::print(&super::string(output)))
+                        format!("(error {})", clave_core::print(&super::string(&output)))
                     } else {
-                        output.into()
+                        output.to_string()
                     };
                     match self {
                         Self::OpenAi => messages.push(json!({"type":"function_call_output","call_id":call.wire_id,"output":content})),
@@ -565,7 +565,7 @@ mod tests {
             Message::Result {
                 call,
                 status: "ok",
-                output: "42",
+                output: "42".into(),
             },
         ]);
         let next = provider.body(&request).unwrap();
