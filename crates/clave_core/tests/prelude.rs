@@ -81,9 +81,9 @@ fn skills_embed_the_language_spec_and_render_the_live_descriptions() {
         .unwrap();
         let (scope, _) = run(scope, "(let skills next)").await.unwrap();
         assert_eq!(
-            run(scope, "(mind/on-startup)").await.unwrap().1,
+            run(scope, r#"(mind/on-startup "demo1234")"#).await.unwrap().1,
             clave_core::Value::String(
-                "## Skills\n- art: draw\n- clave: info on the clave language".into()
+                "Your mind ID is demo1234.\n\n## Skills\n- art: draw\n- clave: info on the clave language".into()
             )
         );
     });

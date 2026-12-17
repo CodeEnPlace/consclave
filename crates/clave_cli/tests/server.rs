@@ -193,6 +193,7 @@ fn server_drains_pending_minds_and_restarts_at_rest() {
     let history = success(run(&peer, "minds"));
     assert_eq!(history.matches(" usage ").count(), 2);
     assert_eq!(history.matches(" finish ").count(), 2);
+    assert!(history.contains("Your mind ID is abc12345."));
     assert!(history.contains("reason pause_turn"));
     assert!(history.contains("reason end_turn"));
     let clave_core::Value::Map(registry) = clave_core::read(&history).unwrap() else {
@@ -265,7 +266,10 @@ fn prelude_mind_commands_drive_inference() {
     assert!(success(run(&peer, r#"(mind/send id "hello from Clave")"#)).starts_with("(ok "));
     let history = success(run(&peer, "(get-or minds id '())"));
     assert!(history.contains("model \"echo\""));
-    assert!(history.contains(r###"context "## Skills\n- clave: info on the clave language""###));
+    assert!(history.contains(&format!(
+        r###"context "Your mind ID is {}.\n\n## Skills\n- clave: info on the clave language""###,
+        id.trim().trim_matches('"')
+    )));
     assert!(history.contains(r#"role user text "hello from Clave""#));
     assert!(history.contains(r#"role assistant text "hello from Clave""#));
     assert!(history.contains("reason end_turn"));
@@ -283,13 +287,13 @@ fn minds_snapshot_the_system_and_startup_text_at_creation() {
         "\"minimal system prompt\"\n"
     );
     assert_eq!(
-        success(run(&peer, "(mind/on-startup)")),
-        "\"## Skills\\n- clave: info on the clave language\"\n"
+        success(run(&peer, r#"(mind/on-startup "demo1234")"#)),
+        "\"Your mind ID is demo1234.\\n\\n## Skills\\n- clave: info on the clave language\"\n"
     );
     success(run(
         &peer,
         r#"(let id (mind/new) SYSTEM.md "system one" project "follow the tests"
-        mind/on-startup (fn () project))"#,
+        mind/on-startup (fn (id) project))"#,
     ));
     let initial = success(run(&peer, "(get minds id)"));
     assert!(initial.contains("system \"system one\""));
@@ -349,7 +353,7 @@ fn clave_calls_commit_in_order_and_replay_results_after_restart() {
 fn live_provider(provider: &str, model: &str) {
     let dir = tempfile::tempdir().unwrap();
     let (_server, peer) = start(&dir.path().join("state"));
-    let seed = r#"(let SYSTEM.md "Your final answer must include marker ORCHID." mind/on-startup (fn () "Use the clave tool to evaluate exactly the symbol fixture-token before answering. Include its returned string in the final reply.") fixture-token "hazel-7359")"#;
+    let seed = r#"(let SYSTEM.md "Your final answer must include marker ORCHID." mind/on-startup (fn (id) "Use the clave tool to evaluate exactly the symbol fixture-token before answering. Include its returned string in the final reply.") fixture-token "hazel-7359")"#;
     success(run(&peer, seed));
     success(run(
         &peer,

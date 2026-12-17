@@ -76,11 +76,11 @@
   ; r[impl minds.startup]
   SYSTEM.md "minimal system prompt"
   ; r[impl minds.skills]
-  mind/on-startup (fn ()
+  mind/on-startup (fn (id)
     (let bullet (fn (name)
           (let entry (get-or skills name {}))
           (string-append "\n- " (symbol->string name) ": " (get-or entry 'description ""))))
-    (apply string-append (cons "## Skills" (map bullet (keys skills)))))
+    (apply string-append (cons (string-append "Your mind ID is " id ".\n\n## Skills") (map bullet (keys skills)))))
   ; r[impl minds.commands]
   mind/new (fn ((model "echo") (provider "test")) (mind/record 'configure model SYSTEM.md mind/on-startup provider))
   mind/send (fn (id msg) (mind/record 'statement id msg))

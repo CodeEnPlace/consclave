@@ -328,7 +328,12 @@ async fn demand_global(scope: Scope, name: &str) -> Result<(Scope, Option<Value>
 }
 
 // r[impl minds.startup]
-async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, String> {
+async fn startup(
+    scope: &Scope,
+    event_id: &str,
+    mind_id: &Value,
+    bindings: &[Value],
+) -> Result<Value, String> {
     let (system, hook) = match bindings {
         [system, hook] => (system.clone(), Some(hook.clone())),
         // Earlier preludes and hand-built histories supply no captured bindings.
@@ -348,7 +353,9 @@ async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, S
     let context = match hook.map(Value::into_datum) {
         None => string(""),
         Some(Value::Function(f)) if !f.is_macro() => {
-            let (_, value) = evaluate(scope.clone(), Value::list([Value::Function(f)])).await?;
+            let argument = f.accepts_another_argument().then(|| mind_id.clone());
+            let call = Value::list(std::iter::once(Value::Function(f)).chain(argument));
+            let (_, value) = evaluate(scope.clone(), call).await?;
             if !matches!(value.datum(), Value::String(_)) {
                 return Err("mind/on-startup must return a string".into());
             }
@@ -357,10 +364,54 @@ async fn startup(scope: &Scope, id: &str, bindings: &[Value]) -> Result<Value, S
         _ => return Err("mind/on-startup must be a function".into()),
     };
     Ok(event(
-        id,
+        event_id,
         "startup",
         map([("system", system), ("context", context)]),
     ))
+}
+
+// r[impl minds.startup]
+pub(crate) async fn upgrade_hooks(mut root: Scope, host: &Scope) -> Result<Scope, String> {
+    let names = ["on-halt", "mind/replace-history"];
+    if root.global("mind/new").is_none() || names.iter().all(|name| root.global(name).is_some()) {
+        return Ok(root);
+    }
+    let defaults = clave_core::eval::run(host.clone(), clave_core::PRELUDE)
+        .await?
+        .0;
+    const OLD: &str = r###"(fn ()
+    (let bullet (fn (name)
+          (let entry (get-or skills name {}))
+          (string-append "\n- " (symbol->string name) ": " (get-or entry 'description ""))))
+    (apply string-append (cons "## Skills" (map bullet (keys skills)))))"###;
+    if let Some(value @ Value::Function(_)) = root.global("mind/on-startup")
+        && clave_core::read(&clave_core::write_source(&value)?)? == clave_core::read(OLD)?
+    {
+        root = root.with_binding(
+            "mind/on-startup",
+            defaults.global("mind/on-startup").unwrap(),
+        )?;
+    }
+    let mut added = vec![];
+    for name in names {
+        if root.global(name).is_none() {
+            root = root.with_binding(
+                name,
+                defaults
+                    .global(name)
+                    .ok_or("missing bundled mind hook binding")?,
+            )?;
+            added.push(Value::sym(name));
+        }
+    }
+    if let Some(Value::Map(mut keep)) = root.global("clave-gc-keep") {
+        let key = string("state");
+        if let Some(Value::List(group)) = keep.get_mut(&key) {
+            group.extend(added);
+            root = root.with_binding("clave-gc-keep", Value::Map(keep))?;
+        }
+    }
+    Ok(root)
 }
 
 pub(crate) fn host() -> Result<Scope, String> {
@@ -404,7 +455,7 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                     ]),
                 );
                 let mut history = Vector::unit(config);
-                history.push_back(startup(&scope, &turn.fresh_id(), bindings).await?);
+                history.push_back(startup(&scope, &turn.fresh_id(), &id, bindings).await?);
                 (id.clone(), history.into(), id)
             }
             [
@@ -815,7 +866,7 @@ pub(crate) async fn next_live(
         let mut updated = events.clone();
         let Some((system, context)) = turn.startup else {
             let event_id = turn.fresh_id();
-            let initial = startup(scope, &event_id, &[])
+            let initial = startup(scope, &event_id, id, &[])
                 .await
                 .unwrap_or_else(|reason| {
                     event(

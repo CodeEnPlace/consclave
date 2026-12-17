@@ -110,7 +110,8 @@ impl Store {
                             Err(err) => format!("{reason}; cannot list backups: {err}"),
                         },
                     )?;
-                (hands.upgrade(root, &host).await?, true)
+                let root = hands.upgrade(root, &host).await?;
+                (crate::inference::upgrade_hooks(root, &host).await?, true)
             }
             Err(err) => {
                 let backups = snapshots::candidates(&path)

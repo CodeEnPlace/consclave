@@ -20,6 +20,11 @@ impl Function {
         self.id
     }
 
+    pub fn accepts_another_argument(&self) -> bool {
+        self.signature.rest.is_some()
+            || self.supplied.len() < self.signature.required.len() + self.signature.optional.len()
+    }
+
     pub fn is_macro(&self) -> bool {
         self.is_macro
     }
