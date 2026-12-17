@@ -21,6 +21,10 @@ pub(super) enum Control {
     Apply,
 }
 
+pub(super) fn query_safe(native: NativeFn) -> bool {
+    fn_addr_eq(native, macroexpand as NativeFn) || fn_addr_eq(native, gensym as NativeFn)
+}
+
 pub(super) fn control(native: NativeFn) -> Option<Control> {
     // Aliases still target the evaluator's control operations. A host binding with the same name need not.
     if fn_addr_eq(native, eval as NativeFn) {

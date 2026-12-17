@@ -16,6 +16,7 @@ struct Root {
     host_context: Option<Rc<dyn std::any::Any>>,
     bindings: Bindings,
     writes: OrdMap<Value, u64>,
+    query_readers: im::Vector<crate::value::Resolver>,
 }
 
 impl Root {
@@ -28,6 +29,7 @@ impl Root {
                 pending: OrdMap::new(),
             },
             writes,
+            query_readers: Default::default(),
         }
     }
 
@@ -195,6 +197,7 @@ pub struct Scope {
     root: Rc<Root>,
     pub(super) locals: Locals,
     pub(super) evaluation_depth: usize,
+    pub(super) read_only: bool,
 }
 
 impl Scope {
@@ -226,6 +229,7 @@ impl Scope {
             )),
             locals: Locals::default(),
             evaluation_depth: 0,
+            read_only: false,
             driver: None,
             updates: None,
             current_root: None,
@@ -242,6 +246,24 @@ impl Scope {
 
     pub fn host_context<T: 'static>(&self) -> Option<&T> {
         self.root.host_context.as_ref()?.downcast_ref()
+    }
+
+    /// Register a host External whose resolver may run inside read-only subscriptions.
+    pub fn with_query_external(mut self, name: &str, value: Value) -> Result<Self, Fault> {
+        let Value::External(_, resolver) = &value else {
+            return Err("expected a query-readable External".into());
+        };
+        Rc::make_mut(&mut self.root)
+            .query_readers
+            .push_back(resolver.clone());
+        self.with_binding(name, value)
+    }
+
+    pub(super) fn permits_reader(&self, resolver: &crate::value::Resolver) -> bool {
+        self.root
+            .query_readers
+            .iter()
+            .any(|known| Rc::ptr_eq(known, resolver))
     }
 
     pub fn is_preview(&self) -> bool {
@@ -402,6 +424,9 @@ impl Scope {
 
     /// Install a host binding in the root while preserving any earlier root.
     pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
+        if self.read_only {
+            return Err("query cannot write a global binding".into());
+        }
         let name = name.into();
         let key = Value::sym(name.clone());
         // r[impl writer.host-symbol]
@@ -485,6 +510,9 @@ impl Scope {
     // r[impl scope.forward]
     // r[impl scope.shadow]
     pub(super) async fn bind_group(mut self, forms: &[Value]) -> Outcome {
+        if self.read_only && self.locals.is_empty() {
+            return Err("query cannot write a global binding".into());
+        }
         let mut seen = HashSet::new();
         let (pairs, remainder) = forms.as_chunks::<2>();
         if forms.is_empty() || !remainder.is_empty() {
@@ -543,6 +571,9 @@ impl Scope {
     // r[impl gc.map]
     // r[impl eval.gc-registry]
     pub(super) fn collect(mut self) -> Outcome {
+        if self.read_only {
+            return Err("query cannot collect globals".into());
+        }
         let registry = Value::sym(GC_REGISTRY);
         let value = self
             .root
@@ -949,9 +980,13 @@ impl Scope {
         }
         Ok((
             Self {
-                root: Rc::new(Root::new(values, host.root.host_context.clone())),
+                root: Rc::new(Root {
+                    query_readers: host.root.query_readers.clone(),
+                    ..Root::new(values, host.root.host_context.clone())
+                }),
                 locals: Locals::default(),
                 evaluation_depth: 0,
+                read_only: false,
                 driver: host.driver.clone(),
                 updates: host.updates.clone(),
                 current_root: host.current_root.clone(),

@@ -152,7 +152,7 @@ impl Registry {
     pub fn install(&self, scope: Scope) -> Result<Scope, String> {
         scope
             .with_host_context(self.clone())
-            .with_binding("hands", self.install_binding())?
+            .with_query_external("hands", self.install_binding())?
             .with_binding(
                 "bash/check-output",
                 Value::PreviewNative("bash/check-output".into(), check_output),

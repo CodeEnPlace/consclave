@@ -28,6 +28,14 @@ fn fresh_id() -> u64 {
         .expect("Clave identities exhausted")
 }
 
+// r[impl query.read-only]
+pub async fn query(root: Scope, form: Value) -> Result<Value, Fault> {
+    let mut scope = root.isolated();
+    scope.registry = root.registry;
+    scope.read_only = true;
+    run_form(scope, form).await.map(|(_, value)| value)
+}
+
 pub async fn run(scope: Scope, source: &str) -> Outcome {
     run_form(scope, crate::read(source)?).await
 }
@@ -211,6 +219,9 @@ async fn drive(mut scope: Scope, mut step: Step, demand: Demand) -> Outcome {
                 if let Some(control) = meta::control(native) {
                     meta::dispatch(scope, control, operands, evaluated).await?
                 } else {
+                    if scope.read_only && !preview_safe && !meta::query_safe(native) {
+                        return Err("query cannot invoke an effectful native".into());
+                    }
                     // r[impl host.native]
                     let forms = if evaluated {
                         operands.into_iter().map(forms::quote).collect()
@@ -281,6 +292,9 @@ async fn resolve_external(scope: &mut Scope, value: Value, demand: Demand) -> Re
             }
         }
         Value::External(_, resolver) => {
+            if scope.read_only && !scope.permits_reader(&resolver) {
+                return Err("query cannot read an opaque External".into());
+            }
             if let Some(cursor) = &scope.cursor
                 && cursor.is_preview()
             {

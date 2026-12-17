@@ -527,3 +527,43 @@ fn callee_bindings_have_distinct_versions_and_preserve_the_parent() {
         assert_eq!(run(frames[2].clone(), "n").await.unwrap().1, Value::num(2.));
     });
 }
+
+// r[verify query.read-only]
+#[test]
+fn queries_reject_reached_writes_and_allow_pure_lexical_calculations() {
+    futures::executor::block_on(async {
+        use clave_core::{Scope, Value, eval, read};
+        let (scope, _) = eval::run(Scope::initial(), clave_core::PRELUDE)
+            .await
+            .unwrap();
+        let (scope, _) = eval::run(scope, "(let execute eval)").await.unwrap();
+        for form in [
+            "(let n 1)",
+            "(execute '(let n 1))",
+            "(apply execute '((let n 1)))",
+            "(gc)",
+            "(peek (let n 1))",
+        ] {
+            assert!(
+                eval::query(scope.clone(), read(form).unwrap())
+                    .await
+                    .is_err(),
+                "{form}"
+            );
+        }
+        for form in [
+            "(do (let x 2) (+ x 5))",
+            "(cond (true 7) ((let x 1) x))",
+            "(get-or {x 7} 'x 0)",
+        ] {
+            assert_eq!(
+                eval::query(scope.clone(), read(form).unwrap())
+                    .await
+                    .unwrap(),
+                Value::num(7.),
+                "{form}"
+            );
+        }
+        assert!(scope.global("n").is_none());
+    });
+}
