@@ -532,3 +532,7 @@ r[hands.spill]
 The native returns the full result. The `bash` wrapper checks the UTF-8 byte length of the settled `output` string against the configurable global `bash/output-limit` (default 131072 bytes). At or below the limit, return the result map. Above it, bind the full map to a fresh random, collision-checked global symbol and return `(error <symbol>)` as ordinary Lisp data. Given a saved reply named `reply`, use `(eval (first (rest reply)))` to retrieve the spilled result map. Previewing a running job exposes partial output without creating spill bindings.
 
 A mind’s `clave` tool has a separate 300-second deadline. For longer work, publish a binding and return an independent value in the same invocation, for example `(cond ((let job (bash hand-id "sleep 600" 900)) 'started))`. A later invocation can inspect `(peek job)` or read the settled binding.
+
+### Watching state
+
+Use `clave query 'score' '(length (keys minds))'` to print the current values and watch them as the server publishes new state. Each output line is one value. Use `(peek job)` to sample a pending job. Submit changes with `clave run`; a write attempted by a query closes that subscription.

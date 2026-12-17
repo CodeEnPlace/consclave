@@ -260,3 +260,11 @@ On disconnect settle all outstanding invocations for that connection as disconne
 
 r[value.predicate-inspection]
 **Review.** Predicate argument inspection preserves the outer handle across symbol lookup and selection from a collection. Do not invoke a plain External resolver, wait for a pending invocation, or recursively settle a container to classify it. A settling source may supply its immediate sample. Unwrap source occurrence metadata for type checks. Evaluate computations needed to obtain the inspected operand once, observing ordinary effects and faults during their evaluation. Predicate calls are first-class natives, including through aliases and `apply`. Wrong arity faults.
+
+## Read-only subscriptions
+
+r[server.query]
+`clave query [--peer <id>] <sexp>...` accepts one or more expressions and the same peer configuration as `run`. Open an independent iroh bidirectional stream per expression on one authenticated connection. Send the initial value, then reevaluate against newly published state. Each successful evaluation emits one compact, unlabelled S-expression on stdout with a newline and immediate flush. Streams can interleave. A slow subscriber can coalesce superseded roots to the latest state. Closing the client releases its subscriptions.
+
+r[query.read-only]
+Evaluate each form in a read-only view of the current state. Permit lexical bindings, ordinary pure functions, immutable collection operations, and inspection of existing values. Reject a reached global write, collection by GC, or call to an effectful native before it can take effect, including through aliases, macros, apply or eval. A mutation attempt or evaluation fault reports an error and closes only that expression’s stream. Maintain sibling subscriptions. **Review.** The CLI prints errors on stderr and exits unsuccessfully if any subscription failed.
