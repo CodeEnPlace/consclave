@@ -83,6 +83,97 @@ fn corrupt_or_missing_primary_names_the_newest_valid_backup_without_restoring() 
     });
 }
 
+// r[verify minds.history-authority] r[verify minds.history-edit]
+#[tokio::test]
+async fn tool_revises_own_history_then_continues_without_touching_another_mind() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state")).await.unwrap();
+    store
+        .eval("(let id (mind/new \"tool\") other (mind/new))")
+        .await
+        .unwrap();
+    let untouched = store.eval("(get minds other)").await.unwrap();
+    let source = r#"(cond ((let original minds) (cond ((let history (get-or original id ())) (cond ((let prior (get-or history 2 ())) (cond ((let body (get-or prior 3 {})) (cond ((let minds (set original id (set history 2 (set prior 3 (set body 'text "revised"))))) 'done))))))))))"#;
+    store
+        .eval(&format!(
+            "(mind/send id {})",
+            print(&Value::String(source.into()))
+        ))
+        .await
+        .unwrap();
+    store.infer_until_idle().await.unwrap();
+    let history = store.eval("(get minds id)").await.unwrap();
+    assert!(
+        history.contains("role user text \"revised\"") && history.contains("reason end_turn"),
+        "{history}"
+    );
+    assert_eq!(history.matches(" tool_result ").count(), 1);
+    store
+        .eval(r#"(mind/send id "(mind/send other \"foreign\")")"#)
+        .await
+        .unwrap();
+    store.infer_until_idle().await.unwrap();
+    assert!(
+        store
+            .eval("(get minds id)")
+            .await
+            .unwrap()
+            .contains("only edit its own history")
+    );
+    assert_eq!(store.eval("(get minds other)").await.unwrap(), untouched);
+}
+
+// r[verify minds.history-authority]
+#[tokio::test]
+async fn detached_tool_initializer_retains_owner_after_call_result() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("state")).await.unwrap();
+    let (open, gate) = tokio::sync::watch::channel(false);
+    store
+        .save(
+            store
+                .root()
+                .clone()
+                .with_binding("gate", Value::Settling("gate".into(), Rc::new(Gate(gate))))
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .eval("(let id (mind/new \"tool\") other (mind/new))")
+        .await
+        .unwrap();
+    let source = r#"(cond ((let deferred (cond (gate (mind/send other "foreign")))) 42))"#;
+    store
+        .eval(&format!(
+            "(mind/send id {})",
+            print(&Value::String(source.into()))
+        ))
+        .await
+        .unwrap();
+    let (shared, mut jobs) = store.driven();
+    loop {
+        let root = shared.borrow().root().clone();
+        let next = crate::inference::next(&root, |root| shared.borrow_mut().save(root))
+            .await
+            .unwrap();
+        let Some(next) = next else { break };
+        shared.borrow_mut().save(next).unwrap();
+    }
+    assert!(print(&shared.borrow().root().global("minds").unwrap()).contains("reason end_turn"));
+    open.send_replace(true);
+    while let Ok(job) = jobs.try_recv() {
+        job.await;
+    }
+    let err = Store::submit(&shared, "deferred").await;
+    let err = match err {
+        Ok(v) => eval::settle(v).await.unwrap_err(),
+        Err(reason) => reason,
+    };
+    assert!(err.contains("only edit its own history"), "{err}");
+    let history = Store::submit(&shared, "(get minds other)").await.unwrap();
+    assert!(!print(&history).contains("foreign"));
+}
+
 // r[verify minds.tool]
 #[test]
 fn interrupted_batch_resumes_at_first_uncommitted_call() {
@@ -91,7 +182,7 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         let state = dir.path().join("state");
         let mut store = Store::open(&state).await.unwrap();
         store
-            .eval("(let x 0 id (mind/new \"tool\"))")
+            .eval("(let x 0 id (mind/new \"tool\") other (mind/new))")
             .await
             .unwrap();
         let batch = r#"(calls "(cond ((let old x) (cond ((let x (+ old 1)) x))))"
@@ -110,7 +201,6 @@ fn interrupted_batch_resumes_at_first_uncommitted_call() {
         let history = store.eval("(get minds id)").await.unwrap();
         assert_eq!(history.matches(" tool_call ").count(), 6);
         assert!(!history.contains(" tool_result "));
-        assert!(store.eval("(let minds {})").await.is_err());
 
         let first = crate::inference::next(&store.root().clone(), |root| store.save(root))
             .await
@@ -605,9 +695,9 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             .await
             .unwrap();
         let settled = ordinary.await.unwrap();
-        assert_eq!(
-            settled,
-            r#"(ok "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty")"#
+        assert!(
+            settled.starts_with("(ok \"one ") && !settled.contains("twenty"),
+            "{settled}"
         );
         let reply = crate::network::exchange(&endpoint, peer, "(get minds other-id)")
             .await
@@ -616,17 +706,76 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             reply.starts_with("(ok "),
             "concurrent mind disappeared: {reply}"
         );
-        let error = crate::network::exchange(&endpoint, peer, "conflict")
+        let accepted = crate::network::exchange(&endpoint, peer, "conflict")
             .await
-            .unwrap_err();
-        assert!(error.contains("active stream"), "{error}");
+            .unwrap();
+        assert!(accepted.starts_with("(ok "), "{accepted}");
         let root = published.borrow().clone();
         let restored = Scope::load_state(&root, &fs::read_to_string(&path).unwrap()).unwrap();
         let minds = crate::inference::ready_minds(&restored).unwrap();
         assert!(minds.contains_key(&restored.global("other-id").unwrap()));
         let history = print(&minds[&restored.global("first-id").unwrap()]);
         assert!(history.contains("reason end_turn"));
-        assert!(!history.contains("conflict"));
+        assert!(history.contains("role assistant text \"conflict\""));
+        assert!(history.contains("status interrupted"));
+    };
+    tokio::select! {
+        r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),
+        r = tokio::time::timeout(std::time::Duration::from_secs(12), client) => r.unwrap(),
+    }
+}
+
+// r[verify minds.history-authority] r[verify minds.checkpoint-isolation]
+#[tokio::test]
+async fn client_deletes_streaming_mind_and_new_work_completes() {
+    use iroh::{Endpoint, SecretKey, endpoint::presets};
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    store
+        .eval("(let target (mind/new \"stream\") survivor (mind/new))")
+        .await
+        .unwrap();
+    let mut published = store.published();
+    let client = async {
+        while !path.with_added_extension("key").exists() {
+            tokio::task::yield_now().await;
+        }
+        let key = fs::read(path.with_added_extension("key")).unwrap();
+        let peer = SecretKey::from_bytes(&key.try_into().unwrap()).public();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        let long = "word ".repeat(200);
+        crate::network::exchange(&endpoint, peer, &format!("(mind/send target \"{long}\")"))
+            .await
+            .unwrap();
+        published
+            .wait_for(|s| {
+                s.global("minds")
+                    .is_some_and(|m| print(&m).contains("(volatile)"))
+            })
+            .await
+            .unwrap();
+        crate::network::exchange(&endpoint, peer, "(cond ((let saved minds) (cond ((let minds (del saved target)) (mind/send survivor \"after edit\")))))").await.unwrap();
+        published
+            .wait_for(|s| {
+                s.global("minds")
+                    .is_some_and(|m| print(&m).contains("reason end_turn"))
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::network::exchange(&endpoint, peer, "(keys minds)")
+                .await
+                .unwrap(),
+            format!(
+                "({})",
+                print(&published.borrow().global("survivor").unwrap())
+            )
+        );
+        let history = crate::network::exchange(&endpoint, peer, "(get minds survivor)")
+            .await
+            .unwrap();
+        assert!(history.contains("role assistant text \"after edit\""));
     };
     tokio::select! {
         r = crate::network::serve(store) => panic!("unexpected server exit: {r:?}"),

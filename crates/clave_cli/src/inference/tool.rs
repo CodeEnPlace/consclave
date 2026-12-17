@@ -25,33 +25,61 @@ pub(super) const CLAVE: ToolDefinition = ToolDefinition {
     required_string_argument: "source",
 };
 
-// r[impl minds.tool]
-pub(crate) fn protect(before: &Scope, after: &Scope) -> Result<(), String> {
-    let Some(old) = super::ready_minds(before) else {
-        return Ok(());
+// r[impl minds.history-authority] r[impl minds.history-edit]
+fn tool_updates(
+    owner: &Value,
+    latest: &Scope,
+    before: &Scope,
+    after: &Scope,
+    expected_claim: Option<(&str, &Value)>,
+) -> Result<Scope, String> {
+    let merged = latest.merge_updates(before, after);
+    if !after.global_written_since(before, "minds") {
+        return Ok(merged);
+    }
+    let old = super::ready_minds(before);
+    let next = super::ready_minds(after);
+    let (Some(old), Some(next)) = (old, next) else {
+        return Err("a mind tool must preserve the minds registry".into());
     };
-    let current = super::ready_minds(after);
-    if matches!(&current, Some(m) if old.ptr_eq(m)) {
-        return Ok(());
+    if old
+        .keys()
+        .chain(next.keys())
+        .any(|key| key != owner && old.get(key) != next.get(key))
+    {
+        return Err("a mind tool may only edit its own history".into());
     }
-    for (id, history) in &old {
-        let Value::List(events) = history.datum() else {
-            continue;
+    let mut current =
+        super::ready_minds(latest).ok_or("minds registry replaced during tool execution")?;
+    if old.get(owner) != next.get(owner) {
+        if old.get(owner) != current.get(owner) || expected_claim.is_some_and(|(id, expected)| {
+            !matches!(current.get(owner).map(Value::datum), Some(Value::List(history)) if claim(history, id) == Some(expected))
+        }) {
+            return Err("tool history replaced during evaluation".into());
+        }
+        match next.get(owner) {
+            Some(history) => {
+                current.insert(owner.clone(), history.clone());
+            }
+            None => {
+                current.remove(owner);
+            }
+        }
+    }
+    merged.with_binding("minds", Value::Map(current))
+}
+
+fn claim<'a>(history: &'a Vector<Value>, call_id: &str) -> Option<&'a Value> {
+    history.iter().rev().find(|event| {
+        let Value::List(fields) = event.datum() else {
+            return false;
         };
-        let unchanged = matches!(&current, Some(m) if m.get(id) == Some(history));
-        if !unchanged
-            && matches!(events.back().map(Value::datum), Some(Value::List(fields))
-            if fields.get(2).and_then(super::symbol) == Some("stream")
-            && matches!(fields.get(3).map(Value::datum), Some(Value::Map(data))
-                if data.get(&Value::sym("status")).and_then(super::symbol) == Some("active")))
-        {
-            return Err("cannot change a mind history during an active stream".into());
-        }
-        if !unchanged && Turn::read(events).is_some_and(|t| !t.calls.is_empty()) {
-            return Err("cannot change a mind history with outstanding tool calls".into());
-        }
-    }
-    Ok(())
+        matches!(
+            fields.get(2).and_then(super::symbol),
+            Some("tool_start" | "tool_wait")
+        ) && matches!(fields.get(3).map(Value::datum), Some(Value::Map(data))
+                if data.get(&Value::sym("call_id")).and_then(text) == Some(call_id))
+    })
 }
 
 // r[impl minds.tool]
@@ -79,6 +107,7 @@ pub(super) async fn execute(
         return Err("invalid pending invocation".into());
     };
     let mut scope = scope.clone();
+    let mut original_claim = claim(events, call.id).cloned();
     let evaluation = if call.started {
         Err("tool evaluation interrupted by restart".to_owned())
     } else {
@@ -104,6 +133,7 @@ pub(super) async fn execute(
             "tool_start",
             map([("call_id", string(call.id))]),
         ));
+        original_claim = history.back().cloned();
         let Some(minds) = super::ready_minds(&scope) else {
             return Err("lost pending tool history".into());
         };
@@ -114,16 +144,30 @@ pub(super) async fn execute(
         // A restart after this commit must never repeat an effect, even before its first suspension.
         save(scope.clone())?;
         match source {
-            Ok(source) => eval::submit_recorded(scope.clone(), source).await,
+            Ok(source) => {
+                let owner = mind_id.clone();
+                let call_id = call.id.to_owned();
+                let saved_claim = original_claim.clone();
+                let guarded = scope.clone().guard_updates(move |latest, before, after| {
+                    tool_updates(
+                        &owner,
+                        latest,
+                        before,
+                        after,
+                        saved_claim.as_ref().map(|event| (call_id.as_str(), event)),
+                    )
+                });
+                eval::submit_recorded(guarded, source).await
+            }
             Err(reason) => Err(reason),
         }
     };
     let mut root = scope.clone();
     let mut published = false;
     let output = match evaluation {
-        Ok((candidate, value)) => match protect(&scope, &candidate) {
+        Ok((candidate, value)) => match tool_updates(mind_id, &scope, &scope, &candidate, None) {
             Err(reason) => Err(reason),
-            Ok(()) => {
+            Ok(candidate) => {
                 root = candidate;
                 let mut terminal = eval::settle(value);
                 let result = match futures::poll!(&mut terminal) {
@@ -159,11 +203,20 @@ pub(super) async fn execute(
         }
     };
     let Some(minds) = super::ready_minds(&root) else {
-        return Err("lost pending tool history".into());
+        return Ok(root);
     };
     let Some(Value::List(current)) = minds.get(mind_id).map(Value::datum) else {
-        return Err("lost pending tool history".into());
+        return Ok(root);
     };
+    let expected = Call {
+        started: true,
+        ..call
+    };
+    if original_claim.as_ref() != claim(current, call.id)
+        || !Turn::read(current).is_some_and(|turn| turn.calls.front() == Some(&expected))
+    {
+        return Ok(root);
+    }
     let mut history = current.clone();
     history.push_back(event(
         result_id,

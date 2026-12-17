@@ -220,10 +220,10 @@ impl Store {
     }
 
     // r[impl server.session] r[impl cli.form] r[impl cli.abort] r[impl server.durability]
+    // r[impl minds.history-authority]
     pub(crate) fn accept(&mut self, candidate: Scope) -> Result<(), String> {
         self.health.check()?;
         if !self.persisted || !self.root.same_root(&candidate) {
-            crate::inference::protect_tool_history(&self.root, &candidate)?;
             self.save(candidate)?;
         }
         Ok(())
