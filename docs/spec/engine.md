@@ -251,3 +251,6 @@ Start the execution budget at Bash launch. The default is 10 seconds and the max
 r[hands.disconnect]
 On disconnect settle all outstanding invocations for that connection as disconnected with output received so far. Drop queued work and keep the hand available for reconnection. Never replay a command automatically.
 
+
+r[value.predicate-inspection]
+**Review.** Predicate argument inspection preserves the outer handle across symbol lookup and selection from a collection. Do not invoke a plain External resolver, wait for a pending invocation, or recursively settle a container to classify it. A settling source may supply its immediate sample. Unwrap source occurrence metadata for type checks. Evaluate computations needed to obtain the inspected operand once, observing ordinary effects and faults during their evaluation. Predicate calls are first-class natives, including through aliases and `apply`. Wrong arity faults.

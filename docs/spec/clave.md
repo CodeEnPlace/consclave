@@ -227,6 +227,11 @@ r[prelude.sequences]
 r[builtin.logic]
 Provide native `nand`, `<=`, and `type-of`. Comparison with `<=` must implement a total order over values.
 
+r[value.predicates]
+**Review.** Use the one-argument natives `clave/is-number`, `clave/is-symbol`, `clave/is-string`, `clave/is-list`, `clave/is-map`, `clave/is-native`, `clave/is-function`, `clave/is-macro`, `clave/is-external`, and `clave/is-volatile` as the primary value predicates. They return the symbols `true` or `false`. Macros also satisfy `clave/is-function`. Both native variants satisfy `clave/is-native`. Ordinary and settling host Externals satisfy `clave/is-external`. A pending invocation satisfies `clave/is-volatile`; once it settles successfully, the predicates classify its final value. A terminal fault satisfies none. A settling External reports its current sample’s volatility and retains its external type. A plain External is sampled independently at each normal read.
+
+Inspect the value itself: `(clave/is-external hands)` returns `true`, while `(clave/is-symbol 'hands)` returns `true`. Use `(clave/is-volatile (first (rest (get payload 'result))))` on a present tool result to test its liveness. The surrounding payload still satisfies `clave/is-map`. `type-of` remains available for the type of an ordinarily evaluated operand.
+
 r[primitive.logic]
 **Review.** `(nand a b)` accepts two boolean symbols and returns the negation of their conjunction. `(<= a b)` compares two values using the language's total value order. `(type-of value)` returns one of the symbols `number`, `symbol`, `string`, `list`, `map`, `external`, `native`, or `function`. Booleans have type `symbol` and macros have type `function`.
 

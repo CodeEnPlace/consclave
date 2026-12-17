@@ -52,7 +52,7 @@ For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then 
 
 To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
 
-Each inference request updates one `stream` event in place in the current mind history. Its ID and start time stay fixed. The `parts` map holds accumulated strings keyed by `(text index)` or `(tool_arguments index)`. Each fragment reaches disk before the next one. When the request ends, the event records `complete`, `provider_error`, or `interrupted`. Tool calls and results retain separate entries. A subsequent `clave run` reads the history after the server finishes draining inference.
+Each inference request updates one `stream` event in place in the current mind history. Its ID and start time stay fixed. The `parts` map holds accumulated strings keyed by `(text index)` or `(tool_arguments index)`. Each fragment reaches disk before the next one. When the request ends, the event records `complete`, `provider_error`, or `interrupted`. A tool call’s entry carries its original source, its status, and its result. A running call can expose a Volatile result. Completed entries keep the literal value or fault reason. A subsequent `clave run` reads the history after the server finishes draining inference.
 
 ### Hands
 
