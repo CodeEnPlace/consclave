@@ -39,6 +39,13 @@ enum Command {
         #[arg(long, default_value = ".clave-hand")]
         identity: PathBuf,
     },
+    /// Watch read-only expressions and print one value per line.
+    Query {
+        #[arg(long, env = "CLAVE_PEER")]
+        peer: String,
+        #[arg(required = true, num_args = 1.., allow_hyphen_values = true)]
+        sexps: Vec<String>,
+    },
     /// Submit one expression to a running server.
     Run {
         /// Server's public iroh endpoint ID. Overrides CLAVE_PEER.
@@ -69,6 +76,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             allowed,
             identity,
         } => network::hand::run(&peer, hostname, allowed, &identity).await?,
+        Command::Query { peer, sexps } => return network::query::run(&peer, sexps).await,
         Command::Run { peer, sexp } => return network::run(&peer, &sexp).await,
     }
     Ok(ExitCode::SUCCESS)
