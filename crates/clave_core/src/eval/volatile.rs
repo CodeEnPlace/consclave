@@ -325,6 +325,7 @@ type MapVersions = Vec<(Map, Option<Value>)>;
 #[derive(Default)]
 struct Settlement {
     preview: bool,
+    visiting: std::collections::HashSet<u64>,
     lists: HashMap<*const im::Vector<Value>, (crate::List, Option<Value>)>,
     maps: HashMap<*const (Value, Value), MapVersions>,
 }
@@ -337,12 +338,17 @@ impl Settlement {
         async move {
             match value {
                 Value::Volatile(job) => {
+                    if !self.visiting.insert(job.id) {
+                        return Err("cyclic volatile result".into());
+                    }
                     let value = if self.preview {
                         job.sample().await?
                     } else {
                         job.completion.clone().await?
                     };
-                    Ok(Some(self.resolve(&value).await?.unwrap_or(value)))
+                    let value = self.resolve(&value).await?.unwrap_or(value);
+                    self.visiting.remove(&job.id);
+                    Ok(Some(value))
                 }
                 Value::List(list) => {
                     let id = Rc::as_ptr(&list.values);
@@ -425,6 +431,21 @@ mod tests {
                 settle(pair).await.unwrap_err(),
                 "volatile producer interrupted"
             );
+        });
+    }
+
+    #[test]
+    fn preview_and_settlement_reject_a_container_with_its_own_handle() {
+        futures::executor::block_on(async {
+            let publisher = Publisher::new(Value::num(1.));
+            let handle = publisher.value();
+            publisher.publish(Value::list([handle.clone()]));
+            assert_eq!(
+                sample(handle.clone()).await.unwrap_err(),
+                "cyclic volatile result"
+            );
+            publisher.finish(Value::list([handle.clone()]));
+            assert_eq!(settle(handle).await.unwrap_err(), "cyclic volatile result");
         });
     }
 
