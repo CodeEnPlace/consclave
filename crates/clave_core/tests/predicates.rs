@@ -16,7 +16,11 @@ fn predicates_classify_handles_without_running_or_waiting_for_them() {
             }),
         );
         let job = eval::Publisher::new(Value::num(3.));
-        let scope = Scope::initial()
+        let (scope, _) = eval::run(Scope::initial(), PRELUDE).await.unwrap();
+        let (scope, _) = eval::run(scope, "(let ext clave/is-external)")
+            .await
+            .unwrap();
+        let scope = scope
             .with_binding("clock", clock.clone())
             .unwrap()
             .with_binding("items", Value::list([clock, job.value()]))
@@ -27,10 +31,6 @@ fn predicates_classify_handles_without_running_or_waiting_for_them() {
                 "broken",
                 Value::Volatile(eval::Invocation::failed("broken".into())),
             )
-            .unwrap();
-        let (scope, _) = eval::run(scope, PRELUDE).await.unwrap();
-        let (scope, _) = eval::run(scope, "(let ext clave/is-external)")
-            .await
             .unwrap();
         for form in [
             "(ext clock)",
