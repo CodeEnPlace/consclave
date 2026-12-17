@@ -657,3 +657,37 @@ fn connected_hand_streams_times_out_and_runs_the_next_command() {
         );
     }
 }
+
+// r[verify minds.history-authority] r[verify minds.history-edit]
+#[test]
+fn tool_can_revise_its_history_and_cannot_delete_an_idle_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let (server, peer) = start(&state);
+    success(run(
+        &peer,
+        r#"(let own (mind/new "tool") sibling (mind/new))"#,
+    ));
+    let sibling = success(run(&peer, "(get minds sibling)"));
+    let edit = r#"(cond ((let patch (do (let h (get-or minds own ()) e (get-or h 2 ())) (set minds own (set h 2 (set e 3 (set (get-or e 3 {}) 'text "corrected")))))) (cond ((let minds patch) 'revised))))"#;
+    let forbidden = "(cond ((let patch (del minds sibling)) (cond ((let minds patch) 'removed))))";
+    let quote = |text: &str| clave_core::print(&clave_core::Value::String(text.into()));
+    let task = format!(
+        "(calls {} {} {})",
+        quote(edit),
+        quote(forbidden),
+        quote("42")
+    );
+    success(run(&peer, &format!("(mind/send own {})", quote(&task))));
+    let read_text = "(get-or (get-or (get-or (get-or minds own ()) 2 ()) 3 {}) 'text false)";
+    assert_eq!(success(run(&peer, read_text)).trim(), r#""corrected""#);
+    let history = success(run(&peer, "(get minds own)"));
+    assert_eq!(history.matches(" tool_result ").count(), 3);
+    assert_eq!(history.matches("status error").count(), 1);
+    assert!(history.contains("reason end_turn"));
+    assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
+    drop(server);
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "(get minds own)")), history);
+    assert_eq!(success(run(&peer, "(get minds sibling)")), sibling);
+}
