@@ -440,6 +440,9 @@ A mind can call the `clave` tool with one S-expression as its `source`. It reads
 (get minds demo)
 ```
 
+r[minds.tool-entry]
+Each new invocation occupies one `tool_call` entry. Its payload’s `status` changes from `queued` to `running`, then to `ok` or `error`. Once the call suspends, `(peek (get payload 'result))` samples its progress. When the call finishes, `result` holds the settled Lisp value or the fault reason. Earlier successful results retain the value they had when the call completed.
+
 Submit the forms separately. The four calls return `1 1 2 2`. Each `cond` selects `x` after its binding has been installed. The temporary `saved` binding reads the earlier value of `x` before rebinding it.
 
 ## Observing an evaluation with `peek`
