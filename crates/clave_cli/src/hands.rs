@@ -154,18 +154,35 @@ impl Registry {
             .with_host_context(self.clone())
             .with_binding("hands", self.install_binding())?
             .with_binding(
+                "bash/check-output",
+                Value::PreviewNative("bash/check-output".into(), check_output),
+            )?
+            .with_binding(
                 "run-bash-on-hand",
                 Value::Native("run-bash-on-hand".into(), submit),
             )
     }
     pub async fn upgrade(&self, mut root: Scope, host: &Scope) -> Result<Scope, String> {
-        let names = ["hands", "run-bash-on-hand", "bash"];
+        let names = [
+            "hands",
+            "run-bash-on-hand",
+            "bash",
+            "bash/check-output",
+            "bash/output-limit",
+        ];
         if names.iter().all(|name| root.global(name).is_some()) {
             return Ok(root);
         }
         let defaults = clave_core::eval::run(host.clone(), clave_core::PRELUDE)
             .await?
             .0;
+        const OLD: &str =
+            "(fn (hand-id command (timeout 10)) (run-bash-on-hand hand-id timeout command))";
+        if let Some(wrapper @ Value::Function(_)) = root.global("bash")
+            && clave_core::read(&clave_core::write_source(&wrapper)?)? == clave_core::read(OLD)?
+        {
+            root = root.with_binding("bash", defaults.global("bash").unwrap())?;
+        }
         let mut added = Vec::new();
         for name in names {
             if root.global(name).is_none() {
@@ -180,8 +197,10 @@ impl Registry {
         }
         if let Some(Value::Map(mut keep)) = root.global("clave-gc-keep") {
             let key = Value::String("hands".into());
-            if !keep.contains_key(&key) {
-                keep.insert(key, Value::list(added));
+            let previous = keep.get(&key).cloned().unwrap_or_else(|| Value::list([]));
+            if let Value::List(mut group) = previous {
+                group.extend(added);
+                keep.insert(key, Value::List(group));
                 root = root.with_binding("clave-gc-keep", Value::Map(keep))?;
             }
         }
@@ -208,6 +227,43 @@ impl Registry {
         peer.pending.insert(serial, tx);
         Ok(Value::Settling("bash".into(), Rc::new(Stream(rx))))
     }
+}
+
+// r[impl hands.spill]
+fn check_output(scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
+    Box::pin(async move {
+        let [result, limit] = <[Value; 2]>::try_from(forms)
+            .map_err(|_| "bash/check-output expects result and byte limit")?;
+        let (scope, result) = evaluate(scope, result).await?;
+        let Value::Map(fields) = result.datum() else {
+            return Err("expected Bash result map".into());
+        };
+        if scope.is_preview() || fields.get(&Value::sym("status")) == Some(&Value::sym("running")) {
+            return Ok((scope, result));
+        }
+        let (scope, limit) = evaluate(scope, limit).await?;
+        let Value::Number(n) = limit.datum() else {
+            return Err("expected nonnegative integer bash/output-limit".into());
+        };
+        if !n.0.is_finite() || n.0 < 0. || n.0.fract() != 0. {
+            return Err("expected nonnegative integer bash/output-limit".into());
+        }
+        let Some(Value::String(text)) = fields.get(&Value::sym("output")) else {
+            return Err("expected Bash output string".into());
+        };
+        if text.len() <= n.0 as usize {
+            return Ok((scope, result));
+        }
+        loop {
+            let name = format!("bash/output-{:032x}", fastrand::u128(..));
+            if scope.global(&name).is_none() {
+                return Ok((
+                    scope.with_binding(name.clone(), result)?,
+                    Value::list([Value::sym("error"), Value::sym(name)]),
+                ));
+            }
+        }
+    })
 }
 
 // r[impl hands.execution] r[impl hands.bash] r[impl hands.timeout]
@@ -267,6 +323,80 @@ mod tests {
             "native"
         );
         assert_eq!(store.eval("saved").await.unwrap(), "17");
+    }
+
+    // r[verify hands.spill]
+    #[tokio::test]
+    async fn wrapper_spills_once_after_settlement_and_preserves_full_utf8() {
+        let registry = Registry::default();
+        let host = registry.install(crate::inference::host().unwrap()).unwrap();
+        let (scope, _) = eval::run(host.clone(), PRELUDE).await.unwrap();
+        let (scope, _) = eval::run(scope, "(let bash/output-limit 2)").await.unwrap();
+        let (tx, mut jobs) = mpsc::unbounded_channel();
+        let token = registry.register("a".into(), "u@a:/".into(), tx);
+        let owner = futures::join!(eval::run(scope.clone(), r#"(bash "a" "one")"#), async {
+            let job = jobs.recv().await.unwrap();
+            registry.progress("a", token, job.id, "é");
+            registry.finish("a", token, job.id, "exited", Some(0));
+        })
+        .0
+        .unwrap();
+        assert_eq!(print(&owner.1), r#"{exit_code 0 output "é" status exited}"#);
+        let (pending, _) = eval::submit(
+            scope.clone(),
+            read(r#"(let entered (bash "a" "stream"))"#).unwrap(),
+        )
+        .await
+        .unwrap();
+        let job = jobs.recv().await.unwrap();
+        registry.progress("a", token, job.id, "large");
+        assert_eq!(
+            print(
+                &eval::run(pending.clone(), "(peek entered)")
+                    .await
+                    .unwrap()
+                    .1
+            ),
+            r#"{output "large" status running}"#
+        );
+        registry.finish("a", token, job.id, "exited", Some(0));
+        let (_, aliases) = eval::run(pending, "(list entered entered)").await.unwrap();
+        let Value::List(aliases) = aliases else {
+            panic!("missing aliases")
+        };
+        assert_eq!(aliases[0], aliases[1]);
+        let result = futures::join!(eval::run(scope, r#"((fn () (bash "a" "two")))"#), async {
+            let job = jobs.recv().await.unwrap();
+            registry.progress("a", token, job.id, "é!");
+            registry.finish("a", token, job.id, "exited", Some(1));
+        })
+        .0
+        .unwrap();
+        let Value::List(pair) = result.1 else {
+            panic!("missing error pair")
+        };
+        assert_eq!(pair[0], Value::sym("error"));
+        let Value::Symbol(name) = &pair[1] else {
+            panic!("missing global name")
+        };
+        let restored = Scope::load_state(&host, &result.0.write_state().unwrap()).unwrap();
+        assert_eq!(
+            print(&restored.global(name).unwrap()),
+            r#"{exit_code 1 output "é!" status exited}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn upgrades_the_bundled_wrapper_in_saved_roots() {
+        let registry = Registry::default();
+        let host = registry.install(crate::inference::host().unwrap()).unwrap();
+        let (old, _) = eval::run(host.clone(), "(let bash (fn (hand-id command (timeout 10)) (run-bash-on-hand hand-id timeout command)))").await.unwrap();
+        let upgraded = registry.upgrade(old, &host).await.unwrap();
+        assert!(
+            clave_core::write_source(&upgraded.global("bash").unwrap())
+                .unwrap()
+                .contains("bash/check-output")
+        );
     }
 
     // r[verify hands.registration] r[verify hands.discovery] r[verify hands.bash]
