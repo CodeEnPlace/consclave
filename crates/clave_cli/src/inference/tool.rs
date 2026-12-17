@@ -222,7 +222,7 @@ pub(super) async fn execute(
             Ok(candidate) => {
                 root = candidate;
                 let mut terminal = eval::settle(value.clone());
-                let result = match futures::poll!(&mut terminal) {
+                match futures::poll!(&mut terminal) {
                     std::task::Poll::Ready(result) => result,
                     std::task::Poll::Pending => {
                         if inline
@@ -254,8 +254,7 @@ pub(super) async fn execute(
                         }
                         result
                     }
-                };
-                result
+                }
             }
         },
         Err(reason) => Err(reason),
