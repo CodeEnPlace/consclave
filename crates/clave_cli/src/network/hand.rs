@@ -341,7 +341,7 @@ mod tests {
     // r[verify hands.disconnect]
     #[tokio::test]
     async fn cancelling_a_session_terminates_all_running_process_groups() {
-        let command = "sleep 60 & echo $$; wait";
+        let command = "sleep 60 & echo $$ $!; wait";
         let allowed = [command.to_owned()];
         let (jobs, queue) = mpsc::unbounded_channel();
         let (out, mut frames) = mpsc::unbounded_channel();
@@ -352,11 +352,21 @@ mod tests {
         {
             let runners = execute(&allowed, queue, &out);
             let started = async {
+                let mut lines = BTreeMap::<u64, String>::new();
                 while pids.len() < 2 {
                     let Some(Frame::Output { id, delta }) = frames.recv().await else {
                         panic!("expected output from running Bash")
                     };
-                    pids.insert(id, delta.trim().parse::<i32>().unwrap());
+                    let line = lines.entry(id).or_default();
+                    line.push_str(&delta);
+                    if let Some((shell, child)) =
+                        line.strip_suffix('\n').and_then(|s| s.split_once(' '))
+                    {
+                        pids.insert(
+                            id,
+                            [shell.parse::<i32>().unwrap(), child.parse::<i32>().unwrap()],
+                        );
+                    }
                 }
             };
             tokio::select! {
@@ -365,12 +375,17 @@ mod tests {
             }
         }
         tokio::time::timeout(Duration::from_secs(5), async {
-            for pid in pids.values() {
-                // Signal zero checks whether any process in the original group remains.
-                while unsafe { libc::kill(-pid, 0) } == 0 {
+            for &pid in pids.values().flatten() {
+                assert!(pid > 0);
+                loop {
+                    // Signal zero probes the shell or its child without changing their state.
+                    if unsafe { libc::kill(pid, 0) } == -1
+                        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                    {
+                        break;
+                    }
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
-                assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
             }
         })
         .await
