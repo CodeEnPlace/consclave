@@ -1084,7 +1084,7 @@ fn tool_and_client_have_different_model_authority_after_reopening_the_same_journ
 
 // r[verify minds.tool-handoff]
 #[test]
-fn followups_during_bash_are_answered_after_the_tool_result() {
+fn followups_during_bash_preempt_and_completion_wakes_the_mind() {
     let dir = tempfile::tempdir().unwrap();
     let (_server, peer) = start(&dir.path().join("state.redb"));
     let command = "touch started; while [ ! -f release ]; do sleep 0.05; done; printf ready";
@@ -1109,16 +1109,23 @@ fn followups_during_bash_are_answered_after_the_tool_result() {
         assert!(std::time::Instant::now() < deadline);
         thread::sleep(Duration::from_millis(25));
     }
-    for prompt in ["51", "(+ 50 2)"] {
-        assert!(success(run(&peer, &format!(r#"(mind/send id "{prompt}")"#))).starts_with("(ok "));
+    success(run(&peer, r#"(mind/send id "(+ 50 2)")"#));
+    loop {
+        let h = success(run(&peer, "(peek (get-or minds id ()))"));
+        if h.contains("role assistant text \"52\"") {
+            assert!(h.contains("status running"), "{h}");
+            assert!(!h.contains(" tool_completion "), "{h}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{h}");
     }
     fs::write(dir.path().join("release"), "").unwrap();
     loop {
         let h = success(run(&peer, "(peek (get-or minds id ()))"));
-        if h.contains("reason end_turn") {
+        if h.matches("reason end_turn").count() == 2 {
             assert_eq!(h.matches(" tool_call ").count(), 2, "{h}");
-            assert_eq!(h.matches("status ok").count(), 2, "{h}");
-            assert!(h.contains("role assistant text \"52\""), "{h}");
+            assert_eq!(h.matches(" tool_completion ").count(), 1, "{h}");
+            assert!(h.contains("ready"), "{h}");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{h}");

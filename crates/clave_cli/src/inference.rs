@@ -64,6 +64,8 @@ struct Turn<'a> {
     thinking_level: Option<&'a str>,
     messages: Vec<Message<'a>>,
     calls: VecDeque<Call<'a>>,
+    background: Vec<Call<'a>>,
+    waiting_input: bool,
     startup: Option<(&'a str, &'a str)>,
     pending: bool,
     retryable: Option<&'a str>,
@@ -131,12 +133,25 @@ impl<'a> Turn<'a> {
                 continue;
             }
             // Store client messages immediately, but keep a provider's call and results adjacent on replay.
-            if handed_off
-                && kind == "statement"
-                && field("request_id").is_none()
-                && symbol(field("role")?)? == "user"
+            let notice = kind == "tool_completion";
+            if notice
+                || (handed_off
+                    && kind == "statement"
+                    && request.is_none()
+                    && symbol(field("role")?)? == "user")
             {
-                followups.push(Message::Text("user", text(field("text")?)?));
+                let message = Message::Text(
+                    if notice { "tool_completion" } else { "user" },
+                    text(field("text")?)?,
+                );
+                if handed_off {
+                    followups.push(message);
+                } else {
+                    turn.messages.push(message);
+                    assistant_request = None;
+                    turn.pending = true;
+                    turn.paused = false;
+                }
                 continue;
             }
             if last_request != request {
@@ -207,26 +222,44 @@ impl<'a> Turn<'a> {
                             .and_then(text)?,
                     };
                     let result = field("result");
-                    match status {
-                        None => (),
-                        Some(Some("queued")) if result.is_none() => (),
-                        Some(Some("running")) if results.len() == turn.calls.len() => (),
-                        Some(Some(status @ ("ok" | "error")))
-                            if results.len() == turn.calls.len() =>
+                    if let Some(marker) = field("background") {
+                        let marker = symbol(marker)?;
+                        if !matches!(marker, "running" | "queued")
+                            || results.len() != turn.calls.len()
                         {
-                            let value = result?;
-                            let output = if status == "error" {
-                                text(value)?.into()
-                            } else {
-                                clave_core::write_source(value).ok()?.into()
-                            };
-                            results.push(Message::Result {
-                                call,
-                                status,
-                                output,
-                            });
+                            return None;
                         }
-                        _ => return None,
+                        match status? {
+                            Some("queued" | "running") => turn.background.push(call),
+                            Some("ok" | "error") if result.is_some() => (),
+                            _ => return None,
+                        }
+                        results.push(Message::Result {
+                            call, status: "ok",
+                            output: format!("Tool call {id} is {marker} in the background. Its result will follow.").into(),
+                        });
+                    } else {
+                        match status {
+                            None => (),
+                            Some(Some("queued")) if result.is_none() => (),
+                            Some(Some("running")) if results.len() == turn.calls.len() => (),
+                            Some(Some(status @ ("ok" | "error")))
+                                if results.len() == turn.calls.len() =>
+                            {
+                                let value = result?;
+                                let output = if status == "error" {
+                                    text(value)?.into()
+                                } else {
+                                    clave_core::write_source(value).ok()?.into()
+                                };
+                                results.push(Message::Result {
+                                    call,
+                                    status,
+                                    output,
+                                });
+                            }
+                            _ => return None,
+                        }
                     }
                     turn.calls.push_back(call);
                     turn.messages.push(Message::Call(call));
@@ -297,6 +330,7 @@ impl<'a> Turn<'a> {
                 _ => return None,
             }
         }
+        turn.waiting_input = !followups.is_empty();
         (turn.calls.is_empty() || handed_off).then_some(turn)
     }
 
@@ -720,7 +754,7 @@ impl InferenceProvider for TestProvider {
     async fn infer(&self, turn: &Request<'_>, emit: &mut Emit<'_>) -> Result<Response, String> {
         let pause = turn.model == Some("pause-once") && !turn.paused;
         let prompt = turn.messages.iter().rev().find_map(|m| match m {
-            Message::Text("user", prompt) => Some(*prompt),
+            Message::Text("user" | "tool_completion", prompt) => Some(*prompt),
             _ => None,
         });
         let (calls, answer) = if turn.model == Some("tool") && turn.tools.contains(&tool::CLAVE) {
@@ -882,7 +916,14 @@ pub(crate) fn durable_scope(root: &Scope) -> Result<Scope, String> {
     }
 }
 
+pub(crate) type ToolCommit = Box<dyn FnOnce(&Scope) -> Result<Scope, String>>;
+pub(crate) type ToolJob = LocalBoxFuture<'static, ToolCommit>;
+type ActiveCalls = std::rc::Rc<std::cell::RefCell<HashSet<(String, String)>>>;
+
+#[derive(Clone)]
 pub(crate) struct LiveTool {
+    pub jobs: tokio::sync::mpsc::UnboundedSender<ToolJob>,
+    pub active: ActiveCalls,
     pub latest: tokio::sync::watch::Receiver<Scope>,
     pub accepting: tokio::sync::watch::Sender<bool>,
 }
@@ -1059,6 +1100,7 @@ pub(crate) async fn next_live(
             return checkpoint.update(updated);
         }
         if !turn.pending
+            || !turn.calls.is_empty()
             || turn.model.is_none()
             || turn.thinking_level.is_none()
             || !turn
@@ -1369,6 +1411,8 @@ mod tests {
             .unwrap();
         let (published, latest) = tokio::sync::watch::channel(original.clone());
         let live = LiveTool {
+            active: Default::default(),
+            jobs: tokio::sync::mpsc::unbounded_channel().0,
             latest,
             accepting: tokio::sync::watch::channel(false).0,
         };

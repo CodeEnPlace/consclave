@@ -609,6 +609,7 @@ async fn claimed_tool_does_not_start_again_after_process_loss() {
     let history = store.eval("(get minds id)").await.unwrap();
     assert!(!history.contains(" tool_start ") && !history.contains(" tool_result "));
     assert_eq!(history.matches("status ok").count(), 2);
+    assert_eq!(history.matches(" tool_completion ").count(), 2, "{history}");
     assert!(history.contains("tool evaluation interrupted by restart"));
     assert!(history.contains("role assistant text \"42\""), "{history}");
 }

@@ -82,6 +82,11 @@ impl Provider {
                 }
                 Message::Text("system", text) if self == Self::Anthropic => system.push(text),
                 Message::Text(role, text) => {
+                    let role = if role == "tool_completion" {
+                        "user"
+                    } else {
+                        role
+                    };
                     if self == Self::Anthropic {
                         blocks(&mut messages, role)?.push(json!({"type":"text","text":text}));
                     } else {

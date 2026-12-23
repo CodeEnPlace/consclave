@@ -120,7 +120,13 @@ fn claim(history: &Vector<Value>, call_id: &str) -> Option<Value> {
             {
                 Some(Value::List(
                     fields
-                        .update(3, Value::Map(data.without(&Value::sym("result"))))
+                        .update(
+                            3,
+                            Value::Map(
+                                data.without(&Value::sym("result"))
+                                    .without(&Value::sym("background")),
+                            ),
+                        )
                         .into(),
                 ))
             }
@@ -161,6 +167,63 @@ fn position(history: &Vector<Value>, id: &str) -> Option<usize> {
     history
         .iter()
         .position(|e| matches!(e.datum(), Value::List(f) if f.front().and_then(text)==Some(id)))
+}
+
+// A placeholder already replayed to the provider stays fixed. Deliver the eventual value as new input.
+fn finish_inline(
+    root: &Scope,
+    mind: &Value,
+    id: &str,
+    expected: Option<&Value>,
+    status: &str,
+    output: Value,
+) -> Result<Scope, String> {
+    let Some(minds) = super::ready_minds(root) else {
+        return Ok(root.clone());
+    };
+    let Some(Value::List(events)) = minds.get(mind).map(Value::datum) else {
+        return Ok(root.clone());
+    };
+    let Some(mut turn) = Turn::read(events) else {
+        return Ok(root.clone());
+    };
+    let background = turn.background.iter().any(|c| c.id == id);
+    if expected.is_none()
+        || claim(events, id).as_ref() != expected
+        || !(background || turn.calls.front().is_some_and(|c| c.id == id))
+    {
+        return Ok(root.clone());
+    }
+    let mut history = events.clone();
+    let index = position(&history, id).ok_or("missing running invocation")?;
+    if background {
+        let rendered = write_source(&output)?;
+        history.push_back(event(
+            &turn.fresh_id(),
+            "tool_completion",
+            map([
+                ("call_id", string(id)),
+                (
+                    "text",
+                    string(&format!(
+                        "Background tool call {id} completed ({status}): {rendered}"
+                    )),
+                ),
+            ]),
+        ));
+    }
+    amend(&mut history, index, status, Some(output))?;
+    root.clone().with_binding(
+        "minds",
+        Value::Map(minds.update(mind.clone(), Value::List(history))),
+    )
+}
+
+fn terminal_output(result: Result<Value, String>) -> (&'static str, Value) {
+    match result {
+        Ok(value) => ("ok", value),
+        Err(reason) => ("error", Value::String(reason)),
+    }
 }
 
 // r[impl minds.tool] r[impl minds.tool-entry] r[impl minds.tool-lifecycle]
@@ -289,6 +352,33 @@ pub(super) async fn execute(
                         if !root.same_root(&scope) {
                             save(root.clone())?;
                         }
+                        if inline && let Some(live) = live {
+                            let mind = mind_id.clone();
+                            let id = call.id.to_owned();
+                            let key =
+                                (text(&mind).ok_or("invalid mind id")?.to_owned(), id.clone());
+                            let active = live.active.clone();
+                            active.borrow_mut().insert(key.clone());
+                            let job = async move {
+                                let (status, output) = terminal_output(terminal.await);
+                                stop.abort();
+                                Box::new(move |root: &Scope| {
+                                    active.borrow_mut().remove(&key);
+                                    finish_inline(
+                                        root,
+                                        &mind,
+                                        &id,
+                                        original_claim.as_ref(),
+                                        status,
+                                        output,
+                                    )
+                                }) as super::ToolCommit
+                            };
+                            live.jobs
+                                .send(Box::pin(job))
+                                .map_err(|_| "tool worker stopped")?;
+                            return Ok(root);
+                        }
                         published = true;
                         if let Some(live) = live {
                             live.accepting.send_replace(true);
@@ -315,6 +405,16 @@ pub(super) async fn execute(
             ("error", Value::String(reason))
         }
     };
+    if inline {
+        return finish_inline(
+            &root,
+            mind_id,
+            call.id,
+            original_claim.as_ref(),
+            status,
+            output,
+        );
+    }
     let Some(minds) = super::ready_minds(&root) else {
         return Ok(root);
     };
@@ -331,25 +431,20 @@ pub(super) async fn execute(
         return Ok(root);
     }
     let mut history = current.clone();
-    if inline {
-        let pos = position(&history, call.id).ok_or("missing running invocation")?;
-        amend(&mut history, pos, status, Some(output))?;
-    } else {
-        let output = match output {
-            Value::String(reason) if status == "error" => reason,
-            value => write_source(&value)?,
-        };
-        history.push_back(event(
-            result_id,
-            "tool_result",
-            map([
-                ("request_id", string(call.request_id)),
-                ("call_id", string(call.id)),
-                ("status", Value::sym(status)),
-                ("output", Value::String(output)),
-            ]),
-        ));
-    }
+    let output = match output {
+        Value::String(reason) if status == "error" => reason,
+        value => write_source(&value)?,
+    };
+    history.push_back(event(
+        result_id,
+        "tool_result",
+        map([
+            ("request_id", string(call.request_id)),
+            ("call_id", string(call.id)),
+            ("status", Value::sym(status)),
+            ("output", Value::String(output)),
+        ]),
+    ));
     root.with_binding(
         "minds",
         Value::Map(minds.update(mind_id.clone(), Value::List(history))),
@@ -369,9 +464,64 @@ pub(super) async fn next(
         if !text(id).is_some_and(super::valid_id) {
             continue;
         }
-        if let Some(mut turn) = Turn::read(events)
-            && let Some(call) = turn.calls.front().copied()
+        let Some(mut turn) = Turn::read(events) else {
+            continue;
+        };
+        if turn.waiting_input
+            && let Some(call) = turn.calls.front()
+            && let Some(index) = position(events, call.id)
+            && matches!(events[index].datum(), Value::List(f) if matches!(f[3].datum(), Value::Map(m) if m.contains_key(&Value::sym("status"))))
         {
+            let mut history = events.clone();
+            for call in &turn.calls {
+                let index = position(&history, call.id).ok_or("missing pending call")?;
+                let Value::List(fields) = events[index].datum() else {
+                    unreachable!()
+                };
+                let Value::Map(data) = fields[3].datum() else {
+                    unreachable!()
+                };
+                let data = data.update(
+                    Value::sym("background"),
+                    Value::sym(if call.started { "running" } else { "queued" }),
+                );
+                history.set(
+                    index,
+                    Value::List(fields.update(3, Value::Map(data)).into()),
+                );
+            }
+            return scope
+                .clone()
+                .with_binding(
+                    "minds",
+                    Value::Map(minds.update(id.clone(), Value::List(history))),
+                )
+                .map(Some);
+        }
+        // Deliver the interrupting message before recovering or starting queued background siblings.
+        if turn.calls.is_empty()
+            && turn.pending
+            && turn.provider.and_then(super::Provider::named).is_some()
+        {
+            continue;
+        }
+        let mut requests = std::collections::HashSet::new();
+        for call in turn
+            .calls
+            .front()
+            .copied()
+            .into_iter()
+            .chain(turn.background.clone())
+        {
+            if !requests.insert(call.request_id)
+                || live.is_some_and(|live| {
+                    live.active
+                        .borrow()
+                        .contains(&(text(id).unwrap().to_owned(), call.id.to_owned()))
+                })
+            {
+                continue;
+            }
             return execute(scope, id, events, call, &turn.fresh_id(), save, live)
                 .await
                 .map(Some);
@@ -384,10 +534,13 @@ pub(super) async fn next(
 pub(super) fn test_response(messages: &[Message<'_>]) -> (Vec<String>, Option<String>) {
     let Some(user) = messages
         .iter()
-        .rposition(|m| matches!(m, Message::Text("user", _)))
+        .rposition(|m| matches!(m, Message::Text("user" | "tool_completion", _)))
     else {
         return (vec![], None);
     };
+    if let Message::Text("tool_completion", notice) = messages[user] {
+        return (vec![], Some(notice.to_owned()));
+    }
     let outputs: Vec<_> = messages[user + 1..]
         .iter()
         .filter_map(|m| match m {
