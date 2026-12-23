@@ -10,7 +10,6 @@ pub(super) struct Context {
     pub form: Value,
     pub index: usize,
     pub range: Range<usize>,
-    pub prefix: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -277,7 +276,6 @@ impl<'a> Layout<'a> {
         } else {
             read(text).ok()?
         };
-        let prefix = self.raw[range.start..cursor].to_owned();
         let with = |sub: &str| {
             completion_form(&format!(
                 "({} {} {}",
@@ -299,7 +297,6 @@ impl<'a> Layout<'a> {
             form,
             index: index?,
             range,
-            prefix,
         })
     }
 }
@@ -443,7 +440,6 @@ mod tests {
         let c = Layout::parse(s).completion(at + 1).unwrap();
         assert_eq!(c.index, 7);
         assert_eq!(&s[c.range], "foo");
-        assert_eq!(c.prefix, "f");
         let at = s.find("z foo").unwrap();
         assert_eq!(Layout::parse(s).completion(at).unwrap().index, 6);
         assert!(

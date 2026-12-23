@@ -231,13 +231,43 @@ impl Row {
     }
 }
 
+struct Candidate {
+    text: String,
+    description: String,
+}
+
+impl Candidate {
+    fn parse(value: &Value) -> Option<Self> {
+        let (text, description) = match value.datum() {
+            Value::List(parts) if (1..=2).contains(&parts.len()) => {
+                let Value::Symbol(_) = parts[0].datum() else {
+                    return None;
+                };
+                let description = match parts.get(1).map(Value::datum) {
+                    Some(Value::String(s)) => super::clean(s),
+                    None => String::new(),
+                    _ => return None,
+                };
+                (print(&parts[0]), description)
+            }
+            // Existing custom helpers can still return bare candidates.
+            Value::Symbol(_) => (print(value), String::new()),
+            Value::String(s) => (s.clone(), String::new()),
+            _ => return None,
+        };
+        (!text.is_empty() && !text.chars().any(char::is_control))
+            .then_some(Self { text, description })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Chat {
     rows: Vec<Row>,
     custom: HashMap<String, String>,
-    completions: Option<Vec<String>>,
+    completions: Option<Vec<Candidate>>,
     selected: Option<usize>,
-    pending_tab: Option<bool>,
+    cycle_offset: isize,
+    dismissed: bool,
     draft: Draft,
     scroll: usize,
     width: Cell<usize>,
@@ -357,7 +387,7 @@ impl Chat {
     }
 
     pub(super) fn completion_query(&self) -> Option<String> {
-        if self.pending_tab.is_none() && self.selected.is_none() {
+        if self.dismissed {
             return None;
         }
         let ctx = Layout::parse(&self.draft.text).completion(self.draft.cursor)?;
@@ -369,30 +399,26 @@ impl Chat {
     }
 
     pub(super) fn set_completions(&mut self, value: &Value) {
-        if self.pending_tab.is_none() && self.selected.is_none() {
+        if self.dismissed {
             return;
         };
         let items = match value.datum() {
-            Value::List(xs) => xs
-                .iter()
-                .filter_map(|v| match v.datum() {
-                    Value::Symbol(_) => Some(print(v)),
-                    Value::String(s) => Some(s.clone()),
-                    _ => None,
-                })
-                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
-                .collect::<Vec<_>>(),
+            Value::List(xs) => xs.iter().filter_map(Candidate::parse).collect::<Vec<_>>(),
             _ => vec![],
         };
-        if items.is_empty() {
-            self.dismiss();
-            return;
-        }
-        self.selected = self.selected.map(|i| i.min(items.len() - 1));
+        let previous = self
+            .selected
+            .and_then(|i| self.completions.as_ref()?.get(i));
+        self.selected = if items.is_empty() {
+            None
+        } else {
+            let index = previous
+                .and_then(|p| items.iter().position(|item| item.text == p.text))
+                .unwrap_or(0);
+            Some((index as isize + self.cycle_offset).rem_euclid(items.len() as isize) as usize)
+        };
+        self.cycle_offset = 0;
         self.completions = Some(items);
-        if let Some(back) = self.pending_tab.take() {
-            self.tab(back);
-        }
     }
 
     pub(super) fn scroll(&mut self, lines: i16) {
@@ -411,7 +437,7 @@ impl Chat {
         }
     }
     pub(super) fn paste(&mut self, text: &str) {
-        self.dismiss();
+        let before = self.completion_query();
         self.draft.insert(
             &text
                 .replace("\r\n", "\n")
@@ -420,61 +446,40 @@ impl Chat {
                 .filter(|c| *c == '\n' || !c.is_control())
                 .collect::<String>(),
         );
+        self.dismissed = false;
+        if before != self.completion_query() {
+            self.reset_completions();
+        }
     }
     pub(super) fn sent(&mut self) {
         self.draft = Draft::default();
-        self.dismiss();
+        self.reset_completions();
         self.scroll = 0;
     }
-    fn dismiss(&mut self) {
+    fn reset_completions(&mut self) {
+        self.dismissed = false;
         self.completions = None;
         self.selected = None;
-        self.pending_tab = None;
+        self.cycle_offset = 0;
     }
     fn replace(&mut self, range: Range<usize>, text: &str) {
-        self.dismiss();
+        self.reset_completions();
+        self.dismissed = true;
         self.draft.cursor = range.start + text.len();
         self.draft.text.replace_range(range, text);
     }
 
     // r[impl tui.inline-completion]
     fn tab(&mut self, backwards: bool) {
-        let Some(ctx) = Layout::parse(&self.draft.text).completion(self.draft.cursor) else {
+        self.dismissed = false;
+        if self.completion_query().is_none() {
             return;
-        };
-        let Some(items) = self.completions.as_ref() else {
-            self.pending_tab = Some(backwards);
-            return;
-        };
-        let Some(first) = items.first() else {
-            self.dismiss();
-            return;
-        };
-        if let Some(i) = self.selected {
-            self.selected = Some(if backwards {
-                (i + items.len() - 1) % items.len()
-            } else {
-                (i + 1) % items.len()
-            });
-        } else if items.len() == 1 {
-            let item = first.clone();
-            self.replace(ctx.range, &item);
-        } else {
-            let mut end = 0;
-            for (i, c) in first.char_indices() {
-                let next = i + c.len_utf8();
-                if !items.iter().skip(1).all(|s| s.starts_with(&first[..next])) {
-                    break;
-                }
-                end = next;
-            }
-            let prefix = &first[..end];
-            if !backwards && prefix.starts_with(&ctx.prefix) && prefix.len() > ctx.prefix.len() {
-                let prefix = prefix.to_owned();
-                self.replace(ctx.range, &prefix);
-            } else {
-                self.selected = Some(if backwards { items.len() - 1 } else { 0 });
-            }
+        }
+        let step = if backwards { -1 } else { 1 };
+        if let (Some(i), Some(items)) = (self.selected, &self.completions) {
+            self.selected = Some((i as isize + step).rem_euclid(items.len() as isize) as usize);
+        } else if self.completions.is_none() {
+            self.cycle_offset = self.cycle_offset.saturating_add(step);
         }
     }
 
@@ -494,16 +499,22 @@ impl Chat {
                 self.tab(key.code == KeyCode::Up);
                 Action::None
             }
-            KeyCode::Esc if self.selected.is_some() || self.pending_tab.is_some() => {
-                self.dismiss();
+            KeyCode::Esc
+                if self.selected.is_some()
+                    || (self.completions.is_none() && self.completion_query().is_some()) =>
+            {
+                self.reset_completions();
+                self.dismissed = true;
                 Action::None
             }
             KeyCode::Esc => Action::Normal,
-            KeyCode::Enter if self.pending_tab.is_some() => Action::None,
+            KeyCode::Enter if self.completions.is_none() && self.completion_query().is_some() => {
+                Action::None
+            }
             KeyCode::Enter if self.selected.is_some() => {
                 if let Some(i) = self.selected.take()
                     && let Some(items) = &self.completions
-                    && let Some(text) = items.get(i).cloned()
+                    && let Some(text) = items.get(i).map(|c| c.text.clone())
                     && let Some(ctx) = Layout::parse(&self.draft.text).completion(self.draft.cursor)
                 {
                     self.replace(ctx.range, &text);
@@ -511,15 +522,18 @@ impl Chat {
                 Action::None
             }
             KeyCode::Enter if !mind_id.is_empty() && !self.draft.text.is_empty() => {
-                self.dismiss();
                 match Layout::parse(&self.draft.text).submit(mind_id) {
                     Ok(s) => Action::Send(s),
                     Err(e) => Action::Error(e),
                 }
             }
             _ => {
-                self.dismiss();
+                let before = self.completion_query();
                 self.draft.edit(key, self.width.get().max(1));
+                self.dismissed = false;
+                if before != self.completion_query() {
+                    self.reset_completions();
+                }
                 Action::None
             }
         }
@@ -645,7 +659,13 @@ impl Chat {
         }
     }
 
-    fn draw_completions(&self, frame: &mut Frame, area: Rect, items: &[String], selected: usize) {
+    fn draw_completions(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        items: &[Candidate],
+        selected: usize,
+    ) {
         let height = (items.len().min(6) as u16 + 2).min(area.height);
         if height < 3 {
             return;
@@ -668,7 +688,12 @@ impl Chat {
                 Style::default()
             };
             frame.render_widget(
-                Paragraph::new(label.as_str()).style(style),
+                Paragraph::new(if label.description.is_empty() {
+                    label.text.clone()
+                } else {
+                    format!("{}  {}", label.text, label.description)
+                })
+                .style(style),
                 Rect::new(inner.x, inner.y + dy as u16, inner.width, 1),
             );
         }
@@ -883,13 +908,22 @@ mod tests {
         chat.key(key(KeyCode::End), "id");
         chat.paste("/ ((sk");
         assert_eq!(chat.mode(), "SEXP");
-        chat.key(key(KeyCode::Tab), "id");
-        let matches = Value::list([Value::sym("skills"), Value::sym("skill/tool")]);
+        let matches = clave_core::read(r#"((skills "Skill registry") (skill/tool))"#).unwrap();
         chat.set_completions(&matches);
-        assert_eq!(chat.draft.text, "猫/ ((skill");
-        // Wait for suggestions for the new prefix, then cycle through the supplied order.
-        chat.key(key(KeyCode::Tab), "id");
-        chat.set_completions(&matches);
+        assert_eq!(chat.draft.text, "猫/ ((sk");
+        let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        term.draw(|frame| chat.draw(frame, frame.area(), true))
+            .unwrap();
+        let screen = term.backend().buffer();
+        let rows: Vec<String> = (0..10)
+            .map(|y| (0..40).map(|x| screen[(x, y)].symbol()).collect())
+            .collect();
+        assert!(
+            rows.iter()
+                .position(|r| r.contains("skills  Skill registry"))
+                .unwrap()
+                < rows.iter().position(|r| r.contains(" Message ")).unwrap()
+        );
         assert_eq!(chat.mode(), "COMPLETE");
         chat.key(key(KeyCode::BackTab), "id");
         assert!(matches!(chat.key(key(KeyCode::Enter), "id"), Action::None));
@@ -904,6 +938,21 @@ mod tests {
             chat.key(key(KeyCode::Enter), "id"),
             Action::Send(_)
         ));
+    }
+
+    #[test]
+    fn single_candidate_waits_for_enter_and_only_inserts_the_symbol() {
+        let mut chat = Chat::default();
+        chat.paste("((skill cl");
+        let candidates = clave_core::read(r#"((|clave guide| "Read the guide"))"#).unwrap();
+        chat.set_completions(&candidates);
+        for code in [KeyCode::Tab, KeyCode::BackTab] {
+            chat.key(key(code), "id");
+            assert_eq!(chat.draft.text, "((skill cl");
+        }
+        assert!(matches!(chat.key(key(KeyCode::Enter), "id"), Action::None));
+        assert_eq!(chat.draft.text, "((skill |clave guide|");
+        assert!(chat.completion_query().is_none());
     }
 
     #[test]
@@ -957,8 +1006,7 @@ mod tests {
             let scope = clave_core::eval::run(scope, "(let clave/human/inline-sexp-helper-completions (fn (form index) (list form index)))").await.unwrap().0;
             let mut chat = Chat::default();
             chat.paste("source / ((unbound (unknown arg");
-            assert!(chat.completion_query().is_none());
-            chat.key(key(KeyCode::Tab), "id");
+            assert!(chat.completion_query().is_some());
             let request = chat.completion_query().unwrap();
             let result = clave_core::eval::query(scope, clave_core::read(&request).unwrap())
                 .await

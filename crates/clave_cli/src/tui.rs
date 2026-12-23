@@ -350,8 +350,10 @@ impl App {
         };
         let hint = if !self.status.is_empty() {
             clean(&self.status)
+        } else if mode == "COMPLETE" {
+            "Tab / Shift-Tab cycle  Enter insert  Esc dismiss".into()
         } else if self.editing {
-            "(( expression  Tab complete  Enter send".into()
+            "(( expression  Enter send".into()
         } else if self.sidebar_focus {
             "j/k move  Enter open  n new mind  ? keys".into()
         } else if self.view == View::State {

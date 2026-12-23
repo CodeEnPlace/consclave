@@ -119,8 +119,12 @@
                    (keys (reduce (fn (table name) (set table name true)) (clave/bindings)
                      '(clave/bindings clave/inspect-path clave/replace-path cond fn gc let macro
                        peek quasiquote quote restore-value)))))
-            (filter (fn (name) (and (clave/is-symbol name)
-              (starts-with prefix (string->list (symbol->string name))))) choices)))))
+            (let matches (filter (fn (name) (and (clave/is-symbol name)
+              (starts-with prefix (string->list (symbol->string name))))) choices))
+            (map (fn (name)
+              (let desc (if (first (rest target))
+                (get-or (get-or skills name {}) 'description ()) ()))
+              (if (clave/is-string desc) (list name desc) (list name))) matches)))))
   ; r[impl tui.tool-renderer]
   clave/human/render-tool-use (fn (event) ())
   minds {}

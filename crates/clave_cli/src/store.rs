@@ -127,6 +127,24 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
     };
     let old = Value::sym("clave/human/shortcuts");
     if !group.contains(&old) {
+        // A persisted prelude is user-editable. Only replace the exact previous bundled definition.
+        const HELPER: &str = "clave/human/inline-sexp-helper-completions";
+        const LEGACY: &str = include_str!("store/legacy-inline-helper.clave");
+        if let Some(v @ Value::Function(_)) = root.global(HELPER)
+            && let Ok(source) = clave_core::write_source(&v)
+            && clave_core::read(&source).ok() == Some(clave_core::read(LEGACY)?)
+        {
+            let defaults = eval::run(host.clone(), PRELUDE).await?.0;
+            return Ok((
+                root.with_binding(
+                    HELPER,
+                    defaults
+                        .global(HELPER)
+                        .ok_or("missing bundled completion helper")?,
+                )?,
+                true,
+            ));
+        }
         return Ok((root, false));
     }
     let mut root = root;

@@ -175,3 +175,20 @@ fn upgrading_a_shortcut_registry_keeps_custom_values_and_installs_the_skill_form
         "\"retained\"\n"
     );
 }
+
+// r[verify cli.inline-upgrade]
+#[test]
+fn previous_default_completion_helper_acquires_skill_descriptions_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("completions.redb");
+    let legacy = include_str!("../src/store/legacy-inline-helper.clave");
+    success(probe(
+        &state,
+        &format!("(let clave/human/inline-sexp-helper-completions {legacy})"),
+    ));
+    let source = "(clave/human/inline-sexp-helper-completions '(skill cl) 1)";
+    assert_eq!(
+        success(probe(&state, source)).trim(),
+        r#"((clave "info on the clave language"))"#
+    );
+}
