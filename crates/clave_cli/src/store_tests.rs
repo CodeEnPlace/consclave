@@ -1120,3 +1120,138 @@ async fn journal_keeps_pending_observations_across_failure_and_discards_detached
             .contains("unknown")
     );
 }
+
+// r[verify minds.model-ratchet]
+#[tokio::test]
+async fn tool_and_halt_hook_cannot_restore_a_pre_downgrade_history_after_restart() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("rank.redb");
+    let mut store = Store::open(&path).await.unwrap();
+    store
+        .eval(r#"(let me (mind/new "gpt-4.1-mini" "oai"))"#)
+        .await
+        .unwrap();
+    store
+        .eval("(let archived (get-or minds me ()))")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .eval("(mind/set-model me 'test 'tool 'none)")
+            .await
+            .unwrap(),
+        "(ok ())"
+    );
+    drop(store);
+
+    let mut store = Store::open(&path).await.unwrap();
+    store
+        .eval("(let on-halt (fn (id) (mind/replace-history id archived)))")
+        .await
+        .unwrap();
+    store
+        .eval(r#"(mind/send me "(mind/replace-history me archived)")"#)
+        .await
+        .unwrap();
+    store.infer_until_idle().await.unwrap();
+    let history = store.eval("(get-or minds me ())").await.unwrap();
+    assert!(
+        history.contains("status error") && history.contains("halt_error"),
+        "{history}"
+    );
+    assert_eq!(history.matches(" configure ").count(), 2);
+    assert!(
+        history.contains("model rank exceeds mind authority"),
+        "{history}"
+    );
+    assert_eq!(
+        store
+            .eval("(mind/set-model me 'oai 'gpt-4.1-mini 'none)")
+            .await
+            .unwrap(),
+        "(ok ())"
+    );
+}
+
+// r[verify minds.model-ratchet]
+#[tokio::test]
+async fn detached_history_edit_is_checked_before_publication() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("rank.redb")).await.unwrap();
+    let (open, gate) = tokio::sync::watch::channel(false);
+    store
+        .save(
+            store
+                .root()
+                .clone()
+                .with_binding("gate", Value::Settling("gate".into(), Rc::new(Gate(gate))))
+                .unwrap(),
+        )
+        .unwrap();
+    store
+        .eval(r#"(let me (mind/new "gpt-4.1-mini" "oai"))"#)
+        .await
+        .unwrap();
+    store
+        .eval("(let archived (get-or minds me ()))")
+        .await
+        .unwrap();
+    store
+        .eval("(mind/set-model me 'test 'tool 'none)")
+        .await
+        .unwrap();
+    store.eval(r#"(mind/send me "(cond ((let pending (cond (gate (mind/replace-history me archived)))) 42))")"#).await.unwrap();
+    let (shared, mut jobs) = store.driven();
+    loop {
+        let root = shared.borrow().root().clone();
+        let Some(next) = crate::inference::next(&root, |next| shared.borrow_mut().save(next))
+            .await
+            .unwrap()
+        else {
+            break;
+        };
+        shared.borrow_mut().save(next).unwrap();
+    }
+    let before = shared.borrow().root().global("minds").unwrap();
+    open.send_replace(true);
+    while let Ok(job) = jobs.try_recv() {
+        job.await;
+    }
+    let result = match Store::submit(&shared, "pending").await {
+        Ok(value) => eval::settle(value).await.unwrap_err(),
+        Err(reason) => reason,
+    };
+    assert!(
+        result.contains("model rank exceeds") || result.contains("history replaced"),
+        "{result}"
+    );
+    assert_eq!(shared.borrow().root().global("minds").unwrap(), before);
+}
+
+// r[verify minds.model-ratchet]
+#[tokio::test]
+async fn automatic_hook_entrypoints_are_only_replaceable_by_the_human() {
+    let dir = tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("hooks.redb")).await.unwrap();
+    store.eval(r#"(let me (mind/new "tool"))"#).await.unwrap();
+    let halt = store.root().global("on-halt").unwrap();
+    let startup = store.root().global("mind/on-startup").unwrap();
+    let commands = r#"(calls "(let on-halt (fn (id) id))" "(let mind/on-startup (fn (id) id))")"#;
+    store
+        .eval(&format!(
+            "(mind/send me {})",
+            print(&Value::String(commands.into()))
+        ))
+        .await
+        .unwrap();
+    store.infer_until_idle().await.unwrap();
+    let history = store.eval("(get-or minds me ())").await.unwrap();
+    assert_eq!(history.matches("status error").count(), 2, "{history}");
+    assert_eq!(store.root().global("on-halt").as_ref(), Some(&halt));
+    assert_eq!(
+        store.root().global("mind/on-startup").as_ref(),
+        Some(&startup)
+    );
+    store.eval("(let on-halt (fn (id) id))").await.unwrap();
+    assert_ne!(store.root().global("on-halt").as_ref(), Some(&halt));
+}

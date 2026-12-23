@@ -188,6 +188,7 @@ impl Scope {
 // r[impl scope.root]
 #[derive(Clone)]
 pub struct Scope {
+    execution_context: Option<Rc<dyn std::any::Any>>,
     pub(super) driver: Option<super::volatile::Driver>,
     pub(super) waiting: Option<Rc<super::volatile::Waitpoint>>,
     pub(super) updates: Option<super::volatile::Updates>,
@@ -215,6 +216,10 @@ impl Scope {
                 ("true".to_owned(), Value::sym("true")),
                 ("false".to_owned(), Value::sym("false")),
                 (
+                    "mind/model-options".to_owned(),
+                    crate::model_catalog::options(),
+                ),
+                (
                     "skills".to_owned(),
                     Value::Map(im::ordmap! {Value::sym("clave") => Value::Map(language)}),
                 ),
@@ -227,6 +232,7 @@ impl Scope {
                     .collect(),
                 None,
             )),
+            execution_context: None,
             locals: Locals::default(),
             evaluation_depth: 0,
             read_only: false,
@@ -237,6 +243,16 @@ impl Scope {
             registry: Default::default(),
             cursor: None,
         }
+    }
+
+    /// Invocation metadata is inherited by continuations and never stored in a root or captured in Lisp functions.
+    pub fn with_execution_context<T: 'static>(mut self, context: T) -> Self {
+        self.execution_context = Some(Rc::new(context));
+        self
+    }
+
+    pub fn execution_context<T: 'static>(&self) -> Option<&T> {
+        self.execution_context.as_ref()?.downcast_ref()
     }
 
     pub fn with_host_context<T: 'static>(mut self, context: T) -> Self {
@@ -1008,6 +1024,7 @@ impl Scope {
                     query_readers: host.root.query_readers.clone(),
                     ..Root::new(values, host.root.host_context.clone())
                 }),
+                execution_context: None,
                 locals: Locals::default(),
                 evaluation_depth: 0,
                 read_only: false,

@@ -2,6 +2,7 @@
 pub mod builtins;
 pub mod eval;
 mod layout;
+pub mod model_catalog;
 pub mod reader;
 pub mod value;
 pub use eval::{Scope, evaluate, load_source, write_source, write_source_with_width};

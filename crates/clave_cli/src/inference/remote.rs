@@ -3,6 +3,7 @@ mod stream;
 use super::{
     Emit, InferenceProvider, Map, Message, ProviderCall, ProviderReplay, Request, Response, Value,
 };
+use clave_core::model_catalog::{ModelConfig, ThinkingApi};
 use serde_json::{Value as Json, json};
 use std::{collections::HashSet, time::Duration};
 
@@ -134,9 +135,25 @@ impl Provider {
             }
         };
         let level = request.thinking_level.unwrap_or("none");
-        match self {
-            Self::OpenAi if level != "none" => body["reasoning"] = json!({"effort":level}),
-            Self::Anthropic if level != "none" => {
+        let wire = request
+            .model
+            .and_then(|model| ModelConfig::lookup(self.name(), model, level))
+            .map(ModelConfig::thinking_api)
+            .unwrap_or(match self {
+                Self::OpenAi => ThinkingApi::OpenAiEffort,
+                Self::Anthropic => ThinkingApi::AnthropicBudget,
+                Self::Moonshot => ThinkingApi::MoonshotSwitch,
+            });
+        match wire {
+            ThinkingApi::OpenAiEffort if level != "none" => {
+                body["reasoning"] = json!({"effort":level})
+            }
+            ThinkingApi::AnthropicAdaptive => {
+                body["thinking"] = json!({"type":"adaptive"});
+                body["output_config"] = json!({"effort":level});
+                body["max_tokens"] = json!(64_000);
+            }
+            ThinkingApi::AnthropicBudget if level != "none" => {
                 let budget = match level {
                     "low" => 1024,
                     "medium" => 2048,
@@ -145,7 +162,7 @@ impl Provider {
                 };
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
             }
-            Self::Moonshot => {
+            ThinkingApi::MoonshotSwitch => {
                 body["thinking"] = json!({"type":if level=="none" {"disabled"} else {"enabled"}})
             }
             _ => (),
@@ -542,6 +559,36 @@ mod tests {
                 assert!(body.contains("opaque") && body.contains("call1"));
                 assert_eq!(body.contains("corrected"), revised.is_some());
             }
+        }
+    }
+
+    // r[verify minds.model-rank]
+    #[test]
+    fn ranked_provider_tuples_select_their_wire_thinking_mode() {
+        for model in ["claude-sonnet-4-6", "claude-opus-4-7"] {
+            let turn = Turn {
+                model: Some(model),
+                thinking_level: Some("max"),
+                ..Turn::default()
+            };
+            let body = Provider::Anthropic
+                .body(&Request::new(&turn, "policy", ""))
+                .unwrap();
+            assert_eq!(body["thinking"], json!({"type":"adaptive"}));
+            assert_eq!(body["output_config"], json!({"effort":"max"}));
+            assert_eq!(body["model"], model);
+        }
+        for model in ["gpt-5.4-nano", "gpt-5.4-mini", "gpt-5.4"] {
+            let turn = Turn {
+                model: Some(model),
+                thinking_level: Some("xhigh"),
+                ..Turn::default()
+            };
+            let body = Provider::OpenAi
+                .body(&Request::new(&turn, "policy", ""))
+                .unwrap();
+            assert_eq!(body["reasoning"], json!({"effort":"xhigh"}));
+            assert_eq!(body["model"], model);
         }
     }
 

@@ -1,4 +1,9 @@
 //! A request batch is committed before evaluation. The terminal result and the expression's root share one commit.
+mod authority;
+#[cfg(test)]
+mod publication_tests;
+pub(super) use authority::{check_selection, owner, permit_child, restricted};
+
 use super::{Map, Message, Turn, event, map, string, text};
 use clave_core::{Scope, Value, eval, write_source};
 use im::Vector;
@@ -50,6 +55,13 @@ pub(super) fn tool_updates(
     after: &Scope,
     expected_claim: Option<(&str, &Value)>,
 ) -> Result<Scope, String> {
+    // Hooks are shared code invoked automatically for every mind.
+    if ["on-halt", "mind/on-startup"]
+        .iter()
+        .any(|name| after.global_written_since(before, name))
+    {
+        return Err("a mind tool cannot replace shared lifecycle hooks".into());
+    }
     let merged = latest.merge_updates(before, after);
     if !after.global_written_since(before, "minds") {
         return Ok(merged);
@@ -59,21 +71,26 @@ pub(super) fn tool_updates(
     let (Some(old), Some(next)) = (old, next) else {
         return Err("a mind tool must preserve the minds registry".into());
     };
-    if old
-        .keys()
-        .chain(next.keys())
-        .any(|key| key != owner && old.get(key) != next.get(key))
-    {
-        return Err("a mind tool may only edit its own history".into());
-    }
     let mut current =
         super::ready_minds(latest).ok_or("minds registry replaced during tool execution")?;
+    for key in old.keys().chain(next.keys()) {
+        if key == owner || old.get(key) == next.get(key) {
+            continue;
+        }
+        if old.contains_key(key) || current.contains_key(key) {
+            return Err("a mind tool may only edit its own history".into());
+        }
+        let history = next.get(key).ok_or("missing new child")?;
+        authority::verify_child(after, key, history, current.get(owner), next.get(owner))?;
+        current.insert(key.clone(), history.clone());
+    }
     if old.get(owner) != next.get(owner) {
         if old.get(owner) != current.get(owner) || expected_claim.is_some_and(|(id, expected)| {
             !matches!(current.get(owner).map(Value::datum), Some(Value::List(history)) if claim(history, id).as_ref() == Some(expected))
         }) {
             return Err("tool history replaced during evaluation".into());
         }
+        authority::verify_change(after, current.get(owner), next.get(owner))?;
         match next.get(owner) {
             Some(history) => {
                 current.insert(owner.clone(), history.clone());
@@ -223,15 +240,17 @@ pub(super) async fn execute(
                 let owner = mind_id.clone();
                 let call_id = call.id.to_owned();
                 let saved_claim = original_claim.clone();
-                let guarded = scope.clone().guard_updates(move |latest, before, after| {
-                    tool_updates(
-                        &owner,
-                        latest,
-                        before,
-                        after,
-                        saved_claim.as_ref().map(|event| (call_id.as_str(), event)),
-                    )
-                });
+                let guarded = authority::restricted(scope.clone(), &owner, true).guard_updates(
+                    move |latest, before, after| {
+                        tool_updates(
+                            &owner,
+                            latest,
+                            before,
+                            after,
+                            saved_claim.as_ref().map(|event| (call_id.as_str(), event)),
+                        )
+                    },
+                );
                 bounded(
                     deadline,
                     eval::submit_recorded_cancellable(guarded, source, cancellation),

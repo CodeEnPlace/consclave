@@ -390,9 +390,24 @@ r[minds.commands]
 Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. An optional second argument selects the provider, for example `(mind/new "claude-haiku-4-5" "anthropic")`. The server also accepts `"openai"` (alias `"oai"`) and `"moonshot"`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
 
 r[minds.set-model]
-Use `(mind/set-model id 'test 'echo 'low)` to change an existing mind. The tuple must be listed in `mind/model-options`, a map from provider symbols to model maps whose values are lists of supported thinking levels. Success returns `(ok ())` and records a configuration event. An unknown mind or unsupported tuple returns an error pair.
+Use `(mind/set-model id 'test 'echo 'low)` to change an existing mind. The tuple must belong to the Rust provider catalog. Its default Lisp projection, `mind/model-options`, maps provider symbols to model maps whose values are lists of supported thinking levels. Editing the projection customizes the menu and leaves the sandbox ranks fixed. Success returns `(ok ())` and records a configuration event. An unknown mind or unsupported tuple returns an error pair.
 
-`(with-mind id (set-model 'test 'echo 'low))` gives the body a local three-argument function bound to that mind. Pass this function to other functions when they need the same capability. The unscoped global function returns `(error "no current mind")`. The selected mind never occupies a temporary global binding.
+`(with-mind id (set-model 'test 'echo 'low))` gives the body a local three-argument function bound to that mind. Pass this function to other functions when they need the same capability. In a mind tool, the global function targets the calling mind. Outside a mind tool or lexical context, the global function returns `(error "no current mind")`. The selected mind never occupies a temporary global binding.
+
+### Selecting models and starting children
+
+In a mind's tool call, use `(set-model 'test 'tool 'low)` to change its own configuration. Use `(mind/spawn 'test 'echo 'none "Summarize the request")` to create a child with a first user message. Omit the message to start the child idle. A successful spawn returns `(ok "child-id")`. A human can promote a mind with `mind/set-model`. A mind can move sideways or down the table, and can only give a child that same or lower authority.
+
+| Rank | Configurations (provider / model / thinking) |
+| --- | --- |
+| Test | All bundled TestProvider tuples |
+| Legacy mini | OpenAI GPT-4.1 mini / none |
+| Haiku without thinking | Anthropic Haiku 4.5 / none |
+| Haiku | Anthropic Haiku 4.5 / low, medium, high · OpenAI GPT-5.4 nano / xhigh · Moonshot Kimi K2.6 / none |
+| Sonnet | Anthropic Sonnet 4.6 / max · OpenAI GPT-5.4 mini / xhigh · Moonshot Kimi K2.6 / enabled |
+| Opus | Anthropic Opus 4.7 / max · OpenAI GPT-5.4 / xhigh |
+
+Use `(keys mind/model-options)` to inspect provider symbols and `(get-or mind/model-options 'anthropic {})` for exact model and thinking names. The rank table is Clave policy. A database containing custom models may have unranked histories; an ordinary client can explicitly select a ranked tuple for them.
 
 r[minds.skills]
 The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. The default `(mind/on-startup mind-id)` tells the mind its own ID, then renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.

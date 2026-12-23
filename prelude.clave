@@ -83,20 +83,19 @@
     (apply string-append (cons (string-append "Your mind ID is " id ".\n\n## Skills") (map bullet (keys skills)))))
   ; r[impl minds.commands]
   mind/new (fn ((model "echo") (provider "test")) (mind/record 'configure model SYSTEM.md mind/on-startup provider))
+  ; r[impl minds.child]
+  mind/spawn (fn (provider model level (message ()))
+    (mind/record 'spawn provider model level message))
   ; r[impl minds.halt]
   on-halt (fn (mind-id) ())
   mind/replace-history (fn (id history) (mind/record 'replace-history id history))
   mind/send (fn (id msg) (mind/record 'statement id msg))
   ; r[impl minds.set-model]
-  mind/model-options '{
-    test {echo (none low medium high) pause-once (none low medium high)
-          stream (none low medium high) tool (none low medium high)}
-    oai {gpt-4.1-mini (none)}
-    openai {gpt-4.1-mini (none)}
-    anthropic {claude-haiku-4-5 (none low medium high)}
-    moonshot {kimi-k2.6 (none enabled)}}
   mind/set-model (fn (id provider model level) (mind/record 'set-model id provider model level))
-  set-model (fn (provider model level) (error "no current mind"))
+  set-model (fn (provider model level)
+    (if (clave/is-native (get-or (clave/bindings) 'mind/record ()))
+        (mind/record 'set-current-model provider model level)
+        (error "no current mind")))
   with-mind (macro (id & forms)
     `((fn (set-model) ,@forms) (,mind/set-model ,id)))
   ; r[impl hands.bash]
@@ -155,7 +154,7 @@
   ; r[impl tui.tool-renderer]
   clave/human/render-tool-use (fn (event) ())
   minds {}
-  clave-gc-keep '{"state" (mind/model-options mind/set-model set-model with-mind skill clave/human/inline-sexp-helper-completions clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
+  clave-gc-keep '{"state" (mind/model-options mind/set-model set-model with-mind mind/spawn skill clave/human/inline-sexp-helper-completions clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
             "library" (do if // not and or = < > >= + reduce length member reverse map filter ok error ?

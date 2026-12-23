@@ -1,0 +1,7 @@
+{
+    test {echo (none low medium high) pause-once (none low medium high)
+          stream (none low medium high) tool (none low medium high)}
+    oai {gpt-4.1-mini (none)}
+    openai {gpt-4.1-mini (none)}
+    anthropic {claude-haiku-4-5 (none low medium high)}
+    moonshot {kimi-k2.6 (none enabled)}}

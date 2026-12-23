@@ -130,25 +130,46 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
     let migrate_shortcuts = group.contains(&old);
     let migrate_model =
         group.contains(&Value::sym("mind/new")) && !group.contains(&Value::sym("with-mind"));
-    let upgrade_helper = if let Some(v @ Value::Function(_)) = root.global(HELPER)
-        && let Ok(source) = clave_core::write_source(&v)
-        && let Ok(form) = clave_core::read(&source)
-    {
-        [
+    let matches_definition = |name: &str, previous: &[&str]| {
+        if let Some(v @ Value::Function(_)) = root.global(name)
+            && let Ok(source) = clave_core::write_source(&v)
+            && let Ok(form) = clave_core::read(&source)
+        {
+            previous
+                .iter()
+                .any(|s| clave_core::read(s).is_ok_and(|old| old == form))
+        } else {
+            false
+        }
+    };
+    let upgrade_helper = matches_definition(
+        HELPER,
+        &[
             include_str!("store/legacy-inline-helper.clave"),
             include_str!("store/skill-inline-helper.clave"),
-        ]
-        .iter()
-        .any(|s| clave_core::read(s).is_ok_and(|legacy| legacy == form))
-    } else {
-        false
-    };
-    if !migrate_shortcuts && !migrate_model && !upgrade_helper {
+        ],
+    );
+    let migrate_spawn =
+        group.contains(&Value::sym("mind/new")) && !group.contains(&Value::sym("mind/spawn"));
+    let upgrade_setter = migrate_spawn
+        && matches_definition(
+            "set-model",
+            &[r#"(fn (provider model level) (error "no current mind"))"#],
+        );
+    let upgrade_options = root.global("mind/model-options")
+        == Some(clave_core::read(include_str!(
+            "store/legacy-model-options.clave"
+        ))?);
+    if !migrate_shortcuts && !migrate_model && !upgrade_helper && !upgrade_options && !migrate_spawn
+    {
         return Ok((root, false));
     }
 
     let defaults = eval::run(host.clone(), PRELUDE).await?.0;
     let mut root = root;
+    if upgrade_options {
+        root = root.with_binding("mind/model-options", clave_core::model_catalog::options())?;
+    }
     let mut install = Vec::new();
     if migrate_shortcuts {
         install.extend(["skill", HELPER]);
@@ -161,13 +182,18 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
             "with-mind",
         ]);
     }
-    if upgrade_helper {
-        root = root.with_binding(
-            HELPER,
-            defaults
-                .global(HELPER)
-                .ok_or("missing bundled completion helper")?,
-        )?;
+    if migrate_spawn {
+        install.push("mind/spawn");
+    }
+    for (upgrade, name) in [(upgrade_helper, HELPER), (upgrade_setter, "set-model")] {
+        if upgrade {
+            root = root.with_binding(
+                name,
+                defaults
+                    .global(name)
+                    .ok_or("missing bundled composer binding")?,
+            )?;
+        }
     }
     for name in install {
         if root.global(name).is_none() {

@@ -101,6 +101,12 @@ impl<'a> Turn<'a> {
             let kind = symbol(&event[2])?;
             // Configuration is conversation metadata, including during a provider/tool handoff.
             // It changes subsequent requests without splitting an existing provider replay range.
+            if kind == "child_spawn" {
+                if !text(field("child")?).is_some_and(valid_id) {
+                    return None;
+                }
+                continue;
+            }
             if kind == "configure" {
                 if let Some(v) = field("provider") {
                     turn.provider = Some(text(v)?);
@@ -421,23 +427,38 @@ pub(crate) fn host() -> Result<Scope, String> {
     Scope::initial().with_binding("mind/record", Value::Native("mind/record".into(), record))
 }
 
-fn supported_tuple(scope: &Scope, provider: &Value, model: &Value, level: &Value) -> bool {
-    let Some(Value::Map(providers)) = scope.global("mind/model-options").map(Value::into_datum)
-    else {
-        return false;
-    };
-    let Some(Value::Map(models)) = providers.get(provider).map(Value::datum) else {
-        return false;
-    };
-    matches!(models.get(model).map(Value::datum), Some(Value::List(levels)) if levels.contains(level))
-}
-
 fn configuration(provider: &str, model: &str, level: &str) -> Map {
     map([
         ("provider", string(provider)),
         ("model", string(model)),
         ("thinking_level", Value::sym(level)),
     ])
+}
+
+async fn initial_history(
+    scope: &Scope,
+    minds: &Map,
+    config: Map,
+    bindings: &[Value],
+    message: Option<&str>,
+) -> Result<(Value, Vector<Value>), String> {
+    let id = loop {
+        let id = string(&random_id());
+        if !minds.contains_key(&id) {
+            break id;
+        }
+    };
+    let mut turn = Turn::default();
+    let mut events = Vector::unit(event(&turn.fresh_id(), "configure", config));
+    events.push_back(startup(scope, &turn.fresh_id(), &id, bindings).await?);
+    if let Some(text) = message {
+        events.push_back(event(
+            &turn.fresh_id(),
+            "statement",
+            map([("role", Value::sym("user")), ("text", string(text))]),
+        ));
+    }
+    Ok((id, events))
 }
 
 // r[impl minds.commands]
@@ -449,32 +470,76 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
             scope = next;
             args.push(value.into_datum());
         }
+        let failed = |reason: &str| Value::list([Value::sym("error"), string(reason)]);
+        if args.first() == Some(&Value::sym("set-current-model")) {
+            let Some(owner) = tool::owner(&scope).cloned() else {
+                return Ok((scope, failed("no current mind")));
+            };
+            args[0] = Value::sym("set-model");
+            args.insert(1, owner);
+        }
         let (scope, minds) = demand_global(scope, "minds").await?;
         let Some(Value::Map(mut minds)) = minds.map(Value::into_datum) else {
             return Err("mind/record requires a global minds map".into());
         };
-        let failed = |reason| Value::list([Value::sym("error"), string(reason)]);
         let (id, history, result) = match args.as_slice() {
             [Value::Symbol(kind), Value::String(model), bindings @ ..] if kind == "configure" => {
-                let id = loop {
-                    let id = string(&random_id());
-                    if !minds.contains_key(&id) {
-                        break id;
-                    }
-                };
-                let mut turn = Turn::default();
+                if tool::owner(&scope).is_some() {
+                    return Ok((scope, failed("use mind/spawn to create a child")));
+                }
                 let (provider, bindings) = match bindings {
                     [_, _, Value::String(provider)] => (provider.as_str(), &bindings[..2]),
                     _ => ("test", bindings),
                 };
-                let config = event(
-                    &turn.fresh_id(),
-                    "configure",
+                let (id, history) = initial_history(
+                    &scope,
+                    &minds,
                     configuration(provider, model, "none"),
-                );
-                let mut history = Vector::unit(config);
-                history.push_back(startup(&scope, &turn.fresh_id(), &id, bindings).await?);
+                    bindings,
+                    None,
+                )
+                .await?;
                 (id.clone(), history.into(), id)
+            }
+            // r[impl minds.child]
+            [
+                Value::Symbol(kind),
+                Value::Symbol(p),
+                Value::Symbol(m),
+                Value::Symbol(l),
+                message,
+            ] if kind == "spawn" => {
+                let Some(owner) = tool::owner(&scope).cloned() else {
+                    return Ok((scope, failed("no current mind")));
+                };
+                let Some(Value::List(parent)) = minds.get(&owner).map(Value::datum) else {
+                    return Ok((scope, failed("unknown parent mind")));
+                };
+                let Some(mut parent_turn) = Turn::read(parent) else {
+                    return Ok((scope, failed("invalid parent history")));
+                };
+                if clave_core::model_catalog::ModelConfig::lookup(p, m, l).is_none() {
+                    return Ok((scope, failed("unsupported child configuration")));
+                }
+                if let Err(reason) = tool::check_selection(&scope, &owner, p, m, l) {
+                    return Ok((scope, failed(&reason)));
+                }
+                let message = match message {
+                    Value::String(s) => Some(s.as_str()),
+                    Value::List(xs) if xs.is_empty() => None,
+                    _ => return Err("child message must be a string or ()".into()),
+                };
+                let mut config = configuration(p, m, l);
+                config.insert(Value::sym("parent_id"), owner.clone());
+                let (child, events) = initial_history(&scope, &minds, config, &[], message).await?;
+                let history = Value::List(events.into());
+                tool::permit_child(&scope, &child, &history)?;
+                let mut parent = parent.clone();
+                let mut payload = configuration(p, m, l);
+                payload.insert(Value::sym("child"), child.clone());
+                parent.push_back(event(&parent_turn.fresh_id(), "child_spawn", payload));
+                minds.insert(child.clone(), history);
+                (owner, parent, Value::list([Value::sym("ok"), child]))
             }
             // r[impl minds.set-model] r[impl minds.model-change]
             [Value::Symbol(kind), id @ Value::String(_), operands @ ..]
@@ -497,11 +562,14 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                         string(&event_id),
                     ),
                     ("set-model", [Value::Symbol(p), Value::Symbol(m), Value::Symbol(l)]) => {
-                        if !supported_tuple(&scope, &operands[0], &operands[1], &operands[2]) {
+                        if clave_core::model_catalog::ModelConfig::lookup(p, m, l).is_none() {
                             return Ok((
                                 scope,
                                 failed("unsupported provider, model or thinking level"),
                             ));
+                        }
+                        if let Err(reason) = tool::check_selection(&scope, id, p, m, l) {
+                            return Ok((scope, failed(&reason)));
                         }
                         ("configure", configuration(p, m, l), Value::list([]))
                     }
@@ -854,7 +922,7 @@ impl HistoryCheckpoint<'_> {
 }
 
 async fn run_halt(root: &Scope, id: &Value) -> Result<Scope, String> {
-    let scope = root.isolated();
+    let scope = tool::restricted(root.isolated(), id, false);
     let (scope, hook) = demand_global(scope, "on-halt").await?;
     let Some(Value::Function(hook)) = hook.map(Value::into_datum) else {
         return Err("on-halt must be a function".into());

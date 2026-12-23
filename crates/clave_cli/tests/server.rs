@@ -956,3 +956,113 @@ fn model_changes_during_streaming_apply_to_the_next_request_and_survive_restart(
     let next = success(run(&peer, "(get-or minds id ())"));
     assert!(next.contains(" thinking ") && next.contains(r#"role assistant text "next""#));
 }
+
+// r[verify minds.child]
+#[test]
+fn a_tool_spawns_children_with_linked_histories_and_independent_inference() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("children.redb");
+    let (server, peer) = start(&path);
+    success(run(&peer, "(let parent (mind/new \"tool\"))"));
+    let parent = success(run(&peer, "parent")).trim().to_owned();
+    let batch = r#"(calls "(set-model 'test 'tool 'low)" "(mind/spawn 'test 'echo 'none \"child one ready\")" "(mind/spawn 'test 'echo 'low \"child two ready\")")"#;
+    let msg = clave_core::print(&clave_core::Value::String(batch.into()));
+    success(run(&peer, &format!("(mind/send parent {msg})")));
+    let history = success(run(&peer, "(get-or minds parent ())"));
+    assert_eq!(history.matches(" child_spawn ").count(), 2, "{history}");
+    assert_eq!(history.matches(" configure ").count(), 2, "{history}");
+    assert_eq!(history.matches(" tool_call ").count(), 3);
+    let ids = success(run(
+        &peer,
+        "(map (fn (e) (get-or (get-or e 3 {}) 'child false)) (filter (fn (e) (= (get-or e 2 ()) 'child_spawn)) (get-or minds parent ())))",
+    ));
+    let clave_core::Value::List(ids) = clave_core::read(&ids).unwrap() else {
+        panic!("expected child IDs")
+    };
+    assert_eq!(ids.len(), 2);
+    assert_ne!(ids[0], ids[1]);
+    for (id, prompt) in ids.iter().zip(["child one ready", "child two ready"]) {
+        let id = clave_core::print(id);
+        let child = success(run(&peer, &format!("(get-or minds {id} ())")));
+        assert!(child.contains(&format!("parent_id {parent}")), "{child}");
+        assert!(
+            child.contains(&format!("Your mind ID is {}", id.trim_matches('"'))),
+            "{child}"
+        );
+        assert!(
+            child.contains(&format!("role assistant text \"{prompt}\"")),
+            "{child}"
+        );
+    }
+    let first = clave_core::print(&ids[0]);
+    let second = clave_core::print(&ids[1]);
+    let sibling = success(run(&peer, &format!("(get-or minds {second} ())")));
+    success(run(
+        &peer,
+        &format!("(mind/set-model {first} 'test 'tool 'none)"),
+    ));
+    let quote = |s: &str| clave_core::print(&clave_core::Value::String(s.into()));
+    let batch = format!(
+        "(calls {} {})",
+        quote(&format!("(mind/send {parent} \"edit parent\")")),
+        quote(&format!("(mind/send {second} \"edit sibling\")"))
+    );
+    success(run(
+        &peer,
+        &format!("(mind/send {first} {})", quote(&batch)),
+    ));
+    assert_eq!(success(run(&peer, "(get-or minds parent ())")), history);
+    assert_eq!(
+        success(run(&peer, &format!("(get-or minds {second} ())"))),
+        sibling
+    );
+    let attempted = success(run(&peer, &format!("(get-or minds {first} ())")));
+    assert_eq!(attempted.matches("status error").count(), 2, "{attempted}");
+    assert_eq!(success(run(&peer, "(length (keys minds))")), "3\n");
+    assert_eq!(
+        success(run(&peer, "(mind/spawn 'test 'echo 'none)")),
+        "(error \"no current mind\")\n"
+    );
+    drop(server);
+    let (_restarted, peer) = start(&path);
+    assert_eq!(success(run(&peer, "(get-or minds parent ())")), history);
+}
+
+// r[verify minds.model-ratchet]
+#[test]
+fn tool_and_client_have_different_model_authority_after_reopening_the_same_journal() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("authority.redb");
+    let (server, peer) = start(&state);
+    success(run(&peer, r#"(let parent (mind/new "tool"))"#));
+    let prompt = r#"(calls "(set-model 'oai 'gpt-4.1-mini 'none)" "(mind/spawn 'oai 'gpt-4.1-mini 'none)" "(mind/new)" "42")"#;
+    let prompt = clave_core::print(&clave_core::Value::String(prompt.into()));
+    success(run(&peer, &format!("(mind/send parent {prompt})")));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let history = loop {
+        let history = success(run(&peer, "(get-or minds parent ())"));
+        if history.contains("reason end_turn") {
+            break history;
+        }
+        assert!(std::time::Instant::now() < deadline, "{history}");
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(history.matches(" configure ").count(), 1, "{history}");
+    assert_eq!(history.matches(" tool_call ").count(), 4, "{history}");
+    assert_eq!(success(run(&peer, "(length (keys minds))")).trim(), "1");
+    drop(server);
+
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "(get-or minds parent ())")), history);
+    let promoted = success(run(
+        &peer,
+        "(mind/set-model parent 'oai 'gpt-4.1-mini 'none)",
+    ));
+    assert_eq!(promoted.trim(), "(ok ())");
+    let promoted = success(run(&peer, "(get-or minds parent ())"));
+    assert_eq!(promoted.matches(" configure ").count(), 2);
+    assert_eq!(
+        promoted.matches(" stream ").count(),
+        history.matches(" stream ").count()
+    );
+}

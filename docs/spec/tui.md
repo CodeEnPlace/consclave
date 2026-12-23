@@ -58,3 +58,6 @@ Enter submits the message with inline expressions evaluated from left to right. 
 
 r[tui.model-command]
 For the selected conversation, `((set-model anthropic claude-haiku-4-5 high))` appends a configuration event and displays the new provider, model, and thinking level in history. A standalone change sends no chat message and starts no inference on an idle mind. The composer supplies the selected mind ID at submission. Bare argument names in a direct command denote literal symbols. Complete arguments in order from `mind/model-options`: providers, then models for that provider, then thinking levels for that pair. A direct command in mixed prose contributes no text on success. A failed command retains the draft, skips the remaining expressions, and sends no message. Earlier successful expressions retain their ordinary Clave effects.
+
+r[tui.child-history]
+Display a child-spawn event in the parent's transcript and identify the parent in the child's initial configuration. The live minds sidebar includes newly created children. Selecting a child opens its own conversation and startup identity.

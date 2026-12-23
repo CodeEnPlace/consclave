@@ -38,6 +38,8 @@ In chat, type `((+ 20 22))` to see a highlighted `(+ 20 22)` and send `42`. A wi
 
 To switch the selected mind, send `((set-model test echo low))` by itself. The menu offers providers, then the selected provider’s models, then the model’s thinking levels. The change appears in history. The next message uses the new settings. In ordinary Lisp, use `(with-mind id (set-model 'test 'echo 'low))`.
 
+A mind can change its own model or create a child with `(mind/spawn 'test 'echo 'none "Hello")`. Each autonomous selection must stay at or below the caller’s current rank. A human can raise the ceiling. The language guide lists the [cross-provider ranks](docs/spec/clave.md#selecting-models-and-starting-children). Host credentials and direct `clave run` access carry client authority independently of the mind tool. The fixed capability bands approximate relative performance using the [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/leaderboards/models).
+
 ### State history
 
 Serving a new path creates a redb journal. Serving an existing S-expression state archives the original, then atomically replaces it with revision zero. Offline probes recognize journals by their contents. For a new offline path, use a `.redb` suffix to select a journal. Other new probe paths use portable S-expressions.

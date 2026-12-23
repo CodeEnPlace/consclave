@@ -224,3 +224,45 @@ fn existing_mind_state_acquires_lexical_model_commands_and_dependent_completions
         .contains("echo")
     );
 }
+
+// r[verify minds.model-rank] r[verify cli.inline-upgrade]
+#[test]
+fn old_model_options_and_setter_upgrade_once_without_policing_custom_completion_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("ranked.redb");
+    let options = include_str!("../src/store/legacy-model-options.clave");
+    success(probe(&state, "(let saved-roots clave-gc-keep)"));
+    success(probe(
+        &state,
+        &format!(
+            r#"(cond ((let mind/model-options '{options}
+            set-model (fn (provider model level) (error "no current mind"))
+            clave-gc-keep (set saved-roots "state" (filter (fn (name) (not (= name 'mind/spawn))) (get-or saved-roots "state" ())))) (gc)))"#
+        ),
+    ));
+    assert_eq!(
+        success(probe(
+            &state,
+            "(get-or (get-or mind/model-options 'oai {}) 'gpt-5.4 ())"
+        ))
+        .trim(),
+        "(xhigh)"
+    );
+    assert_eq!(
+        success(probe(&state, "(clave/is-function mind/spawn)")).trim(),
+        "true"
+    );
+    success(probe(
+        &state,
+        "(let mind/model-options '{test {custom (ultra)}})",
+    ));
+    assert_eq!(
+        success(probe(&state, "(keys (get-or mind/model-options 'test {}))")).trim(),
+        "(custom)"
+    );
+    success(probe(&state, "(let id (mind/new))"));
+    assert_eq!(
+        success(probe(&state, "(mind/set-model id 'test 'custom 'ultra)")).trim(),
+        r#"(error "unsupported provider, model or thinking level")"#
+    );
+}

@@ -314,6 +314,28 @@ impl Chat {
                         &format!("{label} {provider} / {model} · thinking {level}"),
                         false,
                     );
+                    if let Some(parent) = text("parent_id") {
+                        row.heading = format!("Child of {parent}");
+                    }
+                    row.edge = Color::Cyan;
+                    row
+                }
+                // r[impl minds.child]
+                // r[impl tui.child-history]
+                "child_spawn" => {
+                    let (Some(child), Some(p), Some(m), Some(l)) = (
+                        text("child"),
+                        text("provider"),
+                        text("model"),
+                        text("thinking_level"),
+                    ) else {
+                        continue;
+                    };
+                    let mut row = Row::message(
+                        id,
+                        &format!("Spawned child {child} · {p} / {m} · thinking {l}"),
+                        false,
+                    );
                     row.edge = Color::Cyan;
                     row
                 }
@@ -938,6 +960,21 @@ mod tests {
             assert_eq!(query(root, history).await.unwrap(), saved);
             assert!(Layout::parse("((set-model test))").submit(&id).is_err());
         });
+    }
+
+    // r[verify minds.child]
+    #[test]
+    // r[verify tui.child-history]
+    fn parent_and_child_rows_identify_the_other_mind() {
+        let mut chat = Chat::default();
+        chat.set_history(&clave_core::read(r#"(("a" "" child_spawn {child "child123" provider "test" model "echo" thinking_level low}))"#).unwrap());
+        assert_eq!(
+            chat.rows[0].body,
+            "Spawned child child123 · test / echo · thinking low"
+        );
+        chat.set_history(&clave_core::read(r#"(("b" "" configure {parent_id "other123" provider "test" model "echo" thinking_level low}))"#).unwrap());
+        assert_eq!(chat.rows[0].heading, "Child of other123");
+        assert_eq!(chat.rows[0].body, "Model test / echo · thinking low");
     }
 
     #[test]
