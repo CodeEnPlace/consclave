@@ -140,13 +140,15 @@ impl Provider {
             .and_then(|model| ModelConfig::lookup(self.name(), model, level))
             .map(ModelConfig::thinking_api)
             .unwrap_or(match self {
+                Self::OpenAi if level == "none" => ThinkingApi::NoThinking,
                 Self::OpenAi => ThinkingApi::OpenAiEffort,
                 Self::Anthropic => ThinkingApi::AnthropicBudget,
                 Self::Moonshot => ThinkingApi::MoonshotSwitch,
             });
         match wire {
-            ThinkingApi::OpenAiEffort if level != "none" => {
-                body["reasoning"] = json!({"effort":level})
+            ThinkingApi::OpenAiEffort => body["reasoning"] = json!({"effort":level}),
+            ThinkingApi::AnthropicAdaptive if level == "none" => {
+                body["thinking"] = json!({"type":"disabled"});
             }
             ThinkingApi::AnthropicAdaptive => {
                 body["thinking"] = json!({"type":"adaptive"});
@@ -162,6 +164,7 @@ impl Provider {
                 };
                 body["thinking"] = json!({"type":"enabled","budget_tokens":budget});
             }
+            ThinkingApi::MoonshotEffort => body["reasoning_effort"] = json!(level),
             ThinkingApi::MoonshotSwitch => {
                 body["thinking"] = json!({"type":if level=="none" {"disabled"} else {"enabled"}})
             }
@@ -454,7 +457,8 @@ impl InferenceProvider for Provider {
             .build()
             .map_err(|_| "provider HTTP client unavailable")?;
         let mut body = self.body(turn)?;
-        body["stream"] = json!(true);
+        let streaming = turn.model != Some("gpt-5.5-pro-2026-04-23");
+        body["stream"] = json!(streaming);
         if *self == Self::Moonshot {
             body["stream_options"] = json!({"include_usage":true});
         }
@@ -479,7 +483,16 @@ impl InferenceProvider for Provider {
         if !resp.status().is_success() {
             return Err(format!("{} returned HTTP {}", self.name(), resp.status()));
         }
-        stream::read(*self, resp, emit).await
+        if streaming {
+            stream::read(*self, resp, emit).await
+        } else {
+            self.response(
+                &resp
+                    .json()
+                    .await
+                    .map_err(|_| "invalid provider response JSON")?,
+            )
+        }
     }
 }
 
@@ -565,6 +578,44 @@ mod tests {
     // r[verify minds.model-rank]
     #[test]
     fn ranked_provider_tuples_select_their_wire_thinking_mode() {
+        for (provider, model, level, field, expected) in [
+            (
+                Provider::Anthropic,
+                "claude-opus-5",
+                "none",
+                "thinking",
+                json!({"type":"disabled"}),
+            ),
+            (
+                Provider::OpenAi,
+                "gpt-6-luna",
+                "none",
+                "reasoning",
+                json!({"effort":"none"}),
+            ),
+            (
+                Provider::OpenAi,
+                "gpt-4.1-mini-2025-04-14",
+                "none",
+                "reasoning",
+                Json::Null,
+            ),
+            (
+                Provider::Moonshot,
+                "kimi-k3.1-pro",
+                "high",
+                "reasoning_effort",
+                json!("high"),
+            ),
+        ] {
+            let turn = Turn {
+                model: Some(model),
+                thinking_level: Some(level),
+                ..Turn::default()
+            };
+            let body = provider.body(&Request::new(&turn, "policy", "")).unwrap();
+            assert_eq!(body[field], expected, "{model}");
+        }
         for model in ["claude-sonnet-4-6", "claude-opus-4-7"] {
             let turn = Turn {
                 model: Some(model),
@@ -578,7 +629,11 @@ mod tests {
             assert_eq!(body["output_config"], json!({"effort":"max"}));
             assert_eq!(body["model"], model);
         }
-        for model in ["gpt-5.4-nano", "gpt-5.4-mini", "gpt-5.4"] {
+        for model in [
+            "gpt-5.4-nano-2026-03-17",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+        ] {
             let turn = Turn {
                 model: Some(model),
                 thinking_level: Some("xhigh"),
@@ -598,7 +653,7 @@ mod tests {
         let provider = Provider::OpenAi;
         let turn = Turn {
             messages: vec![Message::Text("user", "calculate")],
-            model: Some("gpt-4.1-mini"),
+            model: Some("gpt-4.1-mini-2025-04-14"),
             ..Turn::default()
         };
         let mut request = Request::new(&turn, "policy", "project");

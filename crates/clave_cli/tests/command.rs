@@ -243,10 +243,10 @@ fn old_model_options_and_setter_upgrade_once_without_policing_custom_completion_
     assert_eq!(
         success(probe(
             &state,
-            "(get-or (get-or mind/model-options 'oai {}) 'gpt-5.4 ())"
+            "(get-or (get-or mind/model-options 'oai {}) 'gpt-5.4-2026-03-05 ())"
         ))
         .trim(),
-        "(xhigh)"
+        "(none low medium high xhigh)"
     );
     assert_eq!(
         success(probe(&state, "(clave/is-function mind/spawn)")).trim(),
@@ -264,5 +264,42 @@ fn old_model_options_and_setter_upgrade_once_without_policing_custom_completion_
     assert_eq!(
         success(probe(&state, "(mind/set-model id 'test 'custom 'ultra)")).trim(),
         r#"(error "unsupported provider, model or thinking level")"#
+    );
+}
+
+// r[verify minds.model-rank]
+#[test]
+fn explicit_versions_work_for_creation_selection_and_completion_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("catalog.redb");
+    success(probe(
+        &state,
+        r#"(let id (mind/new "kimi-k3.1-pro" "moonshot"))"#,
+    ));
+    assert!(success(probe(&state, "(get-or minds id ())")).contains("thinking_level low"));
+    assert_eq!(
+        success(probe(
+            &state,
+            "(mind/set-model id 'anthropic 'claude-opus-5 'high)"
+        ))
+        .trim(),
+        "(ok ())"
+    );
+    assert_eq!(
+        success(probe(
+            &state,
+            "(mind/set-model id 'anthropic 'opus-5 'high)"
+        ))
+        .trim(),
+        "(error \"unsupported provider, model or thinking level\")"
+    );
+    success(probe(&state, "(gc)"));
+    assert_eq!(
+        success(probe(
+            &state,
+            "(clave/human/inline-sexp-helper-completions '(mind/spawn moonshot kimi-k3.1-pro ||) 3)"
+        ))
+        .trim(),
+        "((low) (high) (max))"
     );
 }

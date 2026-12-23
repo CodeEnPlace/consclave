@@ -8,7 +8,7 @@ fn a_pending_child_receipt_cannot_outlive_a_human_demotion() {
     let child_id = Value::String("child001".into());
     let high = read(
         r#"{ "parent01" (("event001" "2026-01-01T00:00:00Z" configure
-        {provider "openai" model "gpt-5.4" thinking_level xhigh})) }"#,
+        {provider "openai" model "gpt-5.4-2026-03-05" thinking_level xhigh})) }"#,
     )
     .unwrap();
     let before = Scope::initial()
@@ -31,7 +31,7 @@ fn a_pending_child_receipt_cannot_outlive_a_human_demotion() {
 
     let low = read(
         r#"{ "parent01" (("event001" "2026-01-01T00:00:00Z" configure
-        {provider "openai" model "gpt-5.4" thinking_level xhigh})
+        {provider "openai" model "gpt-5.4-2026-03-05" thinking_level xhigh})
         ("event003" "2026-01-01T00:00:02Z" configure
         {provider "test" model "tool" thinking_level none})) }"#,
     )
@@ -56,7 +56,7 @@ fn human_promotion_applies_to_new_executions_only() {
         r#"{ "parent01" (("event001" "2026-01-01T00:00:00Z" configure
         {provider "test" model "tool" thinking_level none})
         ("event002" "2026-01-01T00:00:01Z" configure
-        {provider "openai" model "gpt-5.4" thinking_level xhigh})) }"#,
+        {provider "openai" model "gpt-5.4-2026-03-05" thinking_level xhigh})) }"#,
     )
     .unwrap();
     let latest = initial.clone().with_binding("minds", high).unwrap();

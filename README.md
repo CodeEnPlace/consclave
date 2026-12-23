@@ -64,15 +64,15 @@ To retain a global named `score` when you call `(gc)`, evaluate `(let next-regis
 
 ### Hosted minds
 
-Set the relevant key in the environment of `clave serve`. Choose a model when creating the mind.
+Set the relevant key in the environment of `clave serve`. Choose an exact model ID when creating the mind. In the composer, `((set-model anthropic claude-opus-5 high))` selects Opus 5 for the current conversation. Inspect `clave/models/options` for the full completion menu. The bundled catalog covers general-purpose hosted models with text and tool calling. Access to individual versions depends on your provider account. [OpenAI models](https://developers.openai.com/api/docs/models/all), [Claude model lifecycle](https://platform.claude.com/docs/en/about-claude/model-deprecations), [Kimi models](https://platform.kimi.ai/docs/models).
 
 | Provider | Server variable | Example |
 | --- | --- | --- |
-| OpenAI | `OPENAI_API_KEY` | `(mind/new "gpt-4.1-mini" "oai")` |
-| Anthropic | `ANTHROPIC_API_KEY` | `(mind/new "claude-haiku-4-5" "anthropic")` |
-| Moonshot | `MOONSHOT_API_KEY` | `(mind/new "kimi-k2.6" "moonshot")` |
+| OpenAI | `OPENAI_API_KEY` | `(mind/new "gpt-4.1-mini-2025-04-14" "oai")` |
+| Anthropic | `ANTHROPIC_API_KEY` | `(mind/new "claude-haiku-4-5-20251001" "anthropic")` |
+| Moonshot | `MOONSHOT_API_KEY` | `(mind/new "kimi-k3.1-pro" "moonshot")` |
 
-For example, run `clave run '(let id (mind/new "kimi-k2.6" "moonshot"))'`, then `clave run '(mind/send id "Use the clave tool to evaluate (* 6 7).")'`. Inspect the committed conversation with `clave run '(get minds id)'`. Existing state files retain their saved prelude. For older states, use `(mind/record 'configure "kimi-k2.6" SYSTEM.md mind/on-startup "moonshot")` to create a mind directly.
+For example, run `clave run '(let id (mind/new "kimi-k3.1-pro" "moonshot"))'`, then `clave run '(mind/send id "Use the clave tool to evaluate (* 6 7).")'`. Inspect the committed conversation with `clave run '(get minds id)'`. Existing state files retain their saved prelude. For older states, use `(mind/record 'configure "kimi-k2.6" SYSTEM.md mind/on-startup "moonshot")` to create a mind directly.
 
 To exercise a paid provider end to end, run `cargo nextest run --run-ignored only -E 'test(=live_moonshot)'`. The other test names are `live_oai` and `live_anthropic`.
 

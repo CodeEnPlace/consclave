@@ -390,13 +390,13 @@ fn live_provider(provider: &str, model: &str) {
 #[test]
 #[ignore = "live paid API; requires OPENAI_API_KEY"]
 fn live_oai() {
-    live_provider("oai", "gpt-4.1-mini");
+    live_provider("oai", "gpt-4.1-mini-2025-04-14");
 }
 
 #[test]
 #[ignore = "live paid API; requires ANTHROPIC_API_KEY"]
 fn live_anthropic() {
-    live_provider("anthropic", "claude-haiku-4-5");
+    live_provider("anthropic", "claude-haiku-4-5-20251001");
 }
 
 #[test]
@@ -414,7 +414,7 @@ fn missing_api_key_closes_only_the_affected_turn() {
     let (_server, peer) = start_with(&dir.path().join("state"), command);
     success(run(
         &peer,
-        r#"(let remote (mind/new "gpt-4.1-mini" "oai") local (mind/new))"#,
+        r#"(let remote (mind/new "gpt-4.1-mini-2025-04-14" "oai") local (mind/new))"#,
     ));
     success(run(&peer, r#"(mind/send remote "hello")"#));
     let failed = success(run(&peer, "(get minds remote)"));
@@ -968,7 +968,15 @@ fn a_tool_spawns_children_with_linked_histories_and_independent_inference() {
     let batch = r#"(calls "(set-model 'test 'tool 'low)" "(mind/spawn 'test 'echo 'none \"child one ready\")" "(mind/spawn 'test 'echo 'low \"child two ready\")")"#;
     let msg = clave_core::print(&clave_core::Value::String(batch.into()));
     success(run(&peer, &format!("(mind/send parent {msg})")));
-    let history = success(run(&peer, "(get-or minds parent ())"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let history = loop {
+        let value = success(run(&peer, "(get-or minds parent ())"));
+        if value.contains("reason end_turn") {
+            break value;
+        }
+        assert!(std::time::Instant::now() < deadline, "{value}");
+        thread::sleep(Duration::from_millis(25));
+    };
     assert_eq!(history.matches(" child_spawn ").count(), 2, "{history}");
     assert_eq!(history.matches(" configure ").count(), 2, "{history}");
     assert_eq!(history.matches(" tool_call ").count(), 3);
@@ -983,7 +991,14 @@ fn a_tool_spawns_children_with_linked_histories_and_independent_inference() {
     assert_ne!(ids[0], ids[1]);
     for (id, prompt) in ids.iter().zip(["child one ready", "child two ready"]) {
         let id = clave_core::print(id);
-        let child = success(run(&peer, &format!("(get-or minds {id} ())")));
+        let child = loop {
+            let value = success(run(&peer, &format!("(get-or minds {id} ())")));
+            if value.contains("reason end_turn") {
+                break value;
+            }
+            assert!(std::time::Instant::now() < deadline, "{value}");
+            thread::sleep(Duration::from_millis(25));
+        };
         assert!(child.contains(&format!("parent_id {parent}")), "{child}");
         assert!(
             child.contains(&format!("Your mind ID is {}", id.trim_matches('"'))),
@@ -1035,7 +1050,7 @@ fn tool_and_client_have_different_model_authority_after_reopening_the_same_journ
     let state = directory.path().join("authority.redb");
     let (server, peer) = start(&state);
     success(run(&peer, r#"(let parent (mind/new "tool"))"#));
-    let prompt = r#"(calls "(set-model 'oai 'gpt-4.1-mini 'none)" "(mind/spawn 'oai 'gpt-4.1-mini 'none)" "(mind/new)" "42")"#;
+    let prompt = r#"(calls "(set-model 'oai 'gpt-4.1-mini-2025-04-14 'none)" "(mind/spawn 'oai 'gpt-4.1-mini-2025-04-14 'none)" "(mind/new)" "42")"#;
     let prompt = clave_core::print(&clave_core::Value::String(prompt.into()));
     success(run(&peer, &format!("(mind/send parent {prompt})")));
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -1056,7 +1071,7 @@ fn tool_and_client_have_different_model_authority_after_reopening_the_same_journ
     assert_eq!(success(run(&peer, "(get-or minds parent ())")), history);
     let promoted = success(run(
         &peer,
-        "(mind/set-model parent 'oai 'gpt-4.1-mini 'none)",
+        "(mind/set-model parent 'oai 'gpt-4.1-mini-2025-04-14 'none)",
     ));
     assert_eq!(promoted.trim(), "(ok ())");
     let promoted = success(run(&peer, "(get-or minds parent ())"));

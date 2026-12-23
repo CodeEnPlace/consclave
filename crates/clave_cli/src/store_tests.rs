@@ -1128,7 +1128,7 @@ async fn tool_and_halt_hook_cannot_restore_a_pre_downgrade_history_after_restart
     let path = dir.path().join("rank.redb");
     let mut store = Store::open(&path).await.unwrap();
     store
-        .eval(r#"(let me (mind/new "gpt-4.1-mini" "oai"))"#)
+        .eval(r#"(let me (mind/new "gpt-4.1-mini-2025-04-14" "oai"))"#)
         .await
         .unwrap();
     store
@@ -1166,7 +1166,7 @@ async fn tool_and_halt_hook_cannot_restore_a_pre_downgrade_history_after_restart
     );
     assert_eq!(
         store
-            .eval("(mind/set-model me 'oai 'gpt-4.1-mini 'none)")
+            .eval("(mind/set-model me 'oai 'gpt-4.1-mini-2025-04-14 'none)")
             .await
             .unwrap(),
         "(ok ())"
@@ -1189,7 +1189,7 @@ async fn detached_history_edit_is_checked_before_publication() {
         )
         .unwrap();
     store
-        .eval(r#"(let me (mind/new "gpt-4.1-mini" "oai"))"#)
+        .eval(r#"(let me (mind/new "gpt-4.1-mini-2025-04-14" "oai"))"#)
         .await
         .unwrap();
     store

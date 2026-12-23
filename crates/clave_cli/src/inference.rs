@@ -491,10 +491,13 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                     [_, _, Value::String(provider)] => (provider.as_str(), &bindings[..2]),
                     _ => ("test", bindings),
                 };
+                let Some(level) = clave_core::model_catalog::initial_level(provider, model) else {
+                    return Ok((scope, failed("unsupported provider or model")));
+                };
                 let (id, history) = initial_history(
                     &scope,
                     &minds,
-                    configuration(provider, model, "none"),
+                    configuration(provider, model, level),
                     bindings,
                     None,
                 )

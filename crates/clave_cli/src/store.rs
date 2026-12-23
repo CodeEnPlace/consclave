@@ -147,6 +147,7 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
         &[
             include_str!("store/legacy-inline-helper.clave"),
             include_str!("store/skill-inline-helper.clave"),
+            include_str!("store/ranked-inline-helper.clave"),
         ],
     );
     let migrate_spawn =
@@ -156,11 +157,21 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
             "set-model",
             &[r#"(fn (provider model level) (error "no current mind"))"#],
         );
-    let upgrade_options = root.global("mind/model-options")
-        == Some(clave_core::read(include_str!(
-            "store/legacy-model-options.clave"
-        ))?);
-    if !migrate_shortcuts && !migrate_model && !upgrade_helper && !upgrade_options && !migrate_spawn
+    let previous_options = root.global("mind/model-options");
+    let upgrade_options = [
+        include_str!("store/legacy-model-options.clave"),
+        include_str!("store/ranked-model-options.clave"),
+    ]
+    .iter()
+    .any(|source| clave_core::read(source).ok() == previous_options);
+    let migrate_catalog = group.contains(&Value::sym("mind/model-options"))
+        && !group.contains(&Value::sym("clave/models/options"));
+    if !migrate_shortcuts
+        && !migrate_model
+        && !upgrade_helper
+        && !upgrade_options
+        && !migrate_spawn
+        && !migrate_catalog
     {
         return Ok((root, false));
     }
@@ -171,6 +182,12 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
         root = root.with_binding("mind/model-options", clave_core::model_catalog::options())?;
     }
     let mut install = Vec::new();
+    if migrate_catalog || migrate_model {
+        if let Some(options) = root.global("mind/model-options") {
+            root = root.with_binding("clave/models/options", options)?;
+        }
+        install.push("clave/models/options");
+    }
     if migrate_shortcuts {
         install.extend(["skill", HELPER]);
     }

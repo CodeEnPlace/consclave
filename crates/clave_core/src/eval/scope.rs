@@ -210,15 +210,14 @@ impl Scope {
             Value::sym("description") => Value::String("info on the clave language".into()),
             Value::sym("body") => Value::String(include_str!("../../../../docs/spec/clave.md").into())
         };
+        let model_options = crate::model_catalog::options();
         let bindings = builtins::bindings()
             .into_iter()
             .chain([
                 ("true".to_owned(), Value::sym("true")),
                 ("false".to_owned(), Value::sym("false")),
-                (
-                    "mind/model-options".to_owned(),
-                    crate::model_catalog::options(),
-                ),
+                ("mind/model-options".to_owned(), model_options.clone()),
+                ("clave/models/options".to_owned(), model_options),
                 (
                     "skills".to_owned(),
                     Value::Map(im::ordmap! {Value::sym("clave") => Value::Map(language)}),

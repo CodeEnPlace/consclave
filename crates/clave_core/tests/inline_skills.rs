@@ -70,9 +70,24 @@ fn model_completions_follow_the_enclosing_call_and_selected_tuple() {
             ("(set-model an)", 1, "((anthropic))"),
             ("(list (set-model test st))", 3, "((stream))"),
             ("(set-model test stream me)", 3, "((medium))"),
-            ("(set-model oai gpt-4.1-mini ||)", 3, "((none))"),
-            ("(set-model anthropic claude-haiku-4-5 hi)", 3, "((high))"),
+            ("(set-model oai gpt-4.1-mini-2025-04-14 ||)", 3, "((none))"),
+            (
+                "(set-model anthropic claude-haiku-4-5-20251001 hi)",
+                3,
+                "((high))",
+            ),
             ("(set-model moonshot kimi-k2.6 ||)", 3, "((none) (enabled))"),
+            (
+                "(set-model anthropic claude-opus-5 ||)",
+                3,
+                "((none) (low) (medium) (high) (xhigh) (max))",
+            ),
+            (
+                "(set-model moonshot kimi-k3.1-pro ||)",
+                3,
+                "((low) (high) (max))",
+            ),
+            ("(set-model openai gpt-5.4 ||)", 3, "()"),
             ("(set-model missing ||)", 2, "()"),
             ("(set-model test missing ||)", 3, "()"),
         ] {
