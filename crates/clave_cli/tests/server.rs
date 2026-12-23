@@ -1081,3 +1081,46 @@ fn tool_and_client_have_different_model_authority_after_reopening_the_same_journ
         history.matches(" stream ").count()
     );
 }
+
+// r[verify minds.tool-handoff]
+#[test]
+fn followups_during_bash_are_answered_after_the_tool_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, peer) = start(&dir.path().join("state.redb"));
+    let command = "touch started; while [ ! -f release ]; do sleep 0.05; done; printf ready";
+    let _hand = Server(
+        Command::new(CLAVE)
+            .current_dir(dir.path())
+            .args(["hand", "--peer", &peer, "--identity"])
+            .arg(dir.path().join("identity"))
+            .args(["--allow-command", command])
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while success(run(&peer, "(length (keys hands))")).trim() != "1" {
+        assert!(std::time::Instant::now() < deadline);
+    }
+    success(run(&peer, r#"(let id (mind/new "tool"))"#));
+    let source = format!(r#"(bash (first (keys hands)) "{command}" 25)"#);
+    let msg = clave_core::print(&clave_core::Value::String(source));
+    success(run(&peer, &format!("(mind/send id {msg})")));
+    while !dir.path().join("started").exists() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(25));
+    }
+    for prompt in ["51", "(+ 50 2)"] {
+        assert!(success(run(&peer, &format!(r#"(mind/send id "{prompt}")"#))).starts_with("(ok "));
+    }
+    fs::write(dir.path().join("release"), "").unwrap();
+    loop {
+        let h = success(run(&peer, "(peek (get-or minds id ()))"));
+        if h.contains("reason end_turn") {
+            assert_eq!(h.matches(" tool_call ").count(), 2, "{h}");
+            assert_eq!(h.matches("status ok").count(), 2, "{h}");
+            assert!(h.contains("role assistant text \"52\""), "{h}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{h}");
+    }
+}

@@ -593,6 +593,13 @@ async fn claimed_tool_does_not_start_again_after_process_loss() {
     })
     .await;
     assert_eq!(interrupted.err().as_deref(), Some("stopped after claim"));
+    assert!(
+        store
+            .eval(r#"(mind/send id "(+ 40 2)")"#)
+            .await
+            .unwrap()
+            .starts_with("(ok ")
+    );
     drop(store);
 
     let mut store = Store::open(&path).await.unwrap();
@@ -601,8 +608,9 @@ async fn claimed_tool_does_not_start_again_after_process_loss() {
     assert_eq!(store.eval("second-call").await.unwrap(), "true");
     let history = store.eval("(get minds id)").await.unwrap();
     assert!(!history.contains(" tool_start ") && !history.contains(" tool_result "));
-    assert_eq!(history.matches("status ok").count(), 1);
+    assert_eq!(history.matches("status ok").count(), 2);
     assert!(history.contains("tool evaluation interrupted by restart"));
+    assert!(history.contains("role assistant text \"42\""), "{history}");
 }
 
 // r[verify server.poison]
@@ -889,7 +897,8 @@ async fn legacy_wait_claim_is_interrupted_and_next_split_call_runs() {
         ("call0001" "2026-01-01T00:00:02Z" tool_call {request_id "request1" tool "clave" source "(cond ((let replayed true) 1))"})
         ("call0002" "2026-01-01T00:00:02Z" tool_call {request_id "request1" tool "clave" source "(cond ((let resumed true) 2))"})
         ("finish01" "2026-01-01T00:00:03Z" finish {request_id "request1" reason tool_use})
-        ("claimed1" "2026-01-01T00:00:04Z" tool_wait {call_id "call0001"}))})"#).await.unwrap();
+        ("claimed1" "2026-01-01T00:00:04Z" tool_wait {call_id "call0001"})
+        ("follow01" "2026-01-01T00:00:05Z" statement {role user text "(+ 60 3)"}))})"#).await.unwrap();
     drop(store);
     let mut store = Store::open(&path).await.unwrap();
     store.infer_until_idle().await.unwrap();
@@ -898,6 +907,7 @@ async fn legacy_wait_claim_is_interrupted_and_next_split_call_runs() {
     let history = store.eval(r#"(get minds "legacy01")"#).await.unwrap();
     assert!(history.contains("tool evaluation interrupted by restart"));
     assert!(history.contains("reason end_turn"));
+    assert!(history.contains("role assistant text \"63\""));
 }
 
 // r[verify minds.tool-deadline]

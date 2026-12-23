@@ -79,6 +79,7 @@ impl<'a> Turn<'a> {
         let mut handed_off = false;
         let mut finished_requests = HashSet::new();
         let mut assistant_request = None;
+        let mut followups = Vec::new();
         let mut inline_batch = false;
         let mut results = Vec::new();
         for value in events {
@@ -117,6 +118,15 @@ impl<'a> Turn<'a> {
                 if let Some(v) = field("thinking_level") {
                     turn.thinking_level = Some(symbol(v)?);
                 }
+                continue;
+            }
+            // Store client messages immediately, but keep a provider's call and results adjacent on replay.
+            if handed_off
+                && kind == "statement"
+                && field("request_id").is_none()
+                && symbol(field("role")?)? == "user"
+            {
+                followups.push(Message::Text("user", text(field("text")?)?));
                 continue;
             }
             if last_request != request {
@@ -225,9 +235,6 @@ impl<'a> Turn<'a> {
                     {
                         return None;
                     }
-                    if turn.calls.is_empty() {
-                        handed_off = false;
-                    }
                     let status = symbol(field("status")?)?;
                     if !matches!(status, "ok" | "error") {
                         return None;
@@ -237,6 +244,10 @@ impl<'a> Turn<'a> {
                         status,
                         output: text(field("output")?)?.into(),
                     });
+                    if turn.calls.is_empty() {
+                        handed_off = false;
+                        turn.messages.append(&mut followups);
+                    }
                 }
                 "finish" => {
                     if let Some(data) = field("replay").and_then(text) {
