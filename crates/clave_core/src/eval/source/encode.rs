@@ -208,3 +208,61 @@ impl Graph {
         Ok(def)
     }
 }
+
+// A bounded window keeps old allocations alive so recycled pointers cannot alias old node IDs.
+// A new process or new epoch starts with an empty identity cache; revision numbers namespace its IDs.
+#[derive(Default)]
+pub struct RevisionEncoder {
+    graph: Graph,
+    epoch: usize,
+}
+
+pub struct Revision {
+    pub epoch: usize,
+    pub root: Value,
+    pub definitions: Vec<(usize, Value)>,
+    pub pending: Vec<std::rc::Weak<crate::eval::Invocation>>,
+}
+
+impl RevisionEncoder {
+    pub fn encode(&mut self, rev: usize, scope: &super::Scope) -> Result<Revision, Fault> {
+        if rev.saturating_sub(self.epoch) >= 64
+            || self.graph.values.len() >= 16_384
+            || self.graph.values.is_empty()
+        {
+            self.graph = Graph::default();
+            self.epoch = rev;
+        }
+        let mut id = self.graph.values.len();
+        let root = self.graph.expr(&scope.state_value())?;
+        let mut definitions = Vec::new();
+        let mut pending = Vec::new();
+        while let Some(v) = self.graph.values.get(id).cloned() {
+            let mut def = self.graph.definition(v.clone())?;
+            let Value::List(fields) = &mut def else {
+                unreachable!()
+            };
+            match &v {
+                // Use the host's creation order. Only relative order must survive a reload.
+                Value::Function(f) => {
+                    fields.set(1, Value::String(format!("{:016x}", f.id())));
+                }
+                Value::Symbol(s) => {
+                    fields.set(1, Value::String(s.clone()));
+                }
+                Value::Volatile(job) if job.terminal().is_none() => {
+                    pending.push(std::rc::Rc::downgrade(job))
+                }
+                _ => {}
+            }
+            definitions.push((id, def));
+            id += 1;
+        }
+        Ok(Revision {
+            epoch: self.epoch,
+            root,
+            definitions,
+            pending,
+        })
+    }
+}

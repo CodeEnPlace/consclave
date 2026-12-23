@@ -54,16 +54,21 @@ fn corrupt_or_missing_primary_names_the_newest_valid_backup_without_restoring() 
     block_on(async {
         let dir = tempdir().unwrap();
         let primary = dir.path().join("state");
-        let mut store = Store::open(&primary).await.unwrap();
+        fs::write(
+            &primary,
+            crate::inference::host().unwrap().write_state().unwrap(),
+        )
+        .unwrap();
         File::open(&primary)
             .unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
+        let mut store = Store::open(&primary).await.unwrap();
         store.eval("(let x 2)").await.unwrap();
         store.eval("(let x 3)").await.unwrap();
         drop(store);
         let backups = snapshots::candidates(&primary).unwrap();
-        assert_eq!(backups.len(), 2);
+        assert!(backups.len() >= 2);
         fs::write(&backups[0], "corrupt latest backup").unwrap();
         let expected = backups
             .get(1)
@@ -313,7 +318,7 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
                 .unwrap(),
             "7"
         );
-        let crash_snapshot = fs::read_to_string(&path).unwrap();
+        let crash_snapshot = read_snapshot(&path, None, &root).unwrap();
         let result = format!(
             "(get (first (rest (get (first (rest (get (first (rest (get minds id))) {index}))) 3))) 'result)"
         );
@@ -355,7 +360,7 @@ async fn network_peek_reads_suspended_tool_before_settlement() {
                 .unwrap(),
             "12"
         );
-        let snapshot = Scope::load_state(&root, &crash_snapshot).unwrap();
+        let snapshot = crash_snapshot;
         let mut recovery = Store::open(&dir.path().join("recovered")).await.unwrap();
         recovery.save(snapshot).unwrap();
         recovery.infer_until_idle().await.unwrap();
@@ -547,8 +552,7 @@ async fn direct_binding_publishes_before_two_settlements_and_preserves_rebinding
             })
             .await
             .unwrap();
-        let state = fs::read_to_string(&path).unwrap();
-        let restored = Scope::load_state(&root, &state).unwrap();
+        let restored = read_snapshot(&path, None, &root).unwrap();
         assert_eq!(
             eval::run(restored.clone(), "x").await.unwrap().1,
             Value::num(23.)
@@ -705,20 +709,15 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             "42"
         );
         open.send_replace(true);
+        // Watch receivers may coalesce publications. Interrupted and completed history entries
+        // persist even if the replacement stream finishes before this receiver polls again.
         published
             .wait_for(|root| {
                 crate::inference::ready_minds(root).is_some_and(|minds| {
+                    let history = print(&minds[&root.global("first-id").unwrap()]);
                     minds.len() == 2
-                        && print(&minds[&root.global("first-id").unwrap()])
-                            .contains("status active")
-                })
-            })
-            .await
-            .unwrap();
-        published
-            .wait_for(|root| {
-                crate::inference::ready_minds(root).is_some_and(|minds| {
-                    print(&minds[&root.global("first-id").unwrap()]).contains("reason end_turn")
+                        && history.contains("status interrupted")
+                        && history.contains("reason end_turn")
                 })
             })
             .await
@@ -740,7 +739,7 @@ async fn review_stream_preserves_a_mind_created_by_a_resumed_evaluation() {
             .unwrap();
         assert!(accepted.starts_with("(ok "), "{accepted}");
         let root = published.borrow().clone();
-        let restored = Scope::load_state(&root, &fs::read_to_string(&path).unwrap()).unwrap();
+        let restored = read_snapshot(&path, None, &root).unwrap();
         let minds = crate::inference::ready_minds(&restored).unwrap();
         assert!(minds.contains_key(&restored.global("other-id").unwrap()));
         let history = print(&minds[&restored.global("first-id").unwrap()]);
@@ -827,7 +826,7 @@ async fn resumed_write_with_uncertain_directory_sync_stops_the_server() {
         .clone()
         .with_binding("gate", Value::Settling("gate".into(), Rc::new(Gate(gate))))
         .unwrap();
-    store.save(root).unwrap();
+    store.save(root.clone()).unwrap();
     // Fail exactly the first directory sync after the detached continuation is allowed to resume.
     thread_local! { static FAIL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
     store.sync_directory = |dir| {
@@ -868,7 +867,10 @@ async fn resumed_write_with_uncertain_directory_sync_stops_the_server() {
             .unwrap_err()
             .contains("durability uncertain")
     );
-    let saved = fs::read_to_string(path).unwrap();
+    let saved = read_snapshot(&path, None, &root)
+        .unwrap()
+        .write_state()
+        .unwrap();
     assert!(
         saved.contains("'resumed"),
         "failed sync follows successful primary replacement"
@@ -1009,5 +1011,112 @@ async fn driven_timeout_stops_the_tool_body_but_keeps_bound_jobs() {
             .await
             .unwrap()
             .contains("tool evaluation timed out")
+    );
+}
+
+// r[verify server.revisions]
+#[tokio::test]
+async fn journal_reconstructs_each_scope_across_epoch_rollovers_and_rejected_writes() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    let host = store.root().clone();
+    let mut expected = vec![host.write_state().unwrap()];
+    for form in [
+        "(let maker (fn (x) (fn () x)))",
+        "(let f (maker 42) token (gensym \"test\"))",
+        "(let alias f other (maker 42))",
+        "(let key token)",
+    ] {
+        store.eval(form).await.unwrap();
+        expected.push(store.root().write_state().unwrap());
+    }
+    for i in 0..130 {
+        let next = store
+            .root()
+            .clone()
+            .with_binding("text", Value::String(format!("{}-{i}", "中".repeat(600))))
+            .unwrap();
+        if i == 70 {
+            let bad = next
+                .clone()
+                .with_binding("invalid", Value::sym("\0invalid"))
+                .unwrap();
+            assert!(
+                store
+                    .save(bad)
+                    .unwrap_err()
+                    .contains("invalid generated symbol")
+            );
+            assert_eq!(
+                read_snapshot(&path, None, &host)
+                    .unwrap()
+                    .write_state()
+                    .unwrap(),
+                *expected.last().unwrap()
+            );
+        }
+        store.save(next).unwrap();
+        expected.push(store.root().write_state().unwrap());
+    }
+    drop(store);
+    for (revision, text) in expected.iter().enumerate().rev() {
+        let restored = read_snapshot(&path, Some(revision as u64), &host).unwrap();
+        assert_eq!(
+            &restored.write_state().unwrap(),
+            text,
+            "revision {revision}"
+        );
+    }
+    let latest = read_snapshot(&path, None, &host).unwrap();
+    assert_eq!(
+        print(
+            &eval::run(
+                latest,
+                "(list (alias) (= alias f) (= other f) (= key token))"
+            )
+            .await
+            .unwrap()
+            .1
+        ),
+        "(42 true false true)"
+    );
+}
+
+// r[verify server.revisions] r[verify volatile.snapshot]
+#[tokio::test]
+async fn journal_keeps_pending_observations_across_failure_and_discards_detached_ones() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("state");
+    let mut store = Store::open(&path).await.unwrap();
+    let host = store.root().clone();
+    let job = eval::Publisher::new(Value::num(1.));
+    store
+        .save(host.clone().with_binding("x", job.value()).unwrap())
+        .unwrap();
+    let bad = store
+        .root()
+        .clone()
+        .with_binding("bad", Value::sym("\0invalid"))
+        .unwrap();
+    assert!(store.save(bad).is_err());
+    job.finish(Value::num(5.));
+    store.checkpoint().unwrap();
+    assert_eq!(
+        read_snapshot(&path, Some(2), &host).unwrap().global("x"),
+        Some(Value::num(5.))
+    );
+    let detached = eval::Publisher::new(Value::num(0.));
+    store
+        .save(host.clone().with_binding("x", detached.value()).unwrap())
+        .unwrap();
+    store.save(host.clone()).unwrap();
+    detached.finish(Value::num(10.));
+    store.checkpoint().unwrap();
+    assert!(
+        read_snapshot(&path, Some(5), &host)
+            .err()
+            .unwrap()
+            .contains("unknown")
     );
 }

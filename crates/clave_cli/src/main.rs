@@ -2,6 +2,7 @@
 mod hand_runner;
 mod hands;
 mod inference;
+mod journal;
 mod network;
 mod snapshots;
 mod store;
@@ -25,6 +26,14 @@ enum Command {
         state_file: PathBuf,
         #[arg(allow_hyphen_values = true)]
         sexp: String,
+    },
+    /// List journal revisions and their UTC commit times in order.
+    Revisions { state_file: PathBuf },
+    /// Export a committed journal revision as a portable Clave state (defaults to latest).
+    Export {
+        state_file: PathBuf,
+        #[arg(long)]
+        revision: Option<u64>,
     },
     /// Serve a persistent state over iroh. Prints the public endpoint ID on startup.
     Serve { state_file: PathBuf },
@@ -63,6 +72,17 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
                 .await
                 .map_err(|reason| format!("{}: {reason}", state_file.display()))?;
             println!("{result}");
+        }
+        Command::Revisions { state_file } => {
+            journal::revisions(&state_file, std::io::stdout().lock()).map_err(|e| e.to_string())?
+        }
+        Command::Export {
+            state_file,
+            revision,
+        } => {
+            let host = hands::Registry::default().install(inference::host()?)?;
+            let scope = store::read_snapshot(&state_file, revision, &host)?;
+            println!("{}", scope.write_state()?);
         }
         Command::Serve { state_file } => {
             let store = store::Store::open(&state_file)

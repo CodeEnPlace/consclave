@@ -117,3 +117,30 @@ fn legacy_binding_locks_expire_and_lock_is_an_ordinary_name() {
     assert_eq!(success(probe(&state, "(lock x)")), "2\n");
     assert!(!fs::read_to_string(state).unwrap().contains("locks"));
 }
+
+// r[verify server.revisions]
+#[test]
+fn exports_a_historical_revision_after_independent_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("trial.redb");
+    success(probe(&state, "(let x (fn (v) (* v 2)))"));
+    success(probe(&state, "(let x 99)"));
+    let original = fs::read(&state).unwrap();
+    let stamp = state.metadata().unwrap().modified().unwrap();
+    assert_eq!(success(probe(&state, "x")), "99\n");
+    assert!(!probe(&state, "missing").status.success());
+    assert_eq!(fs::read(&state).unwrap(), original);
+    assert_eq!(state.metadata().unwrap().modified().unwrap(), stamp);
+    let exported = success(
+        Command::new(env!("CARGO_BIN_EXE_clave"))
+            .arg("export")
+            .arg(&state)
+            .args(["--revision", "0"])
+            .output()
+            .unwrap(),
+    );
+    let independent = dir.path().join("old.clave");
+    fs::write(&independent, exported).unwrap();
+    assert_eq!(success(probe(&independent, "(x 21)")), "42\n");
+    assert_eq!(success(probe(&state, "x")), "99\n");
+}

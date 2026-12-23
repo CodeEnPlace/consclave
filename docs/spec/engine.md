@@ -88,7 +88,7 @@ Build derived language operations in Clave in the prelude, using the special for
 
 ## Writing values as Clave source
 
-The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. The CLI uses this API to persist a session root. Use `write_source(&value)` for an 80-column target or `write_source_with_width(&value, columns)` to select a width. Use `load_source(&destination_scope, &text)` to restore the value with host handles intact. For example, loading the source `clock` returns the registered External handle. Running `clock` as a Clave expression samples it.
+The persistence writer produces one readable S-expression for a value. The language-level `print` operation remains the display printer. The CLI uses this API for portable state files and journal exports. Use `write_source(&value)` for an 80-column target or `write_source_with_width(&value, columns)` to select a width. Use `load_source(&destination_scope, &text)` to restore the value with host handles intact. For example, loading the source `clock` returns the registered External handle. Running `clock` as a Clave expression samples it.
 
 A symbol held as data and a Native with the same spelling have distinct source forms. The symbol `*` as data is written with a quote, `'*`. The multiplication Native is written as `*`. A plain function reconstructs from its definition.
 
@@ -121,7 +121,7 @@ r[cli.state]
 **Review.** Persist one writer expression for a map with the symbol key `bindings`. The bindings map contains exactly the committed root bindings. When loading older states, accept and discard the legacy `locks` list of symbols. Load named host handles from the host scope and restore the saved bindings as a complete root. A collected name stays absent on reload. **Review.** Writers mark the state envelope with `version 3`. On loading an unversioned root containing `type-of`, install any missing value predicates once and extend the standard GC core group if it retains `type-of`. Preserve custom bindings. The CLI installs the new mind hooks when loading earlier envelopes. Version 3 preserves deliberately collected hook names. An embedded host can use `Scope::write_state` and `Scope::load_state` for the same format.
 
 r[cli.commit]
-**Review.** Serialize probes on the same state path from read through commit using a stable sibling lock file. For a changed or newly created root, write the state to a temporary file in the destination directory and atomically replace the old file after serialization completes. **Review.** Offline probe updates share the server’s durable commit and backup policy. A one-shot probe drives its started work to completion before releasing the file lock and exiting.
+**Review.** Serialize probes on the same state path from read through commit using a stable sibling lock file. For a portable text state, replace the file atomically after serialization. For a journal, append a revision in one immediate-durability transaction. A new offline path ending in `.redb` selects the journal format. Other new offline paths select the portable format. Recognize existing journals by their contents. **Review.** Offline probe updates share the server’s durable commit and backup policy. A one-shot probe drives its started work to completion before releasing the file lock and exiting.
 
 ## Serving a Clave state over iroh
 
@@ -137,13 +137,16 @@ r[server.identity]
 On startup, publish the server's public iroh endpoint ID. Persist its private endpoint key in the sibling `<state-file>.key` file, separate from the Lisp state and backups, so the address survives restart. Possession of the public endpoint ID is sufficient to submit forms. **Review.** Clients use iroh’s default discovery and relay services. A private per-user loopback address hint also supports same-host clients when offline.
 
 r[server.durability]
-Before acknowledging a changed root, write the complete candidate state to a temporary sibling file, sync it, atomically replace the primary, and sync the containing directory. Preserve the previous primary as a complete readable snapshot before replacing it. Publish the new in-memory root only after the durable commit. If the primary was replaced and durability becomes uncertain, stop serving until recovery.
+**Review.** Before acknowledging a changed journal root, archive the previous primary, atomically commit new object records, blocks, and the numbered root with immediate durability, and sync the containing directory. Initialize or migrate using a synced temporary sibling and atomic replacement. Preserve existing file permissions and keep the old text primary as an independent snapshot during migration. Publish the new in-memory root only after the durable commit. If the primary was replaced and durability becomes uncertain, stop serving until recovery.
+
+r[server.revisions]
+**Review.** Every committed journal root has a contiguous revision number starting at zero and a UTC commit timestamp. Retain each revision, including inference checkpoints and reachable volatile settlements. Preserve the portable format’s closure identities, generated symbols, captures, named host references, and restart behavior. A rejected transaction cannot publish new object references or lose observation of a previously committed pending value. `clave revisions <file>` lists revisions in commit order. `clave export <file> [--revision N]` prints a portable state for one committed revision, defaulting to the latest. Live readers observe a consistent root. An unknown revision fails.
 
 r[server.retention]
 In `<state-file>.snapshots/`, retain the latest committed state in each of the most recent 60 UTC second buckets, 60 minutes, 24 hours, 7 days, 5 weeks, and 12 calendar months, and one per calendar year indefinitely. Count the current bucket in each window. **Review.** Weeks begin Monday at 00:00 UTC. Count the primary as the newest state; one saved generation can satisfy multiple buckets. Idle periods create no duplicate snapshots. **Review.** Also retain the immediate predecessor so a rapid series of writes in one second still leaves a recovery point.
 
 r[server.recovery]
-Each retained snapshot uses the ordinary probe format. If the primary is corrupt, stop and identify the newest readable backup for explicit recovery. **Review.** Treat a missing primary with existing snapshots as a recovery case as well.
+**Review.** Each retained snapshot opens independently with probe. Archive a journal as a consistent standalone database and a text state as a standalone text file. Count journal buckets from committed UTC timestamps. The primary retains its full revision history independently of backup pruning. If the primary is corrupt, stop and identify the newest readable backup for explicit recovery. **Review.** Treat a missing primary with existing snapshots as a recovery case as well.
 
 ## Mind inference
 

@@ -10,7 +10,7 @@ mod meta;
 mod retention;
 mod scope;
 mod source;
-pub use source::{load_source, write_source, write_source_with_width};
+pub use source::{RevisionEncoder, load_source, write_source, write_source_with_width};
 
 pub(crate) use meta::meta_bindings;
 pub use {function::Function, scope::Scope};

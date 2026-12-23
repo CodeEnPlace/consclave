@@ -612,6 +612,10 @@ impl InferenceProvider for TestProvider {
                 emit("text", 0, part)?;
                 if turn.model == Some("stream") {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                } else {
+                    // Synthetic tokens arrive without network awaits. Let the server deliver
+                    // acknowledged replies and service its transport between durable checkpoints.
+                    tokio::task::yield_now().await;
                 }
             }
         }
@@ -691,8 +695,12 @@ fn active_stream(event: &Value) -> Option<&Map> {
 // Only the active stream envelope has a recovery protocol. Aliases elsewhere keep the ordinary restart semantics.
 // r[impl minds.stream-volatile]
 pub(crate) fn durable_state(root: &Scope) -> Result<String, String> {
+    durable_scope(root)?.write_state()
+}
+
+pub(crate) fn durable_scope(root: &Scope) -> Result<Scope, String> {
     let Some(minds) = ready_minds(root) else {
-        return root.write_state();
+        return Ok(root.clone());
     };
     let mut registry = minds.clone();
     for (id, history) in &minds {
@@ -737,11 +745,9 @@ pub(crate) fn durable_state(root: &Scope) -> Result<String, String> {
         }
     }
     if registry.ptr_eq(&minds) {
-        root.write_state()
+        Ok(root.clone())
     } else {
-        root.clone()
-            .with_binding("minds", Value::Map(registry))?
-            .write_state()
+        root.clone().with_binding("minds", Value::Map(registry))
     }
 }
 

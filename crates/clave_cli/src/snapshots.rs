@@ -7,7 +7,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
+use tempfile::tempdir_in;
 
 const DATE_FORMAT: &str = "%Y%m%dT%H%M%S%.9fZ";
 const WINDOWS: [i64; 6] = [60, 60, 24, 7, 5, 12];
@@ -115,13 +115,15 @@ fn same_bytes(path: &Path, other: &Path) -> io::Result<bool> {
 
 // r[impl server.durability] r[impl server.retention]
 pub(crate) fn archive(primary: &Path) -> io::Result<()> {
+    archive_at(primary, primary.metadata()?.modified()?.into())
+}
+
+pub(crate) fn archive_at(primary: &Path, time: DateTime<Utc>) -> io::Result<()> {
     let dir = directory(primary);
     if !exists(&dir)? {
         fs::create_dir(&dir)?;
     }
     File::open(parent(&dir))?.sync_all()?;
-    let mut src = File::open(primary)?;
-    let time = src.metadata()?.modified()?.into();
     let files = snapshots(&dir)?;
     let generation = match files.first() {
         Some(s) if s.time == time && same_bytes(primary, &s.path)? => {
@@ -133,10 +135,19 @@ pub(crate) fn archive(primary: &Path) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("snapshot generations exhausted"))?,
         None => 1,
     };
-    let mut copy = NamedTempFile::new_in(&dir)?;
-    io::copy(&mut src, copy.as_file_mut())?;
-    copy.as_file().sync_all()?;
-    copy.persist_noclobber(dir.join(filename(time, generation)))?;
+    let staging = tempdir_in(&dir)?;
+    let copy = staging.path().join("state");
+    reflink_copy::reflink_or_copy(primary, &copy)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))?;
+    }
+    if crate::journal::is_database(&copy)? {
+        crate::journal::seal_backup(&copy).map_err(|e| io::Error::other(e.to_string()))?;
+    }
+    File::open(&copy)?.sync_all()?;
+    fs::hard_link(&copy, dir.join(filename(time, generation)))?;
     File::open(dir)?.sync_all()
 }
 
@@ -162,6 +173,14 @@ pub(crate) fn prune(primary: &Path) -> io::Result<()> {
 
 // r[impl server.retention]
 fn prune_at(primary: &Path, now: DateTime<Utc>) -> io::Result<()> {
+    prune_committed(primary, now, primary.metadata()?.modified()?.into())
+}
+
+pub(crate) fn prune_committed(
+    primary: &Path,
+    now: DateTime<Utc>,
+    head: DateTime<Utc>,
+) -> io::Result<()> {
     let dir = directory(primary);
     let files = snapshots(&dir)?;
     let current = buckets(now);
@@ -178,7 +197,7 @@ fn prune_at(primary: &Path, now: DateTime<Utc>) -> io::Result<()> {
         }
         keep
     };
-    claim(primary.metadata()?.modified()?.into());
+    claim(head);
     let mut removed = false;
     for (index, file) in files.into_iter().enumerate() {
         // Keep one usable rollback even when the primary wins every tier occupied by its predecessor.

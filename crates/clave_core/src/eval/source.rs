@@ -46,3 +46,5 @@ pub(super) use decode::restore;
 fn tagged(name: &str, args: impl IntoIterator<Item = Value>) -> Value {
     Value::list(std::iter::once(Value::sym(name)).chain(args))
 }
+
+pub use encode::RevisionEncoder;

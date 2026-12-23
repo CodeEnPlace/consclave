@@ -437,10 +437,15 @@ fn streaming_test_provider_checkpoints_before_reply_and_recovers_partial_turn() 
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let interrupted = dir.path().join("interrupted");
     loop {
-        let bytes = fs::read(&primary).unwrap();
-        let state = std::str::from_utf8(&bytes).unwrap();
+        let state = success(
+            Command::new(CLAVE)
+                .arg("export")
+                .arg(&primary)
+                .output()
+                .unwrap(),
+        );
         if state.contains("\"alpha \"") {
-            fs::write(&interrupted, bytes).unwrap();
+            fs::write(&interrupted, state).unwrap();
             let sample = success(
                 Command::new(CLAVE)
                     .arg("probe")
@@ -833,4 +838,63 @@ fn query_multiplexes_live_values_and_closes_only_the_mutating_subscription() {
     assert!(!failed.status.success());
     assert!(failed.stdout.is_empty());
     assert!(!failed.stderr.is_empty());
+}
+
+// r[verify server.revisions] r[verify server.recovery]
+#[test]
+fn serve_migrates_a_text_primary_and_keeps_an_independent_rollback() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("legacy.clave");
+    let original = "'{bindings {answer 42} version 3}";
+    fs::write(&file, original).unwrap();
+    let (server, peer) = start(&file);
+    let exported = success(
+        Command::new(CLAVE)
+            .arg("export")
+            .arg(&file)
+            .args(["--revision", "0"])
+            .output()
+            .unwrap(),
+    );
+    assert!(exported.contains("answer"));
+    let backups = fs::read_dir(file.with_added_extension("snapshots"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(backups.len(), 1);
+    assert_eq!(fs::read_to_string(&backups[0]).unwrap(), original);
+    assert_eq!(success(run(&peer, "answer")), "42\n");
+    drop(server);
+    let bytes = fs::read(&file).unwrap();
+    assert_eq!(
+        success(
+            Command::new(CLAVE)
+                .arg("export")
+                .arg(&file)
+                .output()
+                .unwrap()
+        ),
+        exported
+    );
+    assert_eq!(fs::read(&file).unwrap(), bytes);
+    let revisions = success(
+        Command::new(CLAVE)
+            .arg("revisions")
+            .arg(&file)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(revisions.lines().count(), 1);
+    assert!(revisions.starts_with("0 ") && revisions.trim_end().ends_with('Z'));
+    assert_eq!(
+        success(
+            Command::new(CLAVE)
+                .arg("probe")
+                .arg(&file)
+                .arg("answer")
+                .output()
+                .unwrap()
+        ),
+        "42\n"
+    );
 }

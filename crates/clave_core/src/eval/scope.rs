@@ -939,11 +939,14 @@ impl Scope {
     /// Serialize the committed root bindings.
     // r[impl cli.state]
     pub fn write_state(&self) -> Result<String, Fault> {
-        let state = Value::Map(im::ordmap! {
+        crate::write_source(&self.state_value())
+    }
+
+    pub(super) fn state_value(&self) -> Value {
+        Value::Map(im::ordmap! {
             Value::sym("bindings") => Value::Map(self.root.bindings.snapshot()),
             Value::sym("version") => Value::num(3.0)
-        });
-        crate::write_source(&state)
+        })
     }
 
     /// Reconstruct a committed root. The host scope supplies named handles during decoding.
@@ -954,7 +957,16 @@ impl Scope {
 
     /// Return the envelope version so the host can migrate its own bundled bindings once.
     pub fn load_state_versioned(host: &Scope, source: &str) -> Result<(Self, u8), Fault> {
-        let Value::Map(mut state) = crate::load_source(host, source)? else {
+        Self::from_envelope(host, crate::load_source(host, source)?)
+    }
+
+    pub fn from_revision(host: &Scope, definitions: Value, root: Value) -> Result<Self, Fault> {
+        let state = super::source::restore(host, &[definitions, root])?;
+        Self::from_envelope(host, state).map(|(scope, _)| scope)
+    }
+
+    fn from_envelope(host: &Scope, value: Value) -> Result<(Self, u8), Fault> {
+        let Value::Map(mut state) = value else {
             return Err("expected a state map".into());
         };
         let Some(Value::Map(mut values)) = state.remove(&Value::sym("bindings")) else {

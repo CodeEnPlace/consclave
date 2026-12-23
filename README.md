@@ -19,7 +19,7 @@ Pass one expression as a shell argument. On first use, a missing state file star
 
 Run `clave serve state.clave` and copy the endpoint ID printed on startup. Anyone who knows this ID can evaluate expressions and change the state. From another terminal, set `CLAVE_PEER` to that ID and run `clave run '(+ 20 22)'`. You can also supply `--peer <server-id>` on an individual call. Evaluation faults exit nonzero. Once a mutation returns successfully, it survives a server restart.
 
-The server holds the state lock until it exits. Use `run` for one evaluation or `query` for live subscriptions. The sibling `state.clave.snapshots/` directory contains ordinary Clave state files. For recovery, stop the server, copy a selected snapshot over the primary, and restart. The endpoint identity is stored separately, so restoring Lisp state preserves the server ID. The [engine spec](docs/spec/engine.md#serving-a-clave-state-over-iroh) gives the UTC retention windows.
+The server holds the state lock until it exits. Use `run` for one evaluation or `query` for live subscriptions. The sibling `state.clave.snapshots/` directory contains independent snapshots that both `probe` and `serve` can open. For recovery, stop the server, copy a selected snapshot over the primary, and restart. The endpoint identity is stored separately, so restoring Lisp state preserves the server ID. The [engine spec](docs/spec/engine.md#serving-a-clave-state-over-iroh) gives the UTC retention windows.
 
 ```lisp
 (do
@@ -27,6 +27,18 @@ The server holds the state lock until it exits. Use `run` for one evaluation or 
   (? (get points 0) (fn (codepoint) (ok codepoint))))
 ; (ok 29483)
 ```
+
+### State history
+
+Serving a new path creates a redb journal. Serving an existing S-expression state archives the original, then atomically replaces it with revision zero. Offline probes recognize journals by their contents. For a new offline path, use a `.redb` suffix to select a journal. Other new probe paths use portable S-expressions.
+
+```sh
+clave revisions state.redb
+clave export state.redb --revision 12 > recovered.clave
+clave probe recovered.clave '(keys minds)'
+```
+
+Each journal commit retains a numbered root and its immutable records. `revisions` lists IDs and UTC commit times. `export` defaults to the latest revision and supports live readers. Use a different destination path for exports. Historical revisions remain in the primary indefinitely, including values later edited or collected. To start a fresh history, export the desired revision and serve the export under a new path. Calendar pruning applies to the separate backups. Backups use filesystem copy-on-write clones when available and full file copies otherwise. Budget for the journal’s growth and backup copies on the deployment filesystem.
 
 ### Embedding
 

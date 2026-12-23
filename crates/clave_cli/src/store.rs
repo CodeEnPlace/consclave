@@ -1,4 +1,7 @@
-use crate::snapshots;
+use crate::{
+    journal::{self, Journal},
+    snapshots,
+};
 use clave_core::{PRELUDE, Scope, Value, eval, print};
 use futures::{StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
 use std::{
@@ -51,8 +54,19 @@ pub struct Store {
     published: tokio::sync::watch::Sender<Scope>,
     persisted: bool,
     last_checkpoint: Option<String>,
+    journal: Option<Journal>,
+    write_journal: bool,
     pub(crate) health: StoreHealth,
     sync_directory: fn(&File) -> io::Result<()>,
+}
+
+pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path.with_added_extension("lock"))
 }
 
 fn canonical(path: &Path) -> io::Result<PathBuf> {
@@ -76,7 +90,7 @@ pub(crate) fn tagged(reason: String) -> String {
 // r[impl server.recovery]
 fn recovery(host: &Scope, path: &Path, reason: &str, backups: &[PathBuf]) -> String {
     for backup in backups {
-        if fs::read_to_string(backup).is_ok_and(|text| Scope::load_state(host, &text).is_ok()) {
+        if read_snapshot(backup, None, host).is_ok() {
             return format!(
                 "{}: {reason}; newest readable backup: {}",
                 path.display(),
@@ -87,47 +101,82 @@ fn recovery(host: &Scope, path: &Path, reason: &str, backups: &[PathBuf]) -> Str
     format!("{}: {reason}; no readable backup found", path.display())
 }
 
+pub(crate) fn read_snapshot(
+    path: &Path,
+    revision: Option<u64>,
+    host: &Scope,
+) -> Result<Scope, String> {
+    if journal::is_database(path).map_err(|e| e.to_string())? {
+        journal::snapshot(path, revision, host).map_err(|e| e.to_string())
+    } else if revision.is_some() {
+        Err("historical revisions require a Clave journal".into())
+    } else {
+        Scope::load_state(host, &fs::read_to_string(path).map_err(|e| e.to_string())?)
+    }
+}
+
 impl Store {
     // r[impl server.session] r[impl cli.commit] r[impl cli.initial]
-    async fn load(path: &Path) -> Result<Self, String> {
+    async fn load(path: &Path, serve: bool) -> Result<Self, String> {
         let path = canonical(path).map_err(|err| err.to_string())?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(path.with_added_extension("lock"))
-            .map_err(|err| format!("state lock: {err}"))?;
+        let lock = lock_file(&path).map_err(|err| format!("state lock: {err}"))?;
         lock.lock().map_err(|err| format!("state lock: {err}"))?;
         let hands = crate::hands::Registry::default();
         let host = hands.install(crate::inference::host()?)?;
-        let (root, persisted) = match fs::read_to_string(&path) {
-            Ok(text) => {
-                let (root, version) =
-                    Scope::load_state_versioned(&host, &text).map_err(|reason| {
-                        match snapshots::candidates(&path) {
-                            Ok(backups) => recovery(&host, &path, &reason, &backups),
-                            Err(err) => format!("{reason}; cannot list backups: {err}"),
-                        }
-                    })?;
-                let root = hands.upgrade(root, &host).await?;
-                let root = if version < 3 {
-                    crate::inference::upgrade_hooks(root, &host).await?
-                } else {
-                    root
-                };
-                (root, true)
-            }
-            Err(err) => {
-                let backups = snapshots::candidates(&path)
-                    .map_err(|list_err| format!("{err}; cannot list backups: {list_err}"))?;
-                if err.kind() != io::ErrorKind::NotFound || !backups.is_empty() {
-                    return Err(recovery(&host, &path, &err.to_string(), &backups));
+        let mut journal = None;
+        let binary = match journal::is_database(&path) {
+            Ok(found) => found,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.to_string()),
+        };
+        let (root, persisted) = if binary {
+            let opened = if serve {
+                Journal::open(&path).and_then(|j| Ok((j.latest(&host)?, Some(j))))
+            } else {
+                journal::load_for_probe(&path, &host).map(|root| (root, None))
+            };
+            let (root, j) = opened.map_err(|e| {
+                recovery(
+                    &host,
+                    &path,
+                    &e.to_string(),
+                    &snapshots::candidates(&path).unwrap_or_default(),
+                )
+            })?;
+            journal = j;
+            (root, true)
+        } else {
+            match fs::read_to_string(&path) {
+                Ok(text) => {
+                    let (root, version) =
+                        Scope::load_state_versioned(&host, &text).map_err(|reason| {
+                            match snapshots::candidates(&path) {
+                                Ok(backups) => recovery(&host, &path, &reason, &backups),
+                                Err(err) => format!("{reason}; cannot list backups: {err}"),
+                            }
+                        })?;
+                    let root = hands.upgrade(root, &host).await?;
+                    let root = if version < 3 {
+                        crate::inference::upgrade_hooks(root, &host).await?
+                    } else {
+                        root
+                    };
+                    (root, true)
                 }
-                (eval::run(host, PRELUDE).await?.0, false)
+                Err(err) => {
+                    let backups = snapshots::candidates(&path)
+                        .map_err(|list_err| format!("{err}; cannot list backups: {list_err}"))?;
+                    if err.kind() != io::ErrorKind::NotFound || !backups.is_empty() {
+                        return Err(recovery(&host, &path, &err.to_string(), &backups));
+                    }
+                    (eval::run(host, PRELUDE).await?.0, false)
+                }
             }
         };
         Ok(Self {
+            write_journal: binary
+                || (!persisted && path.extension().is_some_and(|ext| ext == "redb")),
+            journal,
             hands,
             path,
             _lock: lock,
@@ -142,12 +191,17 @@ impl Store {
 
     // r[impl server.session]
     pub async fn open(path: &Path) -> Result<Self, String> {
-        let mut store = Self::load(path).await?;
-        if store.persisted {
-            snapshots::prune(&store.path)
-                .map_err(|err| format!("cannot prune snapshots: {err}"))?;
+        let mut store = Self::load(path, true).await?;
+        store.write_journal = true;
+        if let Some(journal) = &store.journal {
+            snapshots::prune_committed(
+                &store.path,
+                chrono::Utc::now(),
+                journal.committed_at().map_err(|e| e.to_string())?,
+            )
+            .map_err(|err| format!("cannot prune snapshots: {err}"))?;
         } else {
-            store.commit(&store.root.write_state()?)?;
+            store.persist_scope(&store.root.clone())?;
         }
         Ok(store)
     }
@@ -161,7 +215,7 @@ impl Store {
     }
 
     pub(crate) fn save(&mut self, candidate: Scope) -> Result<(), String> {
-        self.commit(&crate::inference::durable_state(&candidate)?)?;
+        self.persist_scope(&candidate)?;
         self.published.send_replace(candidate.clone());
         self.root = candidate;
         Ok(())
@@ -180,6 +234,85 @@ impl Store {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn persist_scope(&mut self, scope: &Scope) -> Result<(), String> {
+        if !self.write_journal {
+            return self.commit(&crate::inference::durable_state(scope)?);
+        }
+        self.health.check()?;
+        if self.persisted
+            && self.journal.is_none()
+            && journal::is_database(&self.path).map_err(|e| e.to_string())?
+        {
+            // An offline probe takes a writer only once a candidate actually needs publishing.
+            self.journal = Some(Journal::open(&self.path).map_err(|e| e.to_string())?);
+        }
+        let scope = crate::inference::durable_scope(scope)?;
+        let parent = self.path.parent().expect("canonical state path");
+        let dir = File::open(parent).map_err(|e| e.to_string())?;
+        if let Some(journal) = &self.journal {
+            let stamp = journal.committed_at().map_err(|e| e.to_string())?;
+            snapshots::archive_at(&self.path, stamp)
+                .map_err(|e| format!("archive previous state: {e}"))?;
+        } else if self.persisted {
+            snapshots::archive(&self.path).map_err(|e| format!("archive previous state: {e}"))?;
+        }
+        if let Some(journal) = &mut self.journal {
+            journal.append(&scope).map_err(|err| {
+                if err.is::<redb::CommitError>() {
+                    self.health.0.set(true);
+                    format!("journal durability uncertain; restart required: {err}")
+                } else {
+                    err.to_string()
+                }
+            })?;
+        } else {
+            // Build and sync the entire first revision under a private name before replacing a legacy primary.
+            let temp = NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+            let mut journal = Journal::create(temp.path()).map_err(|e| e.to_string())?;
+            journal.append(&scope).map_err(|e| e.to_string())?;
+            if self.persisted {
+                temp.as_file()
+                    .set_permissions(
+                        fs::metadata(&self.path)
+                            .map_err(|e| e.to_string())?
+                            .permissions(),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            temp.as_file().sync_all().map_err(|e| e.to_string())?;
+            temp.persist(&self.path).map_err(|e| e.to_string())?;
+            self.journal = Some(journal);
+        }
+        self.finish_commit(&dir)
+    }
+
+    fn finish_commit(&mut self, dir: &File) -> Result<(), String> {
+        if let Err(err) = (self.sync_directory)(dir) {
+            self.health.0.set(true);
+            return Err(format!(
+                "directory sync failed; durability uncertain, restart required: {err}"
+            ));
+        }
+        self.persisted = true;
+        // The root is already durable. Housekeeping failures must never be reported as a rollback.
+        let pruned = match &self.journal {
+            Some(journal) => journal
+                .committed_at()
+                .map_err(|e| io::Error::other(e.to_string()))
+                .and_then(|stamp| {
+                    snapshots::prune_committed(&self.path, chrono::Utc::now(), stamp)
+                }),
+            None => snapshots::prune(&self.path),
+        };
+        if let Err(err) = pruned {
+            eprintln!(
+                "{}: committed; snapshot pruning will retry: {err}",
+                self.path.display()
+            );
+        }
+        Ok(())
     }
 
     // r[impl cli.commit] r[impl server.durability] r[impl server.retention]
@@ -207,21 +340,8 @@ impl Store {
         }
         temp.persist(&self.path)
             .map_err(|err| format!("replace primary: {err}"))?;
-        if let Err(err) = (self.sync_directory)(&dir) {
-            self.health.0.set(true);
-            return Err(format!(
-                "primary replaced but directory sync failed; durability uncertain, restart required: {err}"
-            ));
-        }
-        self.persisted = true;
+        self.finish_commit(&dir)?;
         self.last_checkpoint = Some(text.to_owned());
-        // Pruning is housekeeping. Once the primary is durable, rolling back or reporting an abort would be incorrect.
-        if let Err(err) = snapshots::prune(&self.path) {
-            eprintln!(
-                "{}: committed; snapshot pruning will retry: {err}",
-                self.path.display()
-            );
-        }
         Ok(())
     }
 
@@ -279,6 +399,13 @@ impl Store {
 
     pub(crate) fn checkpoint(&mut self) -> Result<(), String> {
         self.health.check()?;
+        if let Some(journal) = &self.journal {
+            if journal.needs_checkpoint() {
+                self.persist_scope(&self.root.clone())?;
+                self.published.send_replace(self.root.clone());
+            }
+            return Ok(());
+        }
         let Some(previous) = &self.last_checkpoint else {
             return Ok(());
         };
@@ -307,7 +434,7 @@ impl Store {
 
 // r[impl cli.probe] r[impl cli.commit]
 pub async fn probe(path: &Path, source: &str) -> Result<String, String> {
-    let (store, mut jobs) = Store::load(path).await?.driven();
+    let (store, mut jobs) = Store::load(path, false).await?.driven();
     let value = Store::submit(&store, source).await.map_err(tagged)?;
     let health = store.borrow().health.clone();
     let mut completion = std::pin::pin!(health.drive(eval::settle(value)));
