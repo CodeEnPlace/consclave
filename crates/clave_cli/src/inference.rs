@@ -66,6 +66,7 @@ struct Turn<'a> {
     calls: VecDeque<Call<'a>>,
     startup: Option<(&'a str, &'a str)>,
     pending: bool,
+    retryable: Option<&'a str>,
     paused: bool,
     ids: HashSet<String>,
 }
@@ -100,6 +101,15 @@ impl<'a> Turn<'a> {
             let field = |name| data.get(&Value::sym(name));
             let request = field("request_id").and_then(text);
             let kind = symbol(&event[2])?;
+            let previous_failure = turn.retryable.take();
+            if kind == "retry" {
+                let target = text(field("failed_request_id")?)?;
+                if previous_failure != Some(target) {
+                    return None;
+                }
+                turn.pending = true;
+                continue;
+            }
             // Configuration is conversation metadata, including during a provider/tool handoff.
             // It changes subsequent requests without splitting an existing provider replay range.
             if kind == "child_spawn" {
@@ -263,6 +273,9 @@ impl<'a> Turn<'a> {
                         && !finished_requests.insert(request)
                     {
                         return None;
+                    }
+                    if reason == "provider_error" {
+                        turn.retryable = request;
                     }
                     let open_turn =
                         turn.pending || (request.is_some() && request == assistant_request);
@@ -557,7 +570,7 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
             }
             // r[impl minds.set-model] r[impl minds.model-change]
             [Value::Symbol(kind), id @ Value::String(_), operands @ ..]
-                if matches!(kind.as_str(), "statement" | "set-model") =>
+                if matches!(kind.as_str(), "statement" | "set-model" | "retry") =>
             {
                 let Some(history) = minds.get(id) else {
                     return Ok((scope, failed("unknown mind")));
@@ -570,6 +583,16 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                 };
                 let event_id = turn.fresh_id();
                 let (event_kind, payload, result) = match (kind.as_str(), operands) {
+                    ("retry", [Value::String(target)]) => {
+                        if turn.retryable != Some(target.as_str()) {
+                            return Ok((scope, failed("request is not the latest failed turn")));
+                        }
+                        (
+                            "retry",
+                            map([("failed_request_id", string(target))]),
+                            string(&event_id),
+                        )
+                    }
                     ("statement", [Value::String(msg)]) => (
                         "statement",
                         map([("role", Value::sym("user")), ("text", string(msg))]),

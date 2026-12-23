@@ -152,6 +152,22 @@ impl Provider {
             }
             ThinkingApi::AnthropicAdaptive => {
                 body["thinking"] = json!({"type":"adaptive"});
+                if matches!(
+                    request.model,
+                    Some(
+                        "claude-opus-5-5"
+                            | "claude-opus-5-6"
+                            | "claude-sonnet-5-5"
+                            | "claude-sonnet-5-6"
+                            | "claude-haiku-5-5"
+                            | "claude-fable-5-1"
+                            | "claude-fable-5-2"
+                    )
+                ) && messages_have_thinking(&body["messages"])
+                {
+                    body["thinking"]["block_binding"] =
+                        json!({"prefix_mismatch_behavior":"drop_block"});
+                }
                 body["output_config"] = json!({"effort":level});
                 body["max_tokens"] = json!(64_000);
             }
@@ -420,6 +436,17 @@ impl Provider {
     }
 }
 
+fn messages_have_thinking(messages: &Json) -> bool {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["role"] == "assistant")
+        .filter_map(|m| m["content"].as_array())
+        .flatten()
+        .any(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+}
+
 fn blocks<'a>(messages: &'a mut Vec<Json>, role: &str) -> Result<&'a mut Vec<Json>, String> {
     if messages.last().and_then(|m| m["role"].as_str()) != Some(role) {
         messages.push(json!({"role":role,"content":[]}));
@@ -464,8 +491,14 @@ impl InferenceProvider for Provider {
         }
         let req = client.post(url).json(&body);
         let req = if *self == Self::Anthropic {
-            req.header("x-api-key", key)
-                .header("anthropic-version", "2023-06-01")
+            let req = req
+                .header("x-api-key", key)
+                .header("anthropic-version", "2023-06-01");
+            if body["thinking"].get("block_binding").is_some() {
+                req.header("anthropic-beta", "thinking-binding-controls-2026-08-01")
+            } else {
+                req
+            }
         } else {
             req.bearer_auth(key)
         };
@@ -572,6 +605,37 @@ mod tests {
                 assert!(body.contains("opaque") && body.contains("call1"));
                 assert_eq!(body.contains("corrected"), revised.is_some());
             }
+        }
+    }
+
+    // r[verify minds.remote]
+    #[test]
+    fn adaptive_replay_drops_only_prefix_mismatches_on_supported_models() {
+        for (model, level, expected) in [
+            ("claude-opus-5-5", "medium", true),
+            ("claude-sonnet-5-6", "high", true),
+            ("claude-haiku-5-5", "none", false),
+            ("claude-opus-5", "medium", false),
+        ] {
+            let turn = Turn {
+                model: Some(model),
+                thinking_level: Some(level),
+                ..Turn::default()
+            };
+            let mut request = Request::new(&turn, "system", "context");
+            assert!(
+                Provider::Anthropic.body(&request).unwrap()["thinking"]
+                    .get("block_binding")
+                    .is_none()
+            );
+            request.messages.push(Message::Replay {provider: "anthropic", count: 0, data: r#"[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"opaque"}]}]"#});
+            let body = Provider::Anthropic.body(&request).unwrap();
+            assert_eq!(body["messages"][1]["content"][0]["signature"], "opaque");
+            assert_eq!(
+                body["thinking"]["block_binding"]["prefix_mismatch_behavior"].as_str(),
+                expected.then_some("drop_block"),
+                "{model}"
+            );
         }
     }
 

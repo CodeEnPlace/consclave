@@ -1124,3 +1124,33 @@ fn followups_during_bash_are_answered_after_the_tool_result() {
         assert!(std::time::Instant::now() < deadline, "{h}");
     }
 }
+
+// r[verify minds.scheduler]
+#[test]
+fn retry_failed_request_uses_saved_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_server, peer) = start(&dir.path().join("retry.redb"));
+    success(run(
+        &peer,
+        r#"(let minds '{"retry001" (
+        ("config01" "2026-01-01T00:00:00Z" configure {model "echo" provider "test" thinking_level none})
+        ("startup1" "2026-01-01T00:00:01Z" startup {system "policy" context ""})
+        ("user0001" "2026-01-01T00:00:02Z" statement {role user text "saved prompt"})
+        ("finish01" "2026-01-01T00:00:03Z" finish {request_id "request1" reason provider_error}))})"#,
+    ));
+    let retry = r#"(mind/record 'retry "retry001" "request1")"#;
+    assert!(success(run(&peer, retry)).starts_with("(ok "));
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let h = success(run(&peer, r#"(peek (get-or minds "retry001" ()))"#));
+        if h.contains("reason end_turn") {
+            assert_eq!(h.matches("role user ").count(), 1);
+            assert_eq!(h.matches("role assistant text \"saved prompt\"").count(), 1);
+            assert_eq!(h.matches(" retry ").count(), 1);
+            assert!(h.contains("reason provider_error"));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{h}");
+    }
+    assert!(success(run(&peer, retry)).starts_with("(error "));
+}
