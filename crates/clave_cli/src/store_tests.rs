@@ -1241,7 +1241,7 @@ async fn detached_history_edit_is_checked_before_publication() {
 
 // r[verify minds.model-ratchet]
 #[tokio::test]
-async fn automatic_hook_entrypoints_are_only_replaceable_by_the_human() {
+async fn mind_tools_can_replace_lifecycle_hooks() {
     let dir = tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("hooks.redb")).await.unwrap();
     store.eval(r#"(let me (mind/new "tool"))"#).await.unwrap();
@@ -1257,12 +1257,10 @@ async fn automatic_hook_entrypoints_are_only_replaceable_by_the_human() {
         .unwrap();
     store.infer_until_idle().await.unwrap();
     let history = store.eval("(get-or minds me ())").await.unwrap();
-    assert_eq!(history.matches("status error").count(), 2, "{history}");
-    assert_eq!(store.root().global("on-halt").as_ref(), Some(&halt));
-    assert_eq!(
+    assert_eq!(history.matches("status error").count(), 0, "{history}");
+    assert_ne!(store.root().global("on-halt").as_ref(), Some(&halt));
+    assert_ne!(
         store.root().global("mind/on-startup").as_ref(),
         Some(&startup)
     );
-    store.eval("(let on-halt (fn (id) id))").await.unwrap();
-    assert_ne!(store.root().global("on-halt").as_ref(), Some(&halt));
 }

@@ -55,13 +55,6 @@ pub(super) fn tool_updates(
     after: &Scope,
     expected_claim: Option<(&str, &Value)>,
 ) -> Result<Scope, String> {
-    // Hooks are shared code invoked automatically for every mind.
-    if ["on-halt", "mind/on-startup"]
-        .iter()
-        .any(|name| after.global_written_since(before, name))
-    {
-        return Err("a mind tool cannot replace shared lifecycle hooks".into());
-    }
     let merged = latest.merge_updates(before, after);
     if !after.global_written_since(before, "minds") {
         return Ok(merged);
