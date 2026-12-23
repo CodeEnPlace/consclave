@@ -115,6 +115,52 @@ pub(crate) fn read_snapshot(
     }
 }
 
+/// The previous bundled UI registered its shortcut map in this list. Removing the marker
+/// makes the migration one-shot, so later manual edits and GC decisions remain authoritative.
+// r[impl cli.inline-upgrade]
+async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bool), String> {
+    let Some(Value::Map(mut keep)) = root.global("clave-gc-keep") else {
+        return Ok((root, false));
+    };
+    let Some(Value::List(group)) = keep.get_mut(&Value::String("state".into())) else {
+        return Ok((root, false));
+    };
+    let old = Value::sym("clave/human/shortcuts");
+    if !group.contains(&old) {
+        return Ok((root, false));
+    }
+    let mut root = root;
+    let names = ["skill", "clave/human/inline-sexp-helper-completions"];
+    if names.iter().any(|name| root.global(name).is_none()) {
+        let defaults = eval::run(host.clone(), PRELUDE).await?.0;
+        for name in names {
+            if root.global(name).is_none() {
+                root = root.with_binding(
+                    name,
+                    defaults
+                        .global(name)
+                        .ok_or("missing bundled composer binding")?,
+                )?;
+            }
+        }
+    }
+    group.retain(|k| k != &old);
+    // Symbols in map values are GC roots too. Preserve the retired registry's contents for callers using it as data.
+    let retain_legacy = root
+        .global("clave/human/shortcuts")
+        .is_some_and(|v| !matches!(v, Value::Map(m) if m.is_empty()));
+    for name in names.map(Value::sym) {
+        if !group.contains(&name) {
+            group.push_back(name);
+        }
+    }
+    if retain_legacy {
+        // A nested list preserves the name for GC while distinguishing it from the old migration marker.
+        group.push_back(Value::list([old]));
+    }
+    Ok((root.with_binding("clave-gc-keep", Value::Map(keep))?, true))
+}
+
 impl Store {
     // r[impl server.session] r[impl cli.commit] r[impl cli.initial]
     async fn load(path: &Path, serve: bool) -> Result<Self, String> {
@@ -169,11 +215,12 @@ impl Store {
                     if err.kind() != io::ErrorKind::NotFound || !backups.is_empty() {
                         return Err(recovery(&host, &path, &err.to_string(), &backups));
                     }
-                    (eval::run(host, PRELUDE).await?.0, false)
+                    (eval::run(host.clone(), PRELUDE).await?.0, false)
                 }
             }
         };
-        Ok(Self {
+        let (root, upgraded) = upgrade_inline_composer(root, &host).await?;
+        let mut store = Self {
             write_journal: binary
                 || (!persisted && path.extension().is_some_and(|ext| ext == "redb")),
             journal,
@@ -186,7 +233,11 @@ impl Store {
             last_checkpoint: None,
             health: StoreHealth::default(),
             sync_directory: File::sync_all,
-        })
+        };
+        if upgraded && serve && store.journal.is_some() {
+            store.persist_scope(&store.root.clone())?;
+        }
+        Ok(store)
     }
 
     // r[impl server.session]

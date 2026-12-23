@@ -390,7 +390,10 @@ r[minds.commands]
 Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. An optional second argument selects the provider, for example `(mind/new "claude-haiku-4-5" "anthropic")`. The server also accepts `"openai"` (alias `"oai"`) and `"moonshot"`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
 
 r[minds.skills]
-The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. Read it with `(get-or (get-or skills 'clave {}) 'body false)`. The default `(mind/on-startup mind-id)` tells the mind its own ID, then renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.
+The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. The default `(mind/on-startup mind-id)` tells the mind its own ID, then renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.
+
+r[prelude.skill]
+Use `(skill clave)` to read the full language guide. The form takes a literal skill name and returns its body as a string. An unknown name returns `(error "unknown skill")`.
 
 Set the defaults for new minds by rebinding the system prompt and project instructions. The hook takes the newly allocated mind ID and must return a string. Both texts are captured at creation, so existing minds keep their original instructions. The bundled system prompt is `"minimal system prompt"`.
 

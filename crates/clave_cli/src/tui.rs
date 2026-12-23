@@ -1,6 +1,7 @@
 //! Modal terminal client over the same iroh protocols as run and query.
 mod browser;
 mod chat;
+mod inline;
 mod sidebar;
 mod terminal;
 mod watch;
@@ -37,7 +38,6 @@ enum View {
 enum Call {
     New,
     Send(String),
-    Shortcut(String),
     Edit,
 }
 enum Effect {
@@ -90,11 +90,18 @@ impl App {
         let mut result = vec![(Topic::Sidebar, sidebar::QUERY.to_owned())];
         match &self.view {
             View::State => result.push((Topic::Browser, self.browser.query())),
-            View::Chat(id) => result.extend([
-                (Topic::History, chat::history_query(id)),
-                (Topic::Render, chat::renders_query(id)),
-                (Topic::Shortcuts, chat::shortcuts_query()),
-            ]),
+            View::Chat(id) => {
+                result.extend([
+                    (Topic::History, chat::history_query(id)),
+                    (Topic::Render, chat::renders_query(id)),
+                ]);
+                if self.editing
+                    && !self.busy.contains(id)
+                    && let Some(query) = self.chats.get(id).and_then(Chat::completion_query)
+                {
+                    result.push((Topic::Completions, query));
+                }
+            }
         };
         result
     }
@@ -125,7 +132,7 @@ impl App {
                 if let View::Chat(id) = self.view.clone() {
                     match update.topic {
                         Topic::Render => self.chat(&id).set_renders(&Value::list([])),
-                        Topic::Shortcuts => self.chat(&id).set_shortcuts(&Value::list([])),
+                        Topic::Completions => self.chat(&id).set_completions(&Value::list([])),
                         _ => {}
                     }
                 }
@@ -166,7 +173,7 @@ impl App {
                     match topic {
                         Topic::History => chat.set_history(&value),
                         Topic::Render => chat.set_renders(&value),
-                        Topic::Shortcuts => chat.set_shortcuts(&value),
+                        Topic::Completions => chat.set_completions(&value),
                         _ => {}
                     }
                 }
@@ -205,11 +212,7 @@ impl App {
                     self.status = "Sending…".into();
                     return Effect::Run(Call::Send(id), src);
                 }
-                chat::Action::Shortcut(src) => {
-                    self.busy.insert(id.clone());
-                    self.status = "Running shortcut…".into();
-                    return Effect::Run(Call::Shortcut(id), src);
-                }
+                chat::Action::Error(reason) => self.status = reason,
             }
             return Effect::None;
         }
@@ -241,11 +244,8 @@ impl App {
                     _ => {}
                 },
                 View::Chat(id) => match key.code {
-                    Char('i') | Char('/') if !self.busy.contains(&id) => {
+                    Char('i') if !self.busy.contains(&id) => {
                         self.editing = true;
-                        if key.code == Char('/') {
-                            self.chat(&id).open_shortcuts();
-                        }
                     }
                     Char('k') | Up => self.chat(&id).scroll(1),
                     Char('j') | Down => self.chat(&id).scroll(-1),
@@ -301,12 +301,6 @@ impl App {
                     Err(e) => self.status = e,
                 }
             }
-            Call::Shortcut(id) => {
-                self.busy.remove(&id);
-                if let Err(e) = value.and_then(|v| self.chat(&id).shortcut_result(&v)) {
-                    self.status = e;
-                }
-            }
         }
     }
     fn draw(&mut self, f: &mut Frame) {
@@ -357,13 +351,13 @@ impl App {
         let hint = if !self.status.is_empty() {
             clean(&self.status)
         } else if self.editing {
-            "Enter send  / shortcuts  Esc normal".into()
+            "(( expression  Tab complete  Enter send".into()
         } else if self.sidebar_focus {
             "j/k move  Enter open  n new mind  ? keys".into()
         } else if self.view == View::State {
             "h/l browse  e edit  Tab sidebar  ? keys".into()
         } else {
-            "i write  / shortcuts  Tab sidebar  ? keys".into()
+            "i write  Tab sidebar  ? keys".into()
         };
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -376,7 +370,7 @@ impl App {
             footer,
         );
         if self.help {
-            let help = "Tab     switch focus\nj/k     move or scroll\nEnter   open selection\ng       browse root\nn       new mind\ni       write a message\n/       find a shortcut\nh/l     parent or child\ne       edit value in $EDITOR\nr       reconnect\nq       quit";
+            let help = "Tab     switch focus\nj/k     move or scroll\nEnter   open selection\ng       browse root\nn       new mind\ni       write a message\n((      inline expression (in chat)\nTab     complete a symbol\nh/l     parent or child\ne       edit value in $EDITOR\nr       reconnect\nq       quit";
             f.render_widget(Clear, main);
             f.render_widget(
                 Paragraph::new(help)

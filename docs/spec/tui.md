@@ -1,6 +1,6 @@
 # Clave terminal interface
 
-**Draft for design feedback.** The four wireframes show a conversation, the state browser, shortcut search, and an external editor. Sample IDs, shortcuts, and messages illustrate the interactions. **Review** marks proposed defaults. [Editable wireframes](https://app.excalidraw.com/s/4Ek3uO8PKgS/2vWWzwaqYsB)
+**Draft for design feedback.** The four wireframes show a conversation, the state browser, the original shortcut search, and an external editor. Sample IDs, shortcuts, and messages illustrate the interactions. **Review** marks proposed defaults. [Editable wireframes](https://app.excalidraw.com/s/4Ek3uO8PKgS/2vWWzwaqYsB)
 
 ## Connection and color
 
@@ -45,10 +45,13 @@ Align tool uses left. Color the one-character left border yellow while active, g
 r[tui.tool-renderer]
 Consult the top-level function `clave/human/render-tool-use` for special-case displays of Lisp invocations. Preserve the tool’s status and alignment regardless of presentation. Pass the sampled tool event as the sole argument. A string result supplies ANSI16 formatted text; `()` declines. Fall back to the ordinary peeked value when the hook is absent, declines, fails, or returns another type. Run the hook through a read-only subscription so redrawing cannot repeat an effect.
 
-## Shortcut search
+## Inline expressions in messages
 
-r[tui.shortcut-search]
-Press / to open a fuzzy picker sourced from the current top-level `clave/human/shortcuts` map. Map keys name shortcuts and values are callable Clave functions. Show matching keys and available descriptions. Searching or highlighting a candidate must leave it unexecuted. **Review.** In the composer, a slash at a word boundary opens the picker. Slashes inside paths remain literal, and Esc dismisses the picker without losing the draft.
+r[tui.inline-editor]
+Type `((` to start an inline Clave list and `))` to finish it. The composer shows each delimiter pair as one parenthesis and syntax-highlights its contents in ANSI16. Nested forms use ordinary parentheses. Parentheses in quoted strings and comments remain literal. Outside an inline form, normal prose and single parentheses pass through unchanged.
 
-r[tui.shortcut-actions]
-The TUI needs one shortcut entry point. Choosing a shortcut invokes its function, which may perform Lisp side effects and returns an action map for the TUI. One intended action replaces draft text, for example inserting skill text that the human can edit before sending. Reserve a way to describe shortcuts, collect arguments, validate them before effects, and present validation errors in the picker. The minimal picker calls a selected zero-argument function. A result of `{replace "text"}` replaces the draft; `{}` acknowledges a side effect. Descriptions, argument schemas, validation, and additional action types are deferred.
+r[tui.inline-completion]
+Tab requests completion at the cursor. The read-only function `clave/human/inline-sexp-helper-completions` receives the current expression as data and a zero-based index among the symbols in a depth-first walk of the parsed expression. Strings and numbers do not count. A new word position is represented by the empty symbol `||`. Quote shorthand counts its expanded head, and maps are visited in key order, key before value. Return an ordered list of symbols or strings. Symbols insert their readable spelling and strings insert their exact text. The bundled helper suggests special forms and global bindings, or skill names in the argument position of `skill`. Tab extends a common prefix or cycles candidates; Shift-Tab cycles backwards. Enter accepts a menu selection and Esc dismisses it. Completing a symbol never executes the inline expression.
+
+r[tui.inline-submit]
+Enter submits the message with inline expressions evaluated from left to right. Insert string contents verbatim and print other values as S-expressions. Inserted output stays literal. An unfinished form or evaluation fault keeps the draft and sends no message. For example, typing `Answer: ((+ 20 22))` sends `Answer: 42`. Type `((skill clave))` to insert the language skill.

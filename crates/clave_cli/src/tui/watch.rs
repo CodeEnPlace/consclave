@@ -9,7 +9,7 @@ pub(super) enum Topic {
     Browser,
     History,
     Render,
-    Shortcuts,
+    Completions,
 }
 pub(super) struct Update {
     pub topic: Topic,

@@ -1,4 +1,5 @@
 //! Mind history and human input. History and custom presentations travel on independent read-only subscriptions.
+use super::inline::Layout;
 use clave_core::{Value, print};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
@@ -16,7 +17,7 @@ pub(super) enum Action {
     None,
     Normal,
     Send(String),
-    Shortcut(String),
+    Error(String),
 }
 
 fn string_literal(s: &str) -> String {
@@ -35,10 +36,6 @@ pub(super) fn renders_query(mind: &str) -> String {
         "((fn (render) (cond ((clave/is-function render) (map (fn (event) (list (first event) (render event))) (filter (fn (event) (= (get-or event 2 ()) 'tool_call)) {}))) (true ()))) (get-or (clave/bindings) 'clave/human/render-tool-use ()))",
         history_query(mind)
     )
-}
-
-pub(super) fn shortcuts_query() -> String {
-    "(keys (get-or (clave/bindings) 'clave/human/shortcuts {}))".to_owned()
 }
 
 fn word(v: &Value) -> Option<&str> {
@@ -95,13 +92,6 @@ impl Draft {
             .find('\n')
             .map_or(self.text.len(), |n| self.cursor + n)
     }
-    fn remove_before(&mut self, to: usize) {
-        self.text.replace_range(to..self.cursor, "");
-        self.cursor = to;
-    }
-    fn remove_after(&mut self, to: usize) {
-        self.text.replace_range(self.cursor..to, "");
-    }
     fn rows(&self, width: usize) -> Vec<Range<usize>> {
         let mut rows = Vec::new();
         let (mut start, mut cells) = (0, 0);
@@ -150,47 +140,65 @@ impl Draft {
             cells += g.width();
         }
     }
+    fn displayed(&self, layout: &Layout<'_>) -> Self {
+        Self {
+            text: layout.display(),
+            cursor: layout.display_cursor(self.cursor),
+        }
+    }
+
     fn edit(&mut self, key: KeyEvent, width: usize) {
         use KeyCode::*;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        match key.code {
-            Char('a') if ctrl => self.cursor = self.home(),
-            Char('e') if ctrl => self.cursor = self.end(),
-            Char('u') if ctrl => self.remove_before(self.home()),
-            Char('k') if ctrl => self.remove_after(self.end()),
-            Char('w') if ctrl => self.remove_before(self.previous_word()),
-            Char('b') if alt => self.cursor = self.previous_word(),
-            Char('f') if alt => self.cursor = self.next_word(),
-            Char('d') if alt => self.remove_after(self.next_word()),
-            Char('b') if ctrl => self.cursor = self.previous(),
-            Char('f') if ctrl => self.cursor = self.next(),
-            Char('d') if ctrl => self.remove_after(self.next()),
-            Char('p') if ctrl => self.vertical(false, width),
-            Char('n') if ctrl => self.vertical(true, width),
-            Home => self.cursor = if ctrl { 0 } else { self.home() },
-            End => self.cursor = if ctrl { self.text.len() } else { self.end() },
-            Left => {
-                self.cursor = if ctrl || alt {
-                    self.previous_word()
+        let layout = Layout::parse(&self.text);
+        let mut visible = self.displayed(&layout);
+        let erase = matches!(key.code, Backspace | Delete)
+            || (ctrl && matches!(key.code, Char('u' | 'k' | 'w' | 'd')))
+            || (alt && key.code == Char('d'));
+        let destination = match key.code {
+            Char('a' | 'u') if ctrl => visible.home(),
+            Char('e' | 'k') if ctrl => visible.end(),
+            Char('w') if ctrl => visible.previous_word(),
+            Char('b') if alt => visible.previous_word(),
+            Char('f' | 'd') if alt => visible.next_word(),
+            Char('b') if ctrl => visible.previous(),
+            Char('f' | 'd') if ctrl => visible.next(),
+            Home => {
+                if ctrl {
+                    0
                 } else {
-                    self.previous()
+                    visible.home()
                 }
             }
-            Right => {
-                self.cursor = if ctrl || alt {
-                    self.next_word()
+            End => {
+                if ctrl {
+                    visible.text.len()
                 } else {
-                    self.next()
+                    visible.end()
                 }
             }
-            Up => self.vertical(false, width),
-            Down => self.vertical(true, width),
-            Backspace if alt || ctrl => self.remove_before(self.previous_word()),
-            Backspace => self.remove_before(self.previous()),
-            Delete => self.remove_after(self.next()),
-            Char(c) if !ctrl && !alt && !c.is_control() => self.insert(&c.to_string()),
-            _ => {}
+            Left | Backspace if ctrl || alt => visible.previous_word(),
+            Right if ctrl || alt => visible.next_word(),
+            Left | Backspace => visible.previous(),
+            Right | Delete => visible.next(),
+            Up | Down | Char('p' | 'n') if ctrl || matches!(key.code, Up | Down) => {
+                visible.vertical(matches!(key.code, Down | Char('n')), width);
+                visible.cursor
+            }
+            Char(c) if !ctrl && !alt && !c.is_control() => {
+                self.insert(&c.to_string());
+                return;
+            }
+            _ => return,
+        };
+        let dest = layout.raw_cursor(destination);
+        if erase {
+            let start = self.cursor.min(dest);
+            self.text.replace_range(start..self.cursor.max(dest), "");
+            self.cursor = start;
+        } else {
+            self.cursor = dest;
         }
     }
 }
@@ -224,17 +232,12 @@ impl Row {
 }
 
 #[derive(Default)]
-struct Picker {
-    filter: String,
-    selected: usize,
-}
-
-#[derive(Default)]
 pub(super) struct Chat {
     rows: Vec<Row>,
     custom: HashMap<String, String>,
-    shortcuts: Vec<(String, Value)>,
-    picker: Option<Picker>,
+    completions: Option<Vec<String>>,
+    selected: Option<usize>,
+    pending_tab: Option<bool>,
     draft: Draft,
     scroll: usize,
     width: Cell<usize>,
@@ -353,143 +356,126 @@ impl Chat {
         }
     }
 
-    pub(super) fn set_shortcuts(&mut self, value: &Value) {
-        self.shortcuts.clear();
-        if let Value::List(keys) = value.datum() {
-            self.shortcuts.extend(
-                keys.iter()
-                    .filter_map(|k| Some((word(k)?.to_owned(), k.clone()))),
-            );
+    pub(super) fn completion_query(&self) -> Option<String> {
+        if self.pending_tab.is_none() && self.selected.is_none() {
+            return None;
+        }
+        let ctx = Layout::parse(&self.draft.text).completion(self.draft.cursor)?;
+        Some(format!(
+            "(clave/human/inline-sexp-helper-completions (quote {}) {})",
+            print(&ctx.form),
+            ctx.index
+        ))
+    }
+
+    pub(super) fn set_completions(&mut self, value: &Value) {
+        if self.pending_tab.is_none() && self.selected.is_none() {
+            return;
+        };
+        let items = match value.datum() {
+            Value::List(xs) => xs
+                .iter()
+                .filter_map(|v| match v.datum() {
+                    Value::Symbol(_) => Some(print(v)),
+                    Value::String(s) => Some(s.clone()),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .collect::<Vec<_>>(),
+            _ => vec![],
+        };
+        if items.is_empty() {
+            self.dismiss();
+            return;
+        }
+        self.selected = self.selected.map(|i| i.min(items.len() - 1));
+        self.completions = Some(items);
+        if let Some(back) = self.pending_tab.take() {
+            self.tab(back);
         }
     }
+
     pub(super) fn scroll(&mut self, lines: i16) {
         self.scroll = self
             .scroll
             .saturating_add_signed(isize::from(lines))
             .min(self.max_scroll.get());
     }
-    pub(super) fn open_shortcuts(&mut self) {
-        self.picker = Some(Picker::default());
-    }
     pub(super) fn mode(&self) -> &'static str {
-        if self.picker.is_some() {
-            "SHORTCUT"
+        if self.selected.is_some() {
+            "COMPLETE"
+        } else if Layout::parse(&self.draft.text).in_sexp(self.draft.cursor) {
+            "SEXP"
         } else {
             "INSERT"
         }
     }
     pub(super) fn paste(&mut self, text: &str) {
-        if let Some(picker) = self.picker.as_mut() {
-            picker
-                .filter
-                .extend(text.chars().filter(|c| !c.is_control()));
-            picker.selected = 0;
-        } else {
-            self.draft.insert(
-                &text
-                    .replace("\r\n", "\n")
-                    .replace('\t', "    ")
-                    .chars()
-                    .filter(|c| *c == '\n' || !c.is_control())
-                    .collect::<String>(),
-            );
-        }
+        self.dismiss();
+        self.draft.insert(
+            &text
+                .replace("\r\n", "\n")
+                .replace('\t', "    ")
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect::<String>(),
+        );
     }
     pub(super) fn sent(&mut self) {
         self.draft = Draft::default();
+        self.dismiss();
         self.scroll = 0;
     }
-
-    fn matches(&self, query: &str) -> Vec<usize> {
-        let needle = query.to_lowercase();
-        let mut matches: Vec<_> = self
-            .shortcuts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (name, _))| {
-                let name = name.to_lowercase();
-                let mut pos = 0;
-                let mut first = 0;
-                for (n, c) in needle.chars().enumerate() {
-                    let offset = name[pos..].find(c)?;
-                    pos += offset;
-                    if n == 0 {
-                        first = pos
-                    }
-                    pos += c.len_utf8();
-                }
-                Some((first, pos, i))
-            })
-            .collect();
-        matches.sort_unstable();
-        matches.into_iter().map(|(_, _, i)| i).collect()
+    fn dismiss(&mut self) {
+        self.completions = None;
+        self.selected = None;
+        self.pending_tab = None;
+    }
+    fn replace(&mut self, range: Range<usize>, text: &str) {
+        self.dismiss();
+        self.draft.cursor = range.start + text.len();
+        self.draft.text.replace_range(range, text);
     }
 
-    // r[impl tui.shortcut-search] r[impl tui.shortcut-actions]
-    fn picker_key(&mut self, key: KeyEvent) -> Action {
-        let Some(mut picker) = self.picker.take() else {
-            return Action::None;
+    // r[impl tui.inline-completion]
+    fn tab(&mut self, backwards: bool) {
+        let Some(ctx) = Layout::parse(&self.draft.text).completion(self.draft.cursor) else {
+            return;
         };
-        let matches = self.matches(&picker.filter);
-        match key.code {
-            KeyCode::Esc => return Action::None,
-            KeyCode::Char('/') if picker.filter.is_empty() => {
-                self.draft.insert("/");
-                return Action::None;
-            }
-            KeyCode::Enter => {
-                if let Some(i) = matches.get(picker.selected.min(matches.len().saturating_sub(1))) {
-                    let key = print(&self.shortcuts[*i].1);
-                    return Action::Shortcut(format!(
-                        "((first (rest (get clave/human/shortcuts '{key}))))"
-                    ));
+        let Some(items) = self.completions.as_ref() else {
+            self.pending_tab = Some(backwards);
+            return;
+        };
+        let Some(first) = items.first() else {
+            self.dismiss();
+            return;
+        };
+        if let Some(i) = self.selected {
+            self.selected = Some(if backwards {
+                (i + items.len() - 1) % items.len()
+            } else {
+                (i + 1) % items.len()
+            });
+        } else if items.len() == 1 {
+            let item = first.clone();
+            self.replace(ctx.range, &item);
+        } else {
+            let mut end = 0;
+            for (i, c) in first.char_indices() {
+                let next = i + c.len_utf8();
+                if !items.iter().skip(1).all(|s| s.starts_with(&first[..next])) {
+                    break;
                 }
+                end = next;
             }
-            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
-            KeyCode::Down => {
-                picker.selected = (picker.selected + 1).min(matches.len().saturating_sub(1))
+            let prefix = &first[..end];
+            if !backwards && prefix.starts_with(&ctx.prefix) && prefix.len() > ctx.prefix.len() {
+                let prefix = prefix.to_owned();
+                self.replace(ctx.range, &prefix);
+            } else {
+                self.selected = Some(if backwards { items.len() - 1 } else { 0 });
             }
-            KeyCode::Backspace => {
-                let end = picker
-                    .filter
-                    .grapheme_indices(true)
-                    .next_back()
-                    .map_or(0, |(n, _)| n);
-                picker.filter.truncate(end);
-                picker.selected = 0
-            }
-            KeyCode::Char(c)
-                if !c.is_control()
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) =>
-            {
-                picker.filter.push(c);
-                picker.selected = 0
-            }
-            _ => {}
         }
-        self.picker = Some(picker);
-        Action::None
-    }
-
-    pub(super) fn shortcut_result(&mut self, value: &Value) -> Result<(), String> {
-        let Value::Map(action) = value.datum() else {
-            return Err(format!(
-                "Shortcut expected an action map, received {}",
-                print(value)
-            ));
-        };
-        if let Some(v) = action.get(&Value::sym("replace")) {
-            let Value::String(text) = v.datum() else {
-                return Err("Shortcut replacement must be a string".into());
-            };
-            self.draft = Draft::default();
-            self.paste(text);
-        } else if !action.is_empty() {
-            return Err("Unknown shortcut action".into());
-        }
-        Ok(())
     }
 
     // r[impl tui.composer]
@@ -497,37 +483,47 @@ impl Chat {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
-        if self.picker.is_some() {
-            return self.picker_key(key);
-        }
         match key.code {
-            KeyCode::Esc => Action::Normal,
-            KeyCode::Enter if !mind_id.is_empty() && !self.draft.text.is_empty() => {
-                Action::Send(format!(
-                    "(mind/send {} {})",
-                    string_literal(mind_id),
-                    string_literal(&self.draft.text)
-                ))
-            }
-            KeyCode::Char('/')
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                    && self.draft.text[..self.draft.cursor]
-                        .chars()
-                        .next_back()
-                        .is_none_or(char::is_whitespace) =>
-            {
-                self.open_shortcuts();
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.tab(
+                    key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT),
+                );
                 Action::None
             }
+            KeyCode::Up | KeyCode::Down if self.selected.is_some() => {
+                self.tab(key.code == KeyCode::Up);
+                Action::None
+            }
+            KeyCode::Esc if self.selected.is_some() || self.pending_tab.is_some() => {
+                self.dismiss();
+                Action::None
+            }
+            KeyCode::Esc => Action::Normal,
+            KeyCode::Enter if self.pending_tab.is_some() => Action::None,
+            KeyCode::Enter if self.selected.is_some() => {
+                if let Some(i) = self.selected.take()
+                    && let Some(items) = &self.completions
+                    && let Some(text) = items.get(i).cloned()
+                    && let Some(ctx) = Layout::parse(&self.draft.text).completion(self.draft.cursor)
+                {
+                    self.replace(ctx.range, &text);
+                }
+                Action::None
+            }
+            KeyCode::Enter if !mind_id.is_empty() && !self.draft.text.is_empty() => {
+                self.dismiss();
+                match Layout::parse(&self.draft.text).submit(mind_id) {
+                    Ok(s) => Action::Send(s),
+                    Err(e) => Action::Error(e),
+                }
+            }
             _ => {
+                self.dismiss();
                 self.draft.edit(key, self.width.get().max(1));
                 Action::None
             }
         }
     }
-
     // r[impl tui.messages] r[impl tui.tool-use] r[impl tui.composer]
     pub(super) fn draw(&self, frame: &mut Frame, area: Rect, editing: bool) {
         if area.width < 3 || area.height == 0 {
@@ -535,7 +531,9 @@ impl Chat {
         }
         let width = usize::from(area.width.saturating_sub(2)).max(1);
         self.width.set(width);
-        let draft_lines = self.draft.rows(width);
+        let layout = Layout::parse(&self.draft.text);
+        let displayed = self.draft.displayed(&layout);
+        let draft_lines = displayed.rows(width);
         let input_height = (draft_lines.len().min(4) as u16 + 2).min(area.height);
         let input = Rect::new(
             area.x,
@@ -555,7 +553,7 @@ impl Chat {
                 })),
             input,
         );
-        let cursor_line = self.draft.row_index(&draft_lines);
+        let cursor_line = displayed.row_index(&draft_lines);
         let start_line = (cursor_line + 1).saturating_sub(usize::from(inner.height));
         for (dy, line) in draft_lines
             .iter()
@@ -564,12 +562,12 @@ impl Chat {
             .enumerate()
         {
             frame.render_widget(
-                Paragraph::new(&self.draft.text[line.clone()]),
+                Paragraph::new(layout.line(line.clone())),
                 Rect::new(inner.x, inner.y + dy as u16, inner.width, 1),
             );
         }
-        if editing && self.picker.is_none() && inner.width > 0 && inner.height > 0 {
-            let x = self.draft.text[draft_lines[cursor_line].start..self.draft.cursor]
+        if editing && inner.width > 0 && inner.height > 0 {
+            let x = displayed.text[draft_lines[cursor_line].start..displayed.cursor]
                 .width()
                 .min(usize::from(inner.width - 1));
             frame.set_cursor_position((
@@ -579,8 +577,11 @@ impl Chat {
         }
         let history = Rect::new(area.x, area.y, area.width, input.y - area.y);
         self.draw_history(frame, history);
-        if let Some(picker) = &self.picker {
-            self.draw_picker(frame, history, picker);
+        if editing
+            && let Some(selected) = self.selected
+            && let Some(items) = &self.completions
+        {
+            self.draw_completions(frame, history, items, selected);
         }
     }
 
@@ -644,60 +645,32 @@ impl Chat {
         }
     }
 
-    fn draw_picker(&self, frame: &mut Frame, area: Rect, picker: &Picker) {
-        let matches = self.matches(&picker.filter);
-        let height = (matches.len().clamp(1, 6) as u16 + 3).min(area.height);
+    fn draw_completions(&self, frame: &mut Frame, area: Rect, items: &[String], selected: usize) {
+        let height = (items.len().min(6) as u16 + 2).min(area.height);
         if height < 3 {
             return;
         }
         let popup = Rect::new(area.x, area.bottom() - height, area.width, height);
         frame.render_widget(Clear, popup);
-        let block = Block::bordered().title(" Shortcuts ");
+        let block = Block::bordered().title(" Completions ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
-        frame.render_widget(
-            Paragraph::new(format!("/{}", picker.filter)),
-            Rect::new(inner.x, inner.y, inner.width, 1),
-        );
-        let selected = picker.selected.min(matches.len().saturating_sub(1));
-        let capacity = usize::from(inner.height.saturating_sub(1));
-        let offset = (selected + 1).saturating_sub(capacity);
-        if matches.is_empty() && capacity > 0 {
-            let message = if self.shortcuts.is_empty() {
-                "No shortcuts configured"
-            } else {
-                "No matches"
-            };
-            frame.render_widget(
-                Paragraph::new(message).style(Style::default().fg(Color::DarkGray)),
-                Rect::new(inner.x, inner.y + 1, inner.width, 1),
-            );
-        }
-        for (dy, index) in matches.iter().skip(offset).take(capacity).enumerate() {
-            let key = &self.shortcuts[*index].0;
-            let selected = dy + offset == selected;
-            let mut content = StyledText::default();
-            content.append(key, false);
-            let label = content
-                .lines
-                .first()
-                .map_or_else(String::new, Line::to_string);
-            let text = format!("{} {label}", if selected { "›" } else { " " });
-            let style = if selected {
+        let offset = (selected + 1).saturating_sub(usize::from(inner.height));
+        for (dy, label) in items
+            .iter()
+            .skip(offset)
+            .take(usize::from(inner.height))
+            .enumerate()
+        {
+            let style = if dy + offset == selected {
                 Style::default().fg(Color::Black).bg(Color::Cyan)
             } else {
                 Style::default()
             };
             frame.render_widget(
-                Paragraph::new(text).style(style),
-                Rect::new(inner.x, inner.y + dy as u16 + 1, inner.width, 1),
+                Paragraph::new(label.as_str()).style(style),
+                Rect::new(inner.x, inner.y + dy as u16, inner.width, 1),
             );
-        }
-        if inner.width > 0 {
-            frame.set_cursor_position((
-                inner.x + (picker.filter.width() + 1).min(usize::from(inner.width - 1)) as u16,
-                inner.y,
-            ));
         }
     }
 }
@@ -901,29 +874,54 @@ mod tests {
     }
 
     #[test]
-    fn composing_edits_graphemes_and_only_selecting_executes_a_shortcut() {
+    fn completing_in_place_handles_late_arrivals_and_preserves_helper_order() {
         let mut chat = Chat::default();
         chat.paste("e\u{301}猫");
         chat.key(key(KeyCode::Left), "id");
         chat.key(key(KeyCode::Backspace), "id");
         assert_eq!(chat.draft.text, "猫");
         chat.key(key(KeyCode::End), "id");
-        chat.paste(" ");
-        chat.set_shortcuts(&Value::list([
-            Value::sym("skill"),
-            Value::String("show".into()),
-        ]));
-        chat.key(key(KeyCode::Char('/')), "id");
-        chat.key(key(KeyCode::Char('k')), "id");
-        assert_eq!(chat.mode(), "SHORTCUT");
-        assert!(
-            matches!(chat.key(key(KeyCode::Enter),"id"),Action::Shortcut(source) if source.contains("'skill"))
-        );
-        chat.shortcut_result(&clave_core::read(r#"{replace "draft\ntext"}"#).unwrap())
+        chat.paste("/ ((sk");
+        assert_eq!(chat.mode(), "SEXP");
+        chat.key(key(KeyCode::Tab), "id");
+        let matches = Value::list([Value::sym("skills"), Value::sym("skill/tool")]);
+        chat.set_completions(&matches);
+        assert_eq!(chat.draft.text, "猫/ ((skill");
+        // Wait for suggestions for the new prefix, then cycle through the supplied order.
+        chat.key(key(KeyCode::Tab), "id");
+        chat.set_completions(&matches);
+        assert_eq!(chat.mode(), "COMPLETE");
+        chat.key(key(KeyCode::BackTab), "id");
+        assert!(matches!(chat.key(key(KeyCode::Enter), "id"), Action::None));
+        assert_eq!(chat.draft.text, "猫/ ((skill/tool");
+        assert!(matches!(
+            chat.key(key(KeyCode::Enter), "id"),
+            Action::Error(_)
+        ));
+        chat.paste("))");
+        assert_eq!(chat.mode(), "INSERT");
+        assert!(matches!(
+            chat.key(key(KeyCode::Enter), "id"),
+            Action::Send(_)
+        ));
+    }
+
+    #[test]
+    fn visible_delimiters_are_single_stops_and_highlight_only_the_inline_region() {
+        let mut chat = Chat::default();
+        chat.paste("echo ((echo))");
+        chat.key(key(KeyCode::Left), "id");
+        assert_eq!(chat.draft.cursor, "echo ((echo".len());
+        assert_eq!(chat.mode(), "SEXP");
+        let mut term = Terminal::new(TestBackend::new(32, 8)).unwrap();
+        term.draw(|frame| chat.draw(frame, frame.area(), true))
             .unwrap();
-        assert!(
-            matches!(chat.key(key(KeyCode::Enter),"id"),Action::Send(s) if s==r#"(mind/send "id" "draft\ntext")"#)
-        );
+        let buf = term.backend().buffer();
+        let line = (0..32).map(|x| buf[(x, 6)].symbol()).collect::<String>();
+        assert!(line.contains("echo (echo)"));
+        assert_ne!(buf[(1, 6)].fg, buf[(7, 6)].fg);
+        chat.key(key(KeyCode::Delete), "id");
+        assert_eq!(chat.draft.text, "echo ((echo");
     }
 
     #[test]
@@ -950,28 +948,26 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_names_are_data_and_dispatch_via_configured_callable() {
+    fn completing_passes_the_whole_form_as_data_and_index_to_the_readonly_helper() {
         futures::executor::block_on(async {
             let scope = clave_core::eval::run(clave_core::Scope::initial(), clave_core::PRELUDE)
                 .await
                 .unwrap()
                 .0;
-            let scope=clave_core::eval::run(scope,r#"(let clave/human/shortcuts (set {} "skill ) quote" (fn () '{replace "language reference"})))"#).await.unwrap().0;
-            let keys = clave_core::eval::query(
-                scope.clone(),
-                clave_core::read(&shortcuts_query()).unwrap(),
-            )
-            .await
-            .unwrap();
+            let scope = clave_core::eval::run(scope, "(let clave/human/inline-sexp-helper-completions (fn (form index) (list form index)))").await.unwrap().0;
             let mut chat = Chat::default();
-            chat.set_shortcuts(&keys);
-            chat.open_shortcuts();
-            let Action::Shortcut(source) = chat.key(key(KeyCode::Enter), "id") else {
-                panic!("selected shortcut")
-            };
-            let (_, action) = clave_core::eval::run(scope, &source).await.unwrap();
-            chat.shortcut_result(&action).unwrap();
-            assert_eq!(chat.draft.text, "language reference");
+            chat.paste("source / ((unbound (unknown arg");
+            assert!(chat.completion_query().is_none());
+            chat.key(key(KeyCode::Tab), "id");
+            let request = chat.completion_query().unwrap();
+            let result = clave_core::eval::query(scope, clave_core::read(&request).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(print(&result), "((unbound (unknown arg)) 2)");
+            chat.key(key(KeyCode::Tab), "id");
+            chat.key(key(KeyCode::Char('x')), "id");
+            chat.set_completions(&Value::list([Value::sym("completion")]));
+            assert_eq!(chat.draft.text, "source / ((unbound (unknown argx");
         });
     }
 

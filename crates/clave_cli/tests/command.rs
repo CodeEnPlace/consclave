@@ -144,3 +144,34 @@ fn exports_a_historical_revision_after_independent_writers() {
     assert_eq!(success(probe(&independent, "(x 21)")), "42\n");
     assert_eq!(success(probe(&state, "x")), "99\n");
 }
+
+// r[verify tui.inline-completion] r[verify prelude.skill] r[verify cli.inline-upgrade]
+#[test]
+fn upgrading_a_shortcut_registry_keeps_custom_values_and_installs_the_skill_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("upgrade.redb");
+    // Remove the new names from the GC roots to reproduce the previous bundled state.
+    success(probe(&state, "(let previous-keep clave-gc-keep)"));
+    let legacy = r#"(let clave/human/shortcuts '{old "retained"}
+        clave/human/inline-sexp-helper-completions (fn (form index) '(custom))
+        clave-gc-keep (set previous-keep "state"
+            (cons 'clave/human/shortcuts (filter (fn (name) (not (= name 'skill)))
+                (get-or previous-keep "state" ())))))"#;
+    success(probe(&state, &format!("(cond ({legacy} (gc)))")));
+    assert_eq!(
+        success(probe(
+            &state,
+            "(clave/human/inline-sexp-helper-completions '(a) 0)"
+        )),
+        "(custom)\n"
+    );
+    assert_eq!(
+        success(probe(&state, "(clave/is-string (skill clave))")),
+        "true\n"
+    );
+    success(probe(&state, "(gc)"));
+    assert_eq!(
+        success(probe(&state, "(get-or clave/human/shortcuts 'old false)")),
+        "\"retained\"\n"
+    );
+}

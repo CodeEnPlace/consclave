@@ -32,12 +32,7 @@ The server holds the state lock until it exits. Use `run` for one evaluation or 
 
 Run `clave tui --peer <server-id>` or set `CLAVE_PEER` and run `clave tui`. Tab switches focus between the sidebar and the active view. Enter opens a mind or hand. Press `n` to create a mind, `i` to write, Enter to send, and Esc to return to Normal. Press `g` to browse state, `e` to edit in `$EDITOR`, or `?` for keys.
 
-In chat, `/` searches the keys of `clave/human/shortcuts`. This example installs one shortcut that fills the draft for review.
-
-```lisp
-(let clave/human/shortcuts
-  (set {} 'skills (fn () '{replace "Which skills can you use?"})))
-```
+In chat, type `((+ 20 22))` to see a highlighted `(+ 20 22)` and send `42`. Tab completes symbols inside the expression. Tab and Shift-Tab cycle suggestions, Enter accepts, and Esc dismisses the menu. Type `((skill clave))` to insert the language skill. Customize `clave/human/inline-sexp-helper-completions` to change the ordered suggestions.
 
 `clave/human/render-tool-use` receives the current tool event. Return ANSI16 formatted text for a custom presentation or `()` to display the peeked value. See the [TUI specification](docs/spec/tui.md).
 

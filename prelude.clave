@@ -91,11 +91,40 @@
   ; r[impl hands.spill]
   bash/output-limit 131072
   bash (fn (hand-id command (timeout 10)) (bash/check-output (run-bash-on-hand hand-id timeout command) bash/output-limit))
-  ; r[impl tui.shortcut-search] r[impl tui.tool-renderer]
-  clave/human/shortcuts {}
+  ; r[impl prelude.skill]
+  skill (macro (name)
+    `(get-or (get-or skills ',name {}) 'body (error "unknown skill")))
+  ; r[impl tui.inline-completion]
+  ; The index counts symbols in the reader's data, including map keys and reader-expanded quote heads.
+  clave/human/inline-sexp-helper-completions (fn (form index)
+    (let walk (fn (node skill-argument)
+      (cond ((clave/is-symbol node) (list (list node skill-argument)))
+            ((clave/is-map node)
+              (apply append (map (fn (key)
+                (append (walk key false) (walk (get-or node key ()) false))) (keys node))))
+            ((and (clave/is-list node) (not (= node ())))
+              (apply append (map (fn (i)
+                (walk (get-or node i ()) (and (= i 1) (= (first node) 'skill)))) (keys node))))
+            (true ())))
+      starts-with (fn (prefix text)
+        (cond ((= prefix ()) true)
+              ((= text ()) false)
+              ((= (first prefix) (first text)) (starts-with (rest prefix) (rest text)))
+              (true false))))
+    (let target (get-or (walk form false) index ()))
+    (cond ((= target ()) ())
+          (true (do
+            (let prefix (string->list (symbol->string (first target)))
+                 choices (if (first (rest target)) (keys skills)
+                   (keys (reduce (fn (table name) (set table name true)) (clave/bindings)
+                     '(clave/bindings clave/inspect-path clave/replace-path cond fn gc let macro
+                       peek quasiquote quote restore-value)))))
+            (filter (fn (name) (and (clave/is-symbol name)
+              (starts-with prefix (string->list (symbol->string name))))) choices)))))
+  ; r[impl tui.tool-renderer]
   clave/human/render-tool-use (fn (event) ())
   minds {}
-  clave-gc-keep '{"state" (clave/human/shortcuts clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
+  clave-gc-keep '{"state" (skill clave/human/inline-sexp-helper-completions clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
             "library" (do if // not and or = < > >= + reduce length member reverse map filter ok error ?
