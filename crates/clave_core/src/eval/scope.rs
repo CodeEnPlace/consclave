@@ -422,6 +422,18 @@ impl Scope {
             .and_then(|slot| slot.ready())
     }
 
+    pub(super) fn global_bindings(&self) -> Value {
+        Value::Map(self.root.bindings.snapshot())
+    }
+
+    pub(super) fn replace_global(mut self, name: Value, value: Value) -> Result<Self, Fault> {
+        if self.read_only || self.is_preview() {
+            return Err("cannot edit state during a query or preview".into());
+        }
+        Rc::make_mut(&mut self.root).define(name, value);
+        Ok(self)
+    }
+
     /// Install a host binding in the root while preserving any earlier root.
     pub fn with_binding(mut self, name: impl Into<String>, value: Value) -> Result<Self, Fault> {
         if self.read_only {

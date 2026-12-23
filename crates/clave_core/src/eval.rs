@@ -4,6 +4,7 @@ mod observation;
 pub use observation::{inspect, recorded, submit_recorded, submit_recorded_cancellable};
 mod volatile;
 pub use volatile::{Invocation, Publisher, settle, submit};
+mod browse;
 mod forms;
 mod function;
 mod meta;

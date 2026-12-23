@@ -6,6 +6,7 @@ mod journal;
 mod network;
 mod snapshots;
 mod store;
+mod tui;
 
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
@@ -47,6 +48,11 @@ enum Command {
         allowed: Vec<String>,
         #[arg(long, default_value = ".clave-hand")]
         identity: PathBuf,
+    },
+    /// Browse state and chat with minds over iroh.
+    Tui {
+        #[arg(long, env = "CLAVE_PEER")]
+        peer: String,
     },
     /// Watch read-only expressions and print one value per line.
     Query {
@@ -96,6 +102,7 @@ async fn execute(command: Command) -> Result<ExitCode, String> {
             allowed,
             identity,
         } => network::hand::run(&peer, hostname, allowed, &identity).await?,
+        Command::Tui { peer } => tui::run(&peer).await?,
         Command::Query { peer, sexps } => return network::query::run(&peer, sexps).await,
         Command::Run { peer, sexp } => return network::run(&peer, &sexp).await,
     }

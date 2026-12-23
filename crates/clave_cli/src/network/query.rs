@@ -1,7 +1,6 @@
 //! One read-only subscription per QUIC stream. Each reply line begins with a status byte.
 use super::{
-    AcceptError, Connection, Endpoint, EndpointId, IO_TIMEOUT, MAX_REQUEST, ProtocolHandler,
-    identity, message, presets,
+    AcceptError, Connection, IO_TIMEOUT, MAX_REQUEST, ProtocolHandler, client::Client, message,
 };
 use crate::store::{StoreHealth, tagged};
 use clave_core::{Scope, eval, print, read};
@@ -12,7 +11,6 @@ use std::{
     process::ExitCode,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     sync::{mpsc, watch},
     task::JoinSet,
     time::timeout,
@@ -130,37 +128,21 @@ async fn subscribe(
     }
 }
 
-async fn receive(conn: &Connection, source: String) -> Result<(), String> {
-    if source.len() > MAX_REQUEST {
-        return Err("expression exceeds 16 MiB request limit".into());
+async fn receive(client: &Client, source: String) -> Result<(), String> {
+    let mut subscription = client.subscribe(&source).await?;
+    loop {
+        let value = subscription.next().await?;
+        let mut out = io::stdout().lock();
+        writeln!(out, "{value}")
+            .and_then(|_| out.flush())
+            .map_err(message)?;
     }
-    let (mut send, recv) = conn.open_bi().await.map_err(message)?;
-    send.write_all(source.as_bytes()).await.map_err(message)?;
-    send.finish().map_err(message)?;
-    let mut frames = BufReader::new(recv).lines();
-    while let Some(frame) = frames.next_line().await.map_err(message)? {
-        match frame.as_bytes().first() {
-            Some(0) => {
-                let mut out = io::stdout().lock();
-                writeln!(out, "{}", &frame[1..])
-                    .and_then(|_| out.flush())
-                    .map_err(message)?;
-            }
-            Some(1) => return Err(frame[1..].to_owned()),
-            _ => return Err("invalid Clave query frame".into()),
-        }
-    }
-    Err("query stream ended".into())
 }
 
 pub(crate) async fn run(peer: &str, sources: Vec<String>) -> Result<ExitCode, String> {
-    let id: EndpointId = peer.parse().map_err(message)?;
-    let endpoint = Endpoint::bind(presets::N0).await.map_err(message)?;
-    let conn = endpoint
-        .connect(identity::address(id), ALPN)
-        .await
-        .map_err(message)?;
-    let mut streams: FuturesUnordered<_> = sources.into_iter().map(|s| receive(&conn, s)).collect();
+    let client = Client::connect(peer).await?;
+    let mut streams: FuturesUnordered<_> =
+        sources.into_iter().map(|s| receive(&client, s)).collect();
     let mut status = ExitCode::SUCCESS;
     let interrupt = tokio::signal::ctrl_c();
     tokio::pin!(interrupt);
@@ -175,7 +157,6 @@ pub(crate) async fn run(peer: &str, sources: Vec<String>) -> Result<ExitCode, St
         }
     }
     drop(streams);
-    conn.close(0u32.into(), b"query complete");
-    endpoint.close().await;
+    client.close().await;
     Ok(status)
 }

@@ -43,6 +43,10 @@
       rest
       'clave-gc-keep
       (ref 12)
+      'clave/human/render-tool-use
+      (ref 13)
+      'clave/human/shortcuts
+      {}
       'clave/is-external
       clave/is-external
       'clave/is-function
@@ -68,15 +72,15 @@
       'del
       del
       'do
-      (ref 13)
-      'error
       (ref 14)
+      'error
+      (ref 15)
       'eval
       eval
       'false
       'false
       'filter
-      (ref 15)
+      (ref 16)
       'first
       first
       'floor
@@ -86,15 +90,15 @@
       'get
       get
       'get-or
-      (ref 16)
+      (ref 17)
       'hands
       hands
       'if
-      (ref 17)
+      (ref 18)
       'keys
       keys
       'length
-      (ref 18)
+      (ref 19)
       'list
       list
       'list->string
@@ -102,53 +106,53 @@
       'macroexpand
       macroexpand
       'map
-      (ref 19)
-      'member
       (ref 20)
-      'mind/new
+      'member
       (ref 21)
-      'mind/on-startup
+      'mind/new
       (ref 22)
+      'mind/on-startup
+      (ref 23)
       'mind/record
       mind/record
       'mind/replace-history
-      (ref 23)
-      'mind/send
       (ref 24)
+      'mind/send
+      (ref 25)
       'minds
       {}
       'nand
       nand
       'not
-      (ref 25)
-      'ok
       (ref 26)
-      'on-halt
+      'ok
       (ref 27)
-      'or
+      'on-halt
       (ref 28)
+      'or
+      (ref 29)
       'print
       print
       'read
       read
       'reduce
-      (ref 29)
+      (ref 30)
       'rest
       rest
       'reverse
-      (ref 30)
+      (ref 31)
       'run-bash-on-hand
       run-bash-on-hand
       'set
       set
       'skills
-      (ref 31)
+      (ref 32)
       'string->list
       string->list
       'string->symbol
       string->symbol
       'string-append
-      (ref 32)
+      (ref 33)
       'symbol->string
       symbol->string
       'true
@@ -192,7 +196,8 @@
           bash/output-limit))
       ()
       ())
-    (map "core" (ref 33) "library" (ref 34) "state" (ref 35))
+    (map "core" (ref 34) "library" (ref 35) "state" (ref 36))
+    (closure 29 '(fn (event) ()) () ())
     (closure 0 '(macro (& forms) `((fn () ,@forms))) () ())
     (closure 19 '(fn (reason) (list 'error reason)) () ())
     (closure
@@ -296,7 +301,7 @@
       '(fn (values) (reduce (fn (result value) (cons value result)) '() values))
       ()
       ())
-    (map 'clave (ref 36))
+    (map 'clave (ref 37))
     (closure
       22
       '(fn (& strings)
@@ -379,6 +384,8 @@
       'car
       'cdr)
     (list
+      'clave/human/shortcuts
+      'clave/human/render-tool-use
       'hands
       'run-bash-on-hand
       'bash/check-output

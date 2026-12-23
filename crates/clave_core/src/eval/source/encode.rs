@@ -51,6 +51,7 @@ fn simple(v: &Value) -> Option<Value> {
 
 #[derive(Default)]
 struct Graph {
+    local_identity: bool,
     values: Vec<Value>,
     functions: HashMap<u64, usize>,
     gensyms: HashMap<String, usize>,
@@ -87,6 +88,21 @@ pub(super) fn source(value: &Value) -> Result<Value, Fault> {
     Ok(tagged("restore-value", [Value::list(defs), root]))
 }
 
+// Comparison tokens are process-local. Stop at opaque values and use their actual identity rather
+// than allocating the relative ranks used for portable state files.
+pub(in crate::eval) fn identity_source(value: &Value) -> Result<String, Fault> {
+    let mut graph = Graph {
+        local_identity: true,
+        ..Graph::default()
+    };
+    let root = graph.expr(value)?;
+    let mut defs = Vec::new();
+    while let Some(v) = graph.values.get(defs.len()).cloned() {
+        defs.push(graph.definition(v)?);
+    }
+    Ok(crate::print(&Value::list([root, Value::list(defs)])))
+}
+
 fn set_ranks<K: Ord>(identities: HashMap<K, usize>, defs: &mut [Value]) {
     let mut entries: Vec<_> = identities.into_iter().collect();
     entries.sort_unstable();
@@ -100,6 +116,26 @@ fn set_ranks<K: Ord>(identities: HashMap<K, usize>, defs: &mut [Value]) {
 impl Graph {
     // r[impl writer.host-symbol] r[impl writer.identity]
     fn expr(&mut self, value: &Value) -> Result<Value, Fault> {
+        if self.local_identity {
+            let opaque = match value {
+                Value::Function(f) => Some(("function", f.id().to_string())),
+                Value::Symbol(s) if s.starts_with('\0') => Some(("gensym", s.clone())),
+                Value::Volatile(job) => Some((
+                    "invocation",
+                    format!("{}:{}", job.id, job.terminal().is_some()),
+                )),
+                Value::External(name, _) | Value::Settling(name, _) => {
+                    Some(("external", name.clone()))
+                }
+                Value::Native(name, _) | Value::PreviewNative(name, _) => {
+                    Some(("native", name.clone()))
+                }
+                _ => None,
+            };
+            if let Some((tag, id)) = opaque {
+                return Ok(tagged(tag, [Value::String(id)]));
+            }
+        }
         let next = self.values.len();
         let id = match value {
             Value::Source(form) => return self.expr(form),

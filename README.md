@@ -28,6 +28,19 @@ The server holds the state lock until it exits. Use `run` for one evaluation or 
 ; (ok 29483)
 ```
 
+### Terminal interface
+
+Run `clave tui --peer <server-id>` or set `CLAVE_PEER` and run `clave tui`. Tab switches focus between the sidebar and the active view. Enter opens a mind or hand. Press `n` to create a mind, `i` to write, Enter to send, and Esc to return to Normal. Press `g` to browse state, `e` to edit in `$EDITOR`, or `?` for keys.
+
+In chat, `/` searches the keys of `clave/human/shortcuts`. This example installs one shortcut that fills the draft for review.
+
+```lisp
+(let clave/human/shortcuts
+  (set {} 'skills (fn () '{replace "Which skills can you use?"})))
+```
+
+`clave/human/render-tool-use` receives the current tool event. Return ANSI16 formatted text for a custom presentation or `()` to display the peeked value. See the [TUI specification](docs/spec/tui.md).
+
 ### State history
 
 Serving a new path creates a redb journal. Serving an existing S-expression state archives the original, then atomically replaces it with revision zero. Offline probes recognize journals by their contents. For a new offline path, use a `.redb` suffix to select a journal. Other new probe paths use portable S-expressions.

@@ -1,4 +1,5 @@
 //! One expression per bidirectional QUIC stream. FIN delimits both the request and its status-prefixed reply.
+pub(crate) mod client;
 pub(crate) mod hand;
 mod identity;
 mod output;
@@ -169,9 +170,7 @@ pub(crate) async fn serve(store: Store) -> Result<(), String> {
 // r[impl server.transport]
 pub(crate) async fn run(peer: &str, source: &str) -> Result<ExitCode, String> {
     let id: EndpointId = peer.parse().map_err(message)?;
-    if source.len() > MAX_REQUEST {
-        return Err("expression exceeds 16 MiB request limit".into());
-    }
+    validate_source(source)?;
     let endpoint = Endpoint::bind(presets::N0).await.map_err(message)?;
     let output = match exchange(&endpoint, id, source).await {
         Ok(text) => output::write_line(io::stdout().lock(), &text).map(|()| ExitCode::SUCCESS),
@@ -181,7 +180,15 @@ pub(crate) async fn run(peer: &str, source: &str) -> Result<ExitCode, String> {
     output.map_err(message)
 }
 
+fn validate_source(source: &str) -> Result<(), String> {
+    if source.len() > MAX_REQUEST {
+        return Err("expression exceeds 16 MiB request limit".into());
+    }
+    Ok(())
+}
+
 pub(crate) async fn exchange(endpoint: &Endpoint, id: EndpointId, source: &str) -> Reply {
+    validate_source(source)?;
     let conn = endpoint
         .connect(identity::address(id), ALPN)
         .await

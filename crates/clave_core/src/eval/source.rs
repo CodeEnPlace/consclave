@@ -48,3 +48,4 @@ fn tagged(name: &str, args: impl IntoIterator<Item = Value>) -> Value {
 }
 
 pub use encode::RevisionEncoder;
+pub(super) use encode::identity_source;

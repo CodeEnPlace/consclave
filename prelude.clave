@@ -91,8 +91,11 @@
   ; r[impl hands.spill]
   bash/output-limit 131072
   bash (fn (hand-id command (timeout 10)) (bash/check-output (run-bash-on-hand hand-id timeout command) bash/output-limit))
+  ; r[impl tui.shortcut-search] r[impl tui.tool-renderer]
+  clave/human/shortcuts {}
+  clave/human/render-tool-use (fn (event) ())
   minds {}
-  clave-gc-keep '{"state" (hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
+  clave-gc-keep '{"state" (clave/human/shortcuts clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
             "library" (do if // not and or = < > >= + reduce length member reverse map filter ok error ?

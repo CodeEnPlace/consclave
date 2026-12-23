@@ -12,6 +12,9 @@ pub(super) enum SpecialForm {
     Peek,
     Quote,
     RestoreValue,
+    Bindings,
+    InspectPath,
+    ReplacePath,
     Quasiquote,
     Cond,
     Let,
@@ -26,6 +29,9 @@ impl SpecialForm {
         Some(match name {
             "peek" => Self::Peek,
             "quote" => Self::Quote,
+            "clave/bindings" => Self::Bindings,
+            "clave/inspect-path" => Self::InspectPath,
+            "clave/replace-path" => Self::ReplacePath,
             "restore-value" => Self::RestoreValue,
             "quasiquote" => Self::Quasiquote,
             "cond" => Self::Cond,
@@ -39,6 +45,13 @@ impl SpecialForm {
 
     pub(super) async fn run(self, scope: Scope, forms: &[Value]) -> Result<(Scope, Step), Fault> {
         match self {
+            Self::Bindings if forms.is_empty() => {
+                let root = scope.global_bindings();
+                Ok((scope, Step::Return(root)))
+            }
+            Self::Bindings => Err("clave/bindings expects no operands".into()),
+            Self::InspectPath => super::browse::inspect(scope, forms).map(returned),
+            Self::ReplacePath => super::browse::replace(scope, forms).map(returned),
             Self::Peek => {
                 let (_, source) =
                     super::observation::inspect(scope.clone(), unary("peek", forms)?).await?;
