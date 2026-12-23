@@ -212,35 +212,88 @@ impl<'a> Layout<'a> {
     pub(super) fn in_sexp(&self, raw: usize) -> bool {
         self.active(raw).is_some()
     }
-    // r[impl tui.inline-submit]
+    // r[impl tui.inline-submit] r[impl tui.model-command] r[impl tui.model-command]
     pub(super) fn submit(&self, mind: &str) -> Result<String, String> {
+        let mind = print(&Value::String(mind.into()));
         let mut parts = Vec::new();
+        let mut commands = Vec::new();
+        let mut has_message = false;
         let mut pos = 0;
         for expr in &self.expressions {
             if !expr.closed {
                 return Err("Close the inline expression with )) before sending".into());
             }
-            if pos < expr.raw.start {
-                parts.push(print(&Value::String(self.raw[pos..expr.raw.start].into())));
+            let prose = &self.raw[pos..expr.raw.start];
+            if !prose.is_empty() {
+                has_message |= !prose.trim().is_empty();
+                parts.push(print(&Value::String(prose.into())));
             }
             let form = read(&format!("({}\n)", &self.raw[expr.body.clone()]))?;
-            parts.push(format!(
-                "((fn (value) (cond ((clave/is-string value) value) ('true (print value)))) {})",
-                print(&form)
-            ));
+            if let Value::List(call) = &form
+                && call.front() == Some(&Value::sym("set-model"))
+            {
+                if call.len() != 4 {
+                    return Err("set-model expects a provider, model and thinking level".into());
+                }
+                // Scope only the operator. Computed arguments still evaluate in the original scope.
+                let args = call
+                    .iter()
+                    .skip(1)
+                    .map(|arg| match arg {
+                        Value::Symbol(_) => format!("'{}", print(arg)),
+                        _ => print(arg),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let command = format!("((with-mind {mind} set-model) {args})");
+                if self.expressions.len() == 1
+                    && prose.trim().is_empty()
+                    && self.raw[expr.raw.end..].trim().is_empty()
+                {
+                    return Ok(command);
+                }
+                commands.push((std::mem::take(&mut parts), command));
+            } else {
+                let mut source = print(&form);
+                if uses_model_command(&form, 0) {
+                    source = format!("(with-mind {mind} {source})");
+                }
+                parts.push(format!(
+                    "((fn (value) (cond ((clave/is-string value) value) ('true (print value)))) {source})"
+                ));
+                has_message = true;
+            }
             pos = expr.raw.end;
         }
-        if parts.is_empty() || pos < self.raw.len() {
-            parts.push(print(&Value::String(self.raw[pos..].into())));
+        let prose = &self.raw[pos..];
+        if parts.is_empty() || !prose.is_empty() {
+            has_message |= !prose.trim().is_empty();
+            parts.push(print(&Value::String(prose.into())));
         }
-        let message = if parts.len() == 1 {
-            parts.pop().unwrap()
+        let mut message = rendered_text(parts);
+        if commands.is_empty() {
+            return Ok(format!("(mind/send {mind} {message})"));
+        }
+        for (prefix, command) in commands.into_iter().rev() {
+            // The helper returns syntax; eval executes it in the calling scope. A failure skips
+            // the entire suffix, and a successful suffix can still bind ordinary top-level names.
+            message = format!(
+                "(eval ((fn (result) (if (= (first result) 'ok) (quote {message}) (list 'quote result))) {command}))"
+            );
+            if !prefix.is_empty() {
+                let prefix = rendered_text(prefix);
+                message = format!(
+                    "((fn (prefix suffix) (if (clave/is-string suffix) (string-append prefix suffix) suffix)) {prefix} {message})"
+                );
+            }
+        }
+        let success = if has_message {
+            format!("(mind/send {mind} text)")
         } else {
-            format!("(string-append {})", parts.join(" "))
+            "(ok ())".into()
         };
         Ok(format!(
-            "(mind/send {} {message})",
-            print(&Value::String(mind.into()))
+            "((fn (text) (if (clave/is-string text) {success} text)) {message})"
         ))
     }
 
@@ -343,6 +396,42 @@ fn completion_form(mut source: &str) -> Option<Value> {
         out.push(close);
     }
     read(&out).ok()
+}
+
+fn rendered_text(mut parts: Vec<String>) -> String {
+    match parts.len() {
+        0 => "\"\"".into(),
+        1 => parts.pop().unwrap(),
+        _ => format!("(string-append {})", parts.join(" ")),
+    }
+}
+
+// Clave owns name lookup and shadowing inside the wrapper. Keep data containing the name
+// inert so quoting it does not accidentally move an ordinary top-level let into a local frame.
+fn uses_model_command(form: &Value, quoted: usize) -> bool {
+    match form {
+        Value::Symbol(name) => quoted == 0 && name == "set-model",
+        Value::List(items) => match items.front() {
+            Some(Value::Symbol(head)) if head == "quote" && quoted == 0 => false,
+            Some(Value::Symbol(head)) if head == "quasiquote" => items
+                .iter()
+                .skip(1)
+                .any(|v| uses_model_command(v, quoted + 1)),
+            Some(Value::Symbol(head))
+                if quoted > 0 && matches!(head.as_str(), "unquote" | "unquote-splicing") =>
+            {
+                items
+                    .iter()
+                    .skip(1)
+                    .any(|v| uses_model_command(v, quoted - 1))
+            }
+            _ => items.iter().any(|v| uses_model_command(v, quoted)),
+        },
+        Value::Map(entries) if quoted > 0 => entries
+            .iter()
+            .any(|(k, v)| uses_model_command(k, quoted) || uses_model_command(v, quoted)),
+        _ => false,
+    }
 }
 
 fn contains(v: &Value, needle: &Value) -> bool {

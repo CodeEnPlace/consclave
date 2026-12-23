@@ -98,6 +98,21 @@ impl<'a> Turn<'a> {
             };
             let field = |name| data.get(&Value::sym(name));
             let request = field("request_id").and_then(text);
+            let kind = symbol(&event[2])?;
+            // Configuration is conversation metadata, including during a provider/tool handoff.
+            // It changes subsequent requests without splitting an existing provider replay range.
+            if kind == "configure" {
+                if let Some(v) = field("provider") {
+                    turn.provider = Some(text(v)?);
+                }
+                if let Some(v) = field("model") {
+                    turn.model = Some(text(v)?);
+                }
+                if let Some(v) = field("thinking_level") {
+                    turn.thinking_level = Some(symbol(v)?);
+                }
+                continue;
+            }
             if last_request != request {
                 response_start = turn.messages.len();
                 last_request = request;
@@ -105,7 +120,6 @@ impl<'a> Turn<'a> {
             if let Some(id) = field("request_id") {
                 turn.ids.insert(text(id)?.into());
             }
-            let kind = symbol(&event[2])?;
             // r[impl minds.tool-handoff]
             if let Some(call) = turn.calls.front() {
                 let legal = if handed_off {
@@ -119,17 +133,6 @@ impl<'a> Turn<'a> {
                 }
             }
             match kind {
-                "configure" => {
-                    if let Some(v) = field("provider") {
-                        turn.provider = Some(text(v)?);
-                    }
-                    if let Some(v) = field("model") {
-                        turn.model = Some(text(v)?);
-                    }
-                    if let Some(v) = field("thinking_level") {
-                        turn.thinking_level = Some(symbol(v)?);
-                    }
-                }
                 "startup" if turn.startup.is_none() => {
                     turn.startup = Some((text(field("system")?)?, text(field("context")?)?));
                 }
@@ -418,6 +421,25 @@ pub(crate) fn host() -> Result<Scope, String> {
     Scope::initial().with_binding("mind/record", Value::Native("mind/record".into(), record))
 }
 
+fn supported_tuple(scope: &Scope, provider: &Value, model: &Value, level: &Value) -> bool {
+    let Some(Value::Map(providers)) = scope.global("mind/model-options").map(Value::into_datum)
+    else {
+        return false;
+    };
+    let Some(Value::Map(models)) = providers.get(provider).map(Value::datum) else {
+        return false;
+    };
+    matches!(models.get(model).map(Value::datum), Some(Value::List(levels)) if levels.contains(level))
+}
+
+fn configuration(provider: &str, model: &str, level: &str) -> Map {
+    map([
+        ("provider", string(provider)),
+        ("model", string(model)),
+        ("thinking_level", Value::sym(level)),
+    ])
+}
+
 // r[impl minds.commands]
 fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
     Box::pin(async move {
@@ -448,21 +470,16 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                 let config = event(
                     &turn.fresh_id(),
                     "configure",
-                    map([
-                        ("provider", string(provider)),
-                        ("model", string(model)),
-                        ("thinking_level", Value::sym("none")),
-                    ]),
+                    configuration(provider, model, "none"),
                 );
                 let mut history = Vector::unit(config);
                 history.push_back(startup(&scope, &turn.fresh_id(), &id, bindings).await?);
                 (id.clone(), history.into(), id)
             }
-            [
-                Value::Symbol(kind),
-                id @ Value::String(_),
-                Value::String(msg),
-            ] if kind == "statement" => {
+            // r[impl minds.set-model] r[impl minds.model-change]
+            [Value::Symbol(kind), id @ Value::String(_), operands @ ..]
+                if matches!(kind.as_str(), "statement" | "set-model") =>
+            {
                 let Some(history) = minds.get(id) else {
                     return Ok((scope, failed("unknown mind")));
                 };
@@ -473,17 +490,26 @@ fn record(mut scope: Scope, forms: Vec<Value>) -> LocalBoxFuture<'static, Outcom
                     return Ok((scope, failed("invalid mind history")));
                 };
                 let event_id = turn.fresh_id();
+                let (event_kind, payload, result) = match (kind.as_str(), operands) {
+                    ("statement", [Value::String(msg)]) => (
+                        "statement",
+                        map([("role", Value::sym("user")), ("text", string(msg))]),
+                        string(&event_id),
+                    ),
+                    ("set-model", [Value::Symbol(p), Value::Symbol(m), Value::Symbol(l)]) => {
+                        if !supported_tuple(&scope, &operands[0], &operands[1], &operands[2]) {
+                            return Ok((
+                                scope,
+                                failed("unsupported provider, model or thinking level"),
+                            ));
+                        }
+                        ("configure", configuration(p, m, l), Value::list([]))
+                    }
+                    _ => return Err("invalid mind/record operation or operands".into()),
+                };
                 let mut updated = events.clone();
-                updated.push_back(event(
-                    &event_id,
-                    "statement",
-                    map([("role", Value::sym("user")), ("text", string(msg))]),
-                ));
-                (
-                    id.clone(),
-                    updated,
-                    Value::list([Value::sym("ok"), string(&event_id)]),
-                )
+                updated.push_back(event(&event_id, event_kind, payload));
+                (id.clone(), updated, Value::list([Value::sym("ok"), result]))
             }
             // r[impl minds.halt]
             [
@@ -766,20 +792,62 @@ struct HistoryCheckpoint<'a> {
 }
 
 impl HistoryCheckpoint<'_> {
-    fn update(&mut self, events: clave_core::List) -> Result<Option<Scope>, String> {
+    // Ordinary edits invalidate a captured request. Model selections after its stream envelope
+    // can be retained in their original positions while that request finishes against its captured input.
+    fn additions(&self, current: Option<&Value>) -> Option<Vector<Value>> {
+        let current = current?;
+        if current == &self.previous {
+            return Some(Vector::new());
+        }
+        let (Value::List(previous), Value::List(current)) =
+            (self.previous.datum(), current.datum())
+        else {
+            return None;
+        };
+        active_stream(previous.back()?)?;
+        if current.len() <= previous.len()
+            || !previous.iter().eq(current.iter().take(previous.len()))
+        {
+            return None;
+        }
+        let suffix = current.skip(previous.len());
+        if !suffix.iter().all(|v| {
+            matches!(v.datum(), Value::List(fields)
+            if fields.get(2).and_then(symbol) == Some("configure"))
+        }) {
+            return None;
+        }
+        Turn::read(current)?;
+        Some(suffix)
+    }
+
+    fn update(&mut self, mut events: clave_core::List) -> Result<Option<Scope>, String> {
         let root = self
             .live
             .map_or_else(|| self.scope.clone(), |live| live.latest.borrow().clone());
         let Some(minds) = ready_minds(&root) else {
             return Ok(None);
         };
-        if self.live.is_some() && minds.get(self.mind) != Some(&self.previous) {
-            return Ok(None);
+        let additions = if self.live.is_some() {
+            let Some(additions) = self.additions(minds.get(self.mind)) else {
+                return Ok(None);
+            };
+            additions
+        } else {
+            Vector::new()
+        };
+        let previous = std::mem::replace(&mut self.previous, Value::List(events.clone()));
+        if !additions.is_empty() {
+            let Value::List(before) = previous.datum() else {
+                unreachable!()
+            };
+            let terminal = events.split_off(before.len());
+            events.append(additions);
+            events.append(terminal);
         }
-        self.previous = Value::List(events);
         root.with_binding(
             "minds",
-            Value::Map(minds.update(self.mind.clone(), self.previous.clone())),
+            Value::Map(minds.update(self.mind.clone(), Value::List(events))),
         )
         .map(Some)
     }
@@ -938,8 +1006,10 @@ pub(crate) async fn next_live(
                 let mut roots = live.latest.clone();
                 let _ = roots
                     .wait_for(|root| {
-                        ready_minds(root).as_ref().and_then(|m| m.get(id))
-                            != Some(&checkpoint.borrow().previous)
+                        checkpoint
+                            .borrow()
+                            .additions(ready_minds(root).as_ref().and_then(|m| m.get(id)))
+                            .is_none()
                     })
                     .await;
             } else {
@@ -1012,6 +1082,24 @@ pub(crate) async fn next_live(
             ),
         );
         payload.insert(Value::sym("status"), Value::sym(status));
+        // Users may have allocated configuration event IDs while the provider was running.
+        // Reserve these before minting IDs for the assistant's completed response batch.
+        if let Some(live) = live {
+            let current = ready_minds(&live.latest.borrow());
+            let Some(extra) = checkpoint
+                .borrow()
+                .additions(current.as_ref().and_then(|m| m.get(id)))
+            else {
+                return Ok(None);
+            };
+            for config in extra {
+                if let Value::List(fields) = config.datum()
+                    && let Some(id) = fields.front().and_then(text)
+                {
+                    turn.ids.insert(id.to_owned());
+                }
+            }
+        }
         let mut append = |kind, mut data: Map| {
             data.insert(Value::sym("request_id"), request.clone());
             updated.push_back(event(&turn.fresh_id(), kind, data));

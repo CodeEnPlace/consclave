@@ -485,6 +485,30 @@ mod tests {
         assert!(reply.calls.is_empty());
     }
 
+    // r[verify minds.set-model]
+    #[test]
+    fn switching_provider_only_replays_canonical_messages_for_other_vendors() {
+        for from in [Provider::OpenAi, Provider::Anthropic, Provider::Moonshot] {
+            let mut request = Request::new(&Turn::default(), "policy", "");
+            request.messages.extend([
+                Message::Text("assistant", "canonical response"),
+                Message::Replay {
+                    provider: from.name(),
+                    data: "invalid JSON outside its originating vendor",
+                    count: 1,
+                },
+            ]);
+            for to in [Provider::OpenAi, Provider::Anthropic, Provider::Moonshot] {
+                if to.name() != from.name() {
+                    let body = to.body(&request).unwrap().to_string();
+                    assert!(
+                        body.contains("canonical response") && !body.contains("originating vendor")
+                    );
+                }
+            }
+        }
+    }
+
     // r[verify minds.history-authority]
     #[test]
     fn revised_and_deleted_text_supersedes_wire_replay() {

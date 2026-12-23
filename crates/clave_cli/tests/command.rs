@@ -192,3 +192,35 @@ fn previous_default_completion_helper_acquires_skill_descriptions_on_reload() {
         r#"((clave "info on the clave language"))"#
     );
 }
+
+// r[verify minds.set-model] r[verify cli.inline-upgrade]
+#[test]
+fn existing_mind_state_acquires_lexical_model_commands_and_dependent_completions() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("model-upgrade.redb");
+    success(probe(
+        &state,
+        "(let id (mind/new) saved-registry clave-gc-keep)",
+    ));
+    let previous = include_str!("../src/store/skill-inline-helper.clave");
+    let downgrade = format!(
+        "(let clave/human/inline-sexp-helper-completions {previous} clave-gc-keep (set saved-registry \"state\" '(id minds skills mind/new mind/send clave/human/inline-sexp-helper-completions)))"
+    );
+    success(probe(&state, &format!("(cond ({downgrade} (gc)))")));
+    assert_eq!(
+        success(probe(&state, "(with-mind id (set-model 'test 'echo 'low))")).trim(),
+        "(ok ())"
+    );
+    success(probe(&state, "(gc)"));
+    assert_eq!(
+        success(probe(&state, "(set-model 'test 'echo 'low)")).trim(),
+        "(error \"no current mind\")"
+    );
+    assert!(
+        success(probe(
+            &state,
+            "(clave/human/inline-sexp-helper-completions '(set-model test ec) 2)"
+        ))
+        .contains("echo")
+    );
+}

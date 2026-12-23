@@ -126,55 +126,71 @@ async fn upgrade_inline_composer(root: Scope, host: &Scope) -> Result<(Scope, bo
         return Ok((root, false));
     };
     let old = Value::sym("clave/human/shortcuts");
-    if !group.contains(&old) {
-        // A persisted prelude is user-editable. Only replace the exact previous bundled definition.
-        const HELPER: &str = "clave/human/inline-sexp-helper-completions";
-        const LEGACY: &str = include_str!("store/legacy-inline-helper.clave");
-        if let Some(v @ Value::Function(_)) = root.global(HELPER)
-            && let Ok(source) = clave_core::write_source(&v)
-            && clave_core::read(&source).ok() == Some(clave_core::read(LEGACY)?)
-        {
-            let defaults = eval::run(host.clone(), PRELUDE).await?.0;
-            return Ok((
-                root.with_binding(
-                    HELPER,
-                    defaults
-                        .global(HELPER)
-                        .ok_or("missing bundled completion helper")?,
-                )?,
-                true,
-            ));
-        }
+    const HELPER: &str = "clave/human/inline-sexp-helper-completions";
+    let migrate_shortcuts = group.contains(&old);
+    let migrate_model =
+        group.contains(&Value::sym("mind/new")) && !group.contains(&Value::sym("with-mind"));
+    let upgrade_helper = if let Some(v @ Value::Function(_)) = root.global(HELPER)
+        && let Ok(source) = clave_core::write_source(&v)
+        && let Ok(form) = clave_core::read(&source)
+    {
+        [
+            include_str!("store/legacy-inline-helper.clave"),
+            include_str!("store/skill-inline-helper.clave"),
+        ]
+        .iter()
+        .any(|s| clave_core::read(s).is_ok_and(|legacy| legacy == form))
+    } else {
+        false
+    };
+    if !migrate_shortcuts && !migrate_model && !upgrade_helper {
         return Ok((root, false));
     }
+
+    let defaults = eval::run(host.clone(), PRELUDE).await?.0;
     let mut root = root;
-    let names = ["skill", "clave/human/inline-sexp-helper-completions"];
-    if names.iter().any(|name| root.global(name).is_none()) {
-        let defaults = eval::run(host.clone(), PRELUDE).await?.0;
-        for name in names {
-            if root.global(name).is_none() {
-                root = root.with_binding(
-                    name,
-                    defaults
-                        .global(name)
-                        .ok_or("missing bundled composer binding")?,
-                )?;
-            }
+    let mut install = Vec::new();
+    if migrate_shortcuts {
+        install.extend(["skill", HELPER]);
+    }
+    if migrate_model {
+        install.extend([
+            "mind/model-options",
+            "mind/set-model",
+            "set-model",
+            "with-mind",
+        ]);
+    }
+    if upgrade_helper {
+        root = root.with_binding(
+            HELPER,
+            defaults
+                .global(HELPER)
+                .ok_or("missing bundled completion helper")?,
+        )?;
+    }
+    for name in install {
+        if root.global(name).is_none() {
+            root = root.with_binding(
+                name,
+                defaults
+                    .global(name)
+                    .ok_or("missing bundled composer binding")?,
+            )?;
+        }
+        if !group.contains(&Value::sym(name)) {
+            group.push_back(Value::sym(name));
         }
     }
-    group.retain(|k| k != &old);
-    // Symbols in map values are GC roots too. Preserve the retired registry's contents for callers using it as data.
-    let retain_legacy = root
-        .global("clave/human/shortcuts")
-        .is_some_and(|v| !matches!(v, Value::Map(m) if m.is_empty()));
-    for name in names.map(Value::sym) {
-        if !group.contains(&name) {
-            group.push_back(name);
+    if migrate_shortcuts {
+        group.retain(|k| k != &old);
+        if root
+            .global("clave/human/shortcuts")
+            .is_some_and(|v| !matches!(v, Value::Map(m) if m.is_empty()))
+        {
+            // Retain the custom registry as data without retaining the old migration marker.
+            group.push_back(Value::list([old]));
         }
-    }
-    if retain_legacy {
-        // A nested list preserves the name for GC while distinguishing it from the old migration marker.
-        group.push_back(Value::list([old]));
     }
     Ok((root.with_binding("clave-gc-keep", Value::Map(keep))?, true))
 }

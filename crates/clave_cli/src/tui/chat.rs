@@ -281,6 +281,7 @@ impl Chat {
             return;
         };
         let mut calls = HashMap::new();
+        let mut model_config = (None, None, None);
         for event in events.iter() {
             let Value::List(fields) = event.datum() else {
                 continue;
@@ -295,6 +296,27 @@ impl Chat {
             let field = |key: &str| payload.get(&Value::sym(key));
             let text = |key: &str| field(key).and_then(word);
             let row = match kind {
+                // r[impl tui.model-command]
+                // r[impl tui.model-command]
+                "configure" => {
+                    let initial = model_config == (None, None, None);
+                    model_config = (
+                        text("provider").or(model_config.0),
+                        text("model").or(model_config.1),
+                        text("thinking_level").or(model_config.2),
+                    );
+                    let (Some(provider), Some(model), Some(level)) = model_config else {
+                        continue;
+                    };
+                    let label = if initial { "Model" } else { "Model changed to" };
+                    let mut row = Row::message(
+                        id,
+                        &format!("{label} {provider} / {model} · thinking {level}"),
+                        false,
+                    );
+                    row.edge = Color::Cyan;
+                    row
+                }
                 "statement" => match (text("role"), text("text")) {
                     (Some(role @ ("user" | "assistant")), Some(body)) => {
                         Row::message(id, body, role == "user")
@@ -854,6 +876,68 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    // r[verify tui.model-command] r[verify minds.set-model]
+    // r[verify tui.model-command]
+    fn standalone_model_command_records_configuration_and_mixed_prose_sends_once() {
+        futures::executor::block_on(async {
+            use clave_core::eval::{query, run};
+            let (root, _) = run(crate::inference::host().unwrap(), clave_core::PRELUDE)
+                .await
+                .unwrap();
+            let (root, Value::String(id)) = run(root, "(mind/new)").await.unwrap() else {
+                panic!("expected mind ID")
+            };
+            let source = Layout::parse("  ((set-model test tool none))  ")
+                .submit(&id)
+                .unwrap();
+            let (root, result) = run(root, &source).await.unwrap();
+            assert_eq!(print(&result), "(ok ())");
+
+            let history = clave_core::read(&history_query(&id)).unwrap();
+            let mut chat = Chat::default();
+            chat.set_history(&query(root.clone(), history.clone()).await.unwrap());
+            assert_eq!(
+                chat.rows
+                    .iter()
+                    .map(|r| r.body.as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "Model test / echo · thinking none",
+                    "Model changed to test / tool · thinking none"
+                ]
+            );
+
+            let source =
+                Layout::parse("((set-model (if true 'test 'bad) 'echo none))Hello ((cond ((let after-model (+ 3 4)) after-model)))")
+                    .submit(&id)
+                    .unwrap();
+            let (root, result) = run(root, &source).await.unwrap();
+            assert!(print(&result).starts_with("(ok "));
+            assert_eq!(root.global("after-model"), Some(Value::num(7.)));
+            let saved = query(root.clone(), history.clone()).await.unwrap();
+            chat.set_history(&saved);
+            assert_eq!(chat.rows.len(), 4);
+            assert_eq!(
+                chat.rows[2].body,
+                "Model changed to test / echo · thinking none"
+            );
+            assert_eq!(chat.rows[3].body, "Hello 7");
+            assert!(chat.rows[3].human);
+
+            let source = Layout::parse(
+                "Do not send ((set-model test invalid none)) ((let after-error 123))",
+            )
+            .submit(&id)
+            .unwrap();
+            let (root, result) = run(root, &source).await.unwrap();
+            assert!(print(&result).starts_with("(error "));
+            assert!(root.global("after-error").is_none());
+            assert_eq!(query(root, history).await.unwrap(), saved);
+            assert!(Layout::parse("((set-model test))").submit(&id).is_err());
+        });
     }
 
     #[test]

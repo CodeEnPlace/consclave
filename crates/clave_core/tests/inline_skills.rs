@@ -58,3 +58,73 @@ fn literal_skill_names_and_contextual_candidates_survive_gc() {
         }
     });
 }
+
+// r[verify minds.set-model] r[verify tui.inline-completion]
+#[test]
+fn model_completions_follow_the_enclosing_call_and_selected_tuple() {
+    block_on(async {
+        let (scope, _) = run(Scope::initial(), PRELUDE).await.unwrap();
+        let (scope, _) = run(scope, "(gc)").await.unwrap();
+        for (form, index, expected) in [
+            ("(set-mod)", 0, "((set-model))"),
+            ("(set-model an)", 1, "((anthropic))"),
+            ("(list (set-model test st))", 3, "((stream))"),
+            ("(set-model test stream me)", 3, "((medium))"),
+            ("(set-model oai gpt-4.1-mini ||)", 3, "((none))"),
+            ("(set-model anthropic claude-haiku-4-5 hi)", 3, "((high))"),
+            ("(set-model moonshot kimi-k2.6 ||)", 3, "((none) (enabled))"),
+            ("(set-model missing ||)", 2, "()"),
+            ("(set-model test missing ||)", 3, "()"),
+        ] {
+            let request = format!("(clave/human/inline-sexp-helper-completions '{form} {index})");
+            assert_eq!(
+                query(scope.clone(), read(&request).unwrap()).await.unwrap(),
+                read(expected).unwrap(),
+                "{form}"
+            );
+        }
+    });
+}
+
+// r[verify minds.set-model]
+#[test]
+fn with_mind_supplies_a_first_class_setter_for_exactly_its_lexical_body() {
+    block_on(async {
+        let (scope, _) = run(Scope::initial(), PRELUDE).await.unwrap();
+        let (scope, _) = run(
+            scope,
+            "(let mind/record (fn (kind id p m level) (list id p m level)))",
+        )
+        .await
+        .unwrap();
+        let (scope, _) = run(
+            scope,
+            "(let use-setter (fn (setter) (setter 'test 'tool 'high)))",
+        )
+        .await
+        .unwrap();
+        let (scope, result) = run(
+            scope,
+            r#"(list
+          (set-model 'test 'tool 'high)
+          (with-mind "outer"
+            (let old set-model)
+            (list (with-mind "inner" (use-setter set-model)) (use-setter old)))
+          (use-setter (with-mind "saved" set-model)))"#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result,
+            read(
+                r#"((error "no current mind")
+           (("inner" test tool high) ("outer" test tool high)) ("saved" test tool high))"#
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            run(scope, "(use-setter set-model)").await.unwrap().1,
+            read(r#"(error "no current mind")"#).unwrap()
+        );
+    });
+}

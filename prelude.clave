@@ -87,6 +87,18 @@
   on-halt (fn (mind-id) ())
   mind/replace-history (fn (id history) (mind/record 'replace-history id history))
   mind/send (fn (id msg) (mind/record 'statement id msg))
+  ; r[impl minds.set-model]
+  mind/model-options '{
+    test {echo (none low medium high) pause-once (none low medium high)
+          stream (none low medium high) tool (none low medium high)}
+    oai {gpt-4.1-mini (none)}
+    openai {gpt-4.1-mini (none)}
+    anthropic {claude-haiku-4-5 (none low medium high)}
+    moonshot {kimi-k2.6 (none enabled)}}
+  mind/set-model (fn (id provider model level) (mind/record 'set-model id provider model level))
+  set-model (fn (provider model level) (error "no current mind"))
+  with-mind (macro (id & forms)
+    `((fn (set-model) ,@forms) (,mind/set-model ,id)))
   ; r[impl hands.bash]
   ; r[impl hands.spill]
   bash/output-limit 131072
@@ -97,38 +109,53 @@
   ; r[impl tui.inline-completion]
   ; The index counts symbols in the reader's data, including map keys and reader-expanded quote heads.
   clave/human/inline-sexp-helper-completions (fn (form index)
-    (let walk (fn (node skill-argument)
-      (cond ((clave/is-symbol node) (list (list node skill-argument)))
+    (let walk (fn (node parent position)
+      (cond ((clave/is-symbol node) (list (list node parent position)))
             ((clave/is-map node)
               (apply append (map (fn (key)
-                (append (walk key false) (walk (get-or node key ()) false))) (keys node))))
+                (append (walk key () -1) (walk (get-or node key ()) () -1))) (keys node))))
             ((and (clave/is-list node) (not (= node ())))
               (apply append (map (fn (i)
-                (walk (get-or node i ()) (and (= i 1) (= (first node) 'skill)))) (keys node))))
+                (if (and (= i 1) (= (first node) 'quote))
+                    (walk (get-or node i ()) parent position)
+                    (walk (get-or node i ()) node i))) (keys node))))
             (true ())))
+      literal-name (fn (v)
+        (if (and (clave/is-list v) (= (get-or v 0 ()) 'quote)) (get-or v 1 ()) v))
       starts-with (fn (prefix text)
         (cond ((= prefix ()) true)
               ((= text ()) false)
               ((= (first prefix) (first text)) (starts-with (rest prefix) (rest text)))
               (true false))))
-    (let target (get-or (walk form false) index ()))
+    (let target (get-or (walk form () -1) index ()))
     (cond ((= target ()) ())
           (true (do
             (let prefix (string->list (symbol->string (first target)))
-                 choices (if (first (rest target)) (keys skills)
-                   (keys (reduce (fn (table name) (set table name true)) (clave/bindings)
+                 parent (get-or target 1 ())
+                 position (get-or target 2 -1))
+            (let head (get-or parent 0 ()))
+            (let skill-name (and (= head 'skill) (= position 1))
+                 models (get-or mind/model-options (literal-name (get-or parent 1 ())) {}))
+            (let choices (cond
+              (skill-name (keys skills))
+              ((and (= head 'set-model) (> position 0))
+                (cond ((= position 1) (keys mind/model-options))
+                      ((= position 2) (keys models))
+                      ((= position 3) (get-or models (literal-name (get-or parent 2 ())) ()))
+                      (true ())))
+              (true (keys (reduce (fn (table name) (set table name true)) (clave/bindings)
                      '(clave/bindings clave/inspect-path clave/replace-path cond fn gc let macro
-                       peek quasiquote quote restore-value)))))
+                       peek quasiquote quote restore-value))))))
             (let matches (filter (fn (name) (and (clave/is-symbol name)
               (starts-with prefix (string->list (symbol->string name))))) choices))
             (map (fn (name)
-              (let desc (if (first (rest target))
+              (let desc (if skill-name
                 (get-or (get-or skills name {}) 'description ()) ()))
               (if (clave/is-string desc) (list name desc) (list name))) matches)))))
   ; r[impl tui.tool-renderer]
   clave/human/render-tool-use (fn (event) ())
   minds {}
-  clave-gc-keep '{"state" (skill clave/human/inline-sexp-helper-completions clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
+  clave-gc-keep '{"state" (mind/model-options mind/set-model set-model with-mind skill clave/human/inline-sexp-helper-completions clave/human/render-tool-use hands run-bash-on-hand bash/check-output bash/output-limit bash minds mind/new mind/send mind/replace-history on-halt SYSTEM.md mind/on-startup skills) "core" (clave/is-number clave/is-symbol clave/is-string clave/is-list clave/is-map clave/is-native clave/is-function clave/is-macro clave/is-external clave/is-volatile true false nand <= type-of - * / floor list cons first rest get set del keys
                   string->list list->string string->symbol symbol->string eval apply read print
                   macroexpand gensym)
             "library" (do if // not and or = < > >= + reduce length member reverse map filter ok error ?

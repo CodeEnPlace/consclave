@@ -389,6 +389,11 @@ Marking must visit both keys and values of every reachable Map, including the re
 r[minds.commands]
 Use `(mind/new)` to create a mind and return its eight-character ID. The CLI defaults to provider `"test"`, model `"echo"`, and thinking level `none`. Supply a model with `(mind/new "pause-once")`. An optional second argument selects the provider, for example `(mind/new "claude-haiku-4-5" "anthropic")`. The server also accepts `"openai"` (alias `"oai"`) and `"moonshot"`. Send text with `(mind/send id "hello")`. It appends one user statement and returns `(ok event-id)`. An unknown mind returns `(error "unknown mind")`. Both operations update the global registry within the current transaction.
 
+r[minds.set-model]
+Use `(mind/set-model id 'test 'echo 'low)` to change an existing mind. The tuple must be listed in `mind/model-options`, a map from provider symbols to model maps whose values are lists of supported thinking levels. Success returns `(ok ())` and records a configuration event. An unknown mind or unsupported tuple returns an error pair.
+
+`(with-mind id (set-model 'test 'echo 'low))` gives the body a local three-argument function bound to that mind. Pass this function to other functions when they need the same capability. The unscoped global function returns `(error "no current mind")`. The selected mind never occupies a temporary global binding.
+
 r[minds.skills]
 The global `skills` map stores entries by symbol. Each entry has string fields `description` and `body`. The bundled `clave` entry contains this language guide verbatim. The default `(mind/on-startup mind-id)` tells the mind its own ID, then renders a Markdown `## Skills` heading and one `- name: description` bullet per entry in key order. A new mind saves that index as startup context. Skill bodies are available separately in the map.
 

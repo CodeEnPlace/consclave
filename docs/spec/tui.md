@@ -55,3 +55,6 @@ While composing an inline expression, show matching candidates automatically in 
 
 r[tui.inline-submit]
 Enter submits the message with inline expressions evaluated from left to right. Insert string contents verbatim and print other values as S-expressions. Inserted output stays literal. An unfinished form or evaluation fault keeps the draft and sends no message. For example, typing `Answer: ((+ 20 22))` sends `Answer: 42`. Type `((skill clave))` to insert the language skill.
+
+r[tui.model-command]
+For the selected conversation, `((set-model anthropic claude-haiku-4-5 high))` appends a configuration event and displays the new provider, model, and thinking level in history. A standalone change sends no chat message and starts no inference on an idle mind. The composer supplies the selected mind ID at submission. Bare argument names in a direct command denote literal symbols. Complete arguments in order from `mind/model-options`: providers, then models for that provider, then thinking levels for that pair. A direct command in mixed prose contributes no text on success. A failed command retains the draft, skips the remaining expressions, and sends no message. Earlier successful expressions retain their ordinary Clave effects.

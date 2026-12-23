@@ -898,3 +898,61 @@ fn serve_migrates_a_text_primary_and_keeps_an_independent_rollback() {
         "42\n"
     );
 }
+
+// r[verify minds.set-model] r[verify minds.model-change]
+#[test]
+fn model_changes_during_streaming_apply_to_the_next_request_and_survive_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("models.redb");
+    let (server, peer) = start(&state);
+    success(run(&peer, r#"(let id (mind/new "stream"))"#));
+    let prompt = "sample ".repeat(32);
+    let statement = format!(r#"(mind/send id "{prompt}")"#);
+    let client = peer.clone();
+    let writer = thread::spawn(move || success(run(&client, &statement)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let current = success(run(&peer, "(peek (get-or minds id ()))"));
+        if current.contains("status active") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing active stream: {current}"
+        );
+    }
+    let changed = success(run(
+        &peer,
+        "(mind/record 'set-model id 'test 'echo 'medium)",
+    ));
+    assert_eq!(changed.trim(), "(ok ())");
+    writer.join().unwrap();
+    let history = loop {
+        let history = success(run(&peer, "(peek (get-or minds id ()))"));
+        if history.contains("reason end_turn") {
+            break history;
+        }
+        assert!(std::time::Instant::now() < deadline, "{history}");
+    };
+    assert!(!history.contains("interrupted") && !history.contains(" thinking "));
+    assert_eq!(history.matches(" stream ").count(), 1);
+    assert_eq!(history.matches(" configure ").count(), 2);
+    assert!(
+        history.find("model \"echo\"").unwrap() < history.find("role assistant").unwrap(),
+        "{history}"
+    );
+    assert!(
+        success(run(
+            &peer,
+            "(mind/record 'set-model id 'test 'missing 'none)"
+        ))
+        .starts_with("(error ")
+    );
+    assert_eq!(success(run(&peer, "(peek (get-or minds id ()))")), history);
+    drop(server);
+    let (_server, peer) = start(&state);
+    assert_eq!(success(run(&peer, "(peek (get-or minds id ()))")), history);
+    success(run(&peer, r#"(mind/send id "next")"#));
+    let next = success(run(&peer, "(get-or minds id ())"));
+    assert!(next.contains(" thinking ") && next.contains(r#"role assistant text "next""#));
+}
