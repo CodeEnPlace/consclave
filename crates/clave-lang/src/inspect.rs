@@ -19,7 +19,7 @@ pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
         _ => Some(form),
     };
     let yes = match test {
-        "clave/is-plain" => value.is_some_and(Value::is_plain),
+        "clave/is-plain" => value.is_some_and(plain_now),
         "clave/is-volatile" => value.is_some_and(Value::is_volatile),
         "clave/is-external" => value.is_some_and(Value::is_external),
         _ => {
@@ -47,6 +47,21 @@ pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
         }
     };
     Value::sym(if yes { "true" } else { "false" })
+}
+
+/// Inspection may look through settled calls. The wire still requires a materialized plain value.
+fn plain_now(value: &Value) -> bool {
+    match value {
+        Value::Volatile(call) => {
+            call.finished() && matches!(call.sample(), Ok(Some(v)) if v.is_plain())
+        }
+        Value::List(items) => items.iter().all(plain_now),
+        Value::Map(object) => object
+            .entries
+            .iter()
+            .all(|(key, value)| plain_now(key) && plain_now(value)),
+        value => value.is_plain(),
+    }
 }
 
 pub(crate) fn pure_callable(scope: &Scope, value: &Value) -> bool {

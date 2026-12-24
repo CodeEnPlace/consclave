@@ -65,3 +65,49 @@ impl Pending for Call {
         .boxed()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clave_lang::{Scope, evaluate, read};
+
+    #[tokio::test]
+    async fn plain_predicate_tracks_terminals_through_aliases_and_collections() {
+        let (updates, value) = Call::channel();
+        let (faults, failed) = Call::channel();
+        let mut scope = Scope::default();
+        scope.bind_global("x", value).unwrap();
+        scope.bind_global("failed", failed).unwrap();
+        let (scope, _) = evaluate(scope, &read("(let alias x)").unwrap())
+            .await
+            .unwrap();
+        let alias = scope.lookup("alias").unwrap().clone();
+        let mut scope = scope;
+        let object = im::OrdMap::unit(alias.clone(), Value::list([alias])).into();
+        scope.bind_global("nested", Value::Map(object)).unwrap();
+        let forms =
+            ["x", "alias", "nested"].map(|name| read(&format!("(clave/is-plain {name})")).unwrap());
+        updates.send_replace(Sample::Preview(Value::num(1.)));
+        for form in &forms {
+            assert_eq!(
+                evaluate(scope.clone(), form).await.unwrap().1,
+                Value::sym("false")
+            );
+        }
+        updates.send_replace(Sample::Done(Ok(Value::num(2.))));
+        for form in &forms {
+            assert_eq!(
+                evaluate(scope.clone(), form).await.unwrap().1,
+                Value::sym("true")
+            );
+        }
+        faults.send_replace(Sample::Done(Err(Error::Host("failed".into()))));
+        assert_eq!(
+            evaluate(scope, &read("(clave/is-plain failed)").unwrap())
+                .await
+                .unwrap()
+                .1,
+            Value::sym("false")
+        );
+    }
+}

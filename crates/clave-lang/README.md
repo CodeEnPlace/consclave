@@ -23,7 +23,7 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 | `(lock m key)`, `(unlock m key)` | Walk literal object keys from the root. A lock belongs to its entry and follows persistent copies. The owner or admin may change it. |
 | `(clave/locked-by m key)` | Return the protecting public key as a hex string, or `false`. |
 
-`clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections and captured locals. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. These forms inspect without invoking the operand.
+`clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections and captured locals. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. A settled call counts as plain when its terminal value is plain. A preview or terminal fault does not. These forms inspect without invoking the operand.
 
 Rust callers can use `evaluate_read_only(&scope, &form)` to evaluate a persistent snapshot. Reaching a `let` binding, lock change, external mutation or impure native aborts immediately, including in a local frame. An untaken branch can contain a write. An ordinary function call can still bind its parameters.
 
