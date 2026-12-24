@@ -178,8 +178,8 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("keys", keys),
     ("read", parse),
     ("print", render),
-    ("external-query", external_query),
-    ("external-mutation", external_mutation),
+    ("clave/external-query", external_query),
+    ("clave/external-mutation", external_mutation),
 ];
 pub fn initial() -> Object {
     NATIVES
