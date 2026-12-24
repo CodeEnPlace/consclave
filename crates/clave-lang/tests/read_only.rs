@@ -13,7 +13,6 @@ fn read_only_cancels_reached_writes_before_any_initializer_or_operand() {
         "(do (let n missing))",
         "(f)",
         "(eval '(let n missing))",
-        "(peek (let n missing))",
     ] {
         let error = block_on(evaluate_read_only(&scope, &read(source).unwrap())).unwrap_err();
         assert!(matches!(error, Error::ReadOnly(_)), "{source}: {error}");

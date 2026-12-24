@@ -49,6 +49,10 @@ pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
     Value::sym(if yes { "true" } else { "false" })
 }
 
+pub(crate) fn pure_callable(scope: &Scope, value: &Value) -> bool {
+    value_effect(scope, value, &mut HashSet::new()) == Pure
+}
+
 fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect {
     match value {
         Value::ExternalMutation(..) => UnknownOrIrreversible,

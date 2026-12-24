@@ -21,8 +21,11 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
             )
             .await
             .unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Eval, b"(peek (f))").await.unwrap(),
+                b"(f)"
+            );
             for (op, request) in [
-                (Op::Eval, "(peek (f))"),
                 (Op::Watch, "(f)"),
                 (Op::Query, "(f)"),
                 (Op::CallQuery, "((\"f\") ())"),

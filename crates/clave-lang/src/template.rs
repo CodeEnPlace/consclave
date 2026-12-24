@@ -20,18 +20,16 @@ pub(crate) fn expand<'a>(
     scope: &'a mut Scope,
     v: &'a Value,
     level: usize,
-    depth: usize,
-) -> BoxFuture<'a, Result<Value, Error>> {
+    ctx: crate::eval::Context,
+) -> BoxFuture<'a, crate::eval::Step<Value>> {
     async move {
-        if depth >= 128 {
-            return Err(Error::NestingLimit);
-        }
+        ctx.check_depth()?;
         match operator(v) {
             Some("unquote") if level == 1 => {
-                return expression(scope, operand(v)?, depth + 1).await;
+                return expression(scope, operand(v)?, ctx.descend()).await;
             }
             Some("unquote-splicing") if level == 1 => {
-                return Err(Error::InvalidArguments("splice requires a list element"));
+                return Err(Error::InvalidArguments("splice requires a list element").into());
             }
             Some(op @ ("quasiquote" | "unquote" | "unquote-splicing")) => {
                 let nested = if op == "quasiquote" {
@@ -41,7 +39,7 @@ pub(crate) fn expand<'a>(
                 };
                 return Ok(Value::list([
                     Value::sym(op),
-                    expand(scope, operand(v)?, nested, depth + 1).await?,
+                    expand(scope, operand(v)?, nested, ctx.descend()).await?,
                 ]));
             }
             _ => {}
@@ -51,13 +49,14 @@ pub(crate) fn expand<'a>(
                 let mut out = Vector::new();
                 for x in xs {
                     if level == 1 && operator(x) == Some("unquote-splicing") {
-                        let Value::List(items) = expression(scope, operand(x)?, depth + 1).await?
+                        let Value::List(items) =
+                            expression(scope, operand(x)?, ctx.descend()).await?
                         else {
-                            return Err(Error::TypeMismatch("splice expects a list"));
+                            return Err(Error::TypeMismatch("splice expects a list").into());
                         };
                         out.append(items);
                     } else {
-                        out.push_back(expand(scope, x, level, depth + 1).await?);
+                        out.push_back(expand(scope, x, level, ctx.descend()).await?);
                     }
                 }
                 Ok(Value::List(out))
@@ -65,12 +64,12 @@ pub(crate) fn expand<'a>(
             Value::Map(obj) => {
                 let mut out = crate::Object::default();
                 for (k, v) in &obj.entries {
-                    let key = expand(scope, k, level, depth + 1).await?;
+                    let key = expand(scope, k, level, ctx.descend()).await?;
                     if let Some(owner) = obj.owners.get(k) {
                         out.owners.insert(key.clone(), *owner);
                     }
                     out.entries
-                        .insert(key, expand(scope, v, level, depth + 1).await?);
+                        .insert(key, expand(scope, v, level, ctx.descend()).await?);
                 }
                 Ok(Value::Map(out))
             }

@@ -35,7 +35,7 @@ The [echo process](examples/echo.rs) is a complete attachable query. Register on
 
 The wire ALPN is `clave-kernel/1`. One bidirectional stream carries one request. Its first byte selects the [operation](src/wire.rs), followed by payload bytes through FIN. An evaluation carries one UTF-8 S-expression. A call carries `(path arguments)`, both lists. The provider receives distinct query and mutation operation codes. Each response frame starts with a tag (0 sample, 1 final, 2 fault), a four-byte big-endian length and payload bytes. Samples and successful Lisp results are plain S-expressions. Faults are UTF-8 text. S-expression requests and individual frames have a 64 MiB limit. Blob uploads stream raw bytes through FIN; downloads stream binary chunks followed by a final frame. Blob size is independent of the form limit.
 
-A provider can send any number of samples, then a terminal value or fault. Aliases share the pending call. A subscription emits changed samples. Subscriptions and `peek` reject mutations even when reached through a closure. The provider is responsible for honoring a query's promise. Plain list replies remain data.
+A provider can send any number of samples, then a terminal value or fault. Aliases share the pending call. A subscription emits changed samples. Subscriptions reject mutations even when reached through a closure. An explicit `peek` stops at the first impure callable and returns the call syntax. The provider is responsible for honoring a query's promise. Plain list replies remain data.
 
 ## Blobs
 

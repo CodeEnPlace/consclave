@@ -59,8 +59,8 @@ pub(crate) async fn call(
     scope: &mut Scope,
     callee: Value,
     args: Vec<Value>,
-    depth: usize,
-) -> Result<Value, Error> {
+    ctx: crate::eval::Context,
+) -> crate::eval::Step<Value> {
     let Value::Function {
         parameters,
         body,
@@ -69,7 +69,7 @@ pub(crate) async fn call(
         ..
     } = &callee
     else {
-        return Err(Error::TypeMismatch("expected a function"));
+        return Err(Error::TypeMismatch("expected a function").into());
     };
     let required = parameters
         .iter()
@@ -119,7 +119,7 @@ pub(crate) async fn call(
                 name(&pair[0])?,
                 match args.next() {
                     Some(v) => v,
-                    None => expression(&mut local, &pair[1], depth).await?,
+                    None => expression(&mut local, &pair[1], ctx).await?,
                 },
             ),
             p => (
@@ -131,10 +131,10 @@ pub(crate) async fn call(
         local.locals.insert(key.into(), v);
     }
     if args.next().is_some() {
-        return Err(Error::InvalidArguments("too many arguments"));
+        return Err(Error::InvalidArguments("too many arguments").into());
     }
     let forms: Vec<_> = body.iter().cloned().collect();
-    let result = sequence(&mut local, &forms, depth).await?;
+    let result = sequence(&mut local, &forms, ctx).await?;
     scope.globals = local.globals;
     Ok(result)
 }

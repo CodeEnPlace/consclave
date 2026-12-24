@@ -19,7 +19,7 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 | `(macro (params...) body...)` | Bind the original operand forms and evaluate the resulting expansion in the caller. Quasiquote supports unquote and splicing. |
 | `(apply f arg... tail)` | Append the elements of the final list to the arguments and invoke the callable. |
 | `(eval form)` | Explicitly evaluate the resulting form with the caller’s authority. An external returning source returns data until the caller takes this step. |
-| `(peek form)` | Observe current samples in a read-only scope. A newly started query waits for its first sample. |
+| `(peek form)` | Observe current samples. At the first reached impure callable or binding/lock change, return its original call as data and leave that peek. Operands stay unevaluated. A newly started query waits for its first sample. |
 | `(lock m key)`, `(unlock m key)` | Walk literal object keys from the root. A lock belongs to its entry and follows persistent copies. The owner or admin may change it. |
 | `(clave/locked-by m key)` | Return the protecting public key as a hex string, or `false`. |
 

@@ -36,16 +36,20 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
             wire::once(&provider, Op::AttachMutation, b"(image \"image\")")
                 .await
                 .unwrap();
-            for (op, source) in [(Op::Watch, "(image)"), (Op::Eval, "(peek (image))")] {
-                let mut rx = wire::request(&conn, op, source.as_bytes()).await.unwrap();
-                assert!(
-                    wire::frame(&mut rx)
-                        .await
-                        .err()
-                        .unwrap()
-                        .contains("mutation")
-                );
-            }
+            let mut watch = wire::request(&conn, Op::Watch, b"(image)").await.unwrap();
+            assert!(
+                wire::frame(&mut watch)
+                    .await
+                    .err()
+                    .unwrap()
+                    .contains("mutation")
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Eval, b"(peek (image))")
+                    .await
+                    .unwrap(),
+                b"(image)"
+            );
             let (go, wait) = oneshot::channel();
             let handle2 = handle.clone();
             let service = tokio::task::spawn_local(async move {
