@@ -171,7 +171,12 @@ fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
         Value::Symbol(s) => natives::initial()
             .entries
-            .get(&Value::sym(s))
+            .get(&Value::sym(match s.as_str() {
+                // Stored native references predate the namespaced external constructors.
+                "external-query" => "clave/external-query",
+                "external-mutation" => "clave/external-mutation",
+                name => name,
+            }))
             .cloned()
             .ok_or_else(|| format!("unknown native {s}")),
         Value::List(_) => match list(v)?.as_slice() {
