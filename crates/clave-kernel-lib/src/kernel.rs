@@ -186,7 +186,7 @@ impl State {
                     peers.retain(|_, route| route.close_reason().is_none());
                     peers.entry(peer).or_insert_with(|| r.connection.clone());
                 }
-                if matches!(op, Op::Eval | Op::Query) && invocation(&form) {
+                if r.is_invocation() {
                     return plain(self.call(peer, op == Op::Query, &form).await?);
                 }
                 match op {
@@ -220,7 +220,7 @@ impl State {
                             };
                             let data = plain(value)?;
                             if previous.as_ref() != Some(&data) {
-                                wire::sample(&mut r.reply, &data).await?;
+                                wire::write_line(&mut r.reply, &data).await?;
                                 previous = Some(data);
                             }
                             tokio::select! {_ = r.reply.stopped()=>return Ok(Vec::new()),r=updates.changed()=>r.map_err(message)?}
@@ -265,12 +265,6 @@ fn registers_peer(before: &Object, after: &Object, peer: PublicKey) -> bool {
             }
             DiffItem::Remove(..) => false,
         })
-}
-
-// A list of path strings in operator position identifies a remote callable.
-fn invocation(form: &Value) -> bool {
-    matches!(form,Value::List(call) if call.len()==2 && matches!(call.get(1),Some(Value::List(_)))
-        && matches!(call.front(),Some(Value::List(path)) if !path.is_empty() && path.iter().all(|part|matches!(part,Value::String(_)))))
 }
 
 // Pending calls can be published immediately; their provider can deliver only plain samples.

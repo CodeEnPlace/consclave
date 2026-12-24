@@ -105,6 +105,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     loop {
         match wire::frame(&mut stream).await? {
             Frame::Sample(v) => println!("{}", std::str::from_utf8(&v).map_err(message)?),
+            Frame::Done(v) if v.is_empty() => break,
             Frame::Done(v) => {
                 println!("{}", std::str::from_utf8(&v).map_err(message)?);
                 break;

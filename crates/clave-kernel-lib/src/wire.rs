@@ -11,9 +11,11 @@ use tokio::{
     sync::mpsc,
 };
 
-pub const ALPN: &[u8] = b"clave-kernel/2";
+pub const ALPN: &[u8] = b"clave-kernel/3";
 pub const BLOB_ALPN: &[u8] = b"clave-kernel/1";
+const INVOCATION: u8 = 0x80;
 const LIMIT: usize = 64 * 1024 * 1024;
+const TOO_LARGE: &str = "control form exceeds 64 MiB";
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,7 +73,7 @@ impl Control {
             let end = chunk.iter().position(|b| *b == b'\n');
             let len = end.unwrap_or(chunk.len());
             if len > LIMIT - self.pending.len() {
-                return Err("control form exceeds 64 MiB".into());
+                return Err(TOO_LARGE.into());
             }
             self.pending.extend_from_slice(&chunk[..len]);
             self.reader.consume(len + usize::from(end.is_some()));
@@ -92,18 +94,46 @@ fn decode(bytes: &[u8]) -> Result<Value, String> {
     read(std::str::from_utf8(bytes).map_err(message)?).map_err(message)
 }
 async fn line(tx: &mut SendStream, form: &Value) -> Result<(), String> {
-    let text = print(form);
+    write_line(tx, print(form).as_bytes()).await
+}
+pub(crate) async fn write_line(tx: &mut SendStream, text: &[u8]) -> Result<(), String> {
     if text.len() > LIMIT {
-        return Err("control form exceeds 64 MiB".into());
+        return Err(TOO_LARGE.into());
     }
-    tx.write_all(text.as_bytes()).await.map_err(message)?;
+    tx.write_all(text).await.map_err(message)?;
     tx.write_all(b"\n").await.map_err(message)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Replies {
+    Client,
+    External,
+    Blob,
+}
+impl Replies {
+    async fn finish(
+        self,
+        tx: &mut SendStream,
+        result: Result<Vec<u8>, String>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Blob => blob_finish(tx, result).await,
+            Self::External => finish(tx, result).await,
+            Self::Client => {
+                if result.as_ref().is_ok_and(Vec::is_empty) {
+                    return tx.finish().map_err(message);
+                }
+                finish_tagged(tx, "ok", result).await
+            }
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct Request {
     pub connection: Connection,
     pub op: Op,
+    replies: Replies,
     pub body: Vec<u8>,
     pub control: Option<Control>,
     pub upload: Option<RecvStream>,
@@ -111,18 +141,17 @@ pub struct Request {
 }
 impl Request {
     pub async fn finish(&mut self, result: Result<Vec<u8>, String>) -> Result<(), String> {
-        if self.op.blob() {
-            blob_finish(&mut self.reply, result).await
-        } else {
-            finish(&mut self.reply, result).await
-        }
+        self.replies.finish(&mut self.reply, result).await
+    }
+    pub(crate) fn is_invocation(&self) -> bool {
+        self.replies == Replies::External
     }
 }
 #[derive(Debug, Clone)]
 pub struct Protocol(pub mpsc::Sender<Request>);
 impl ProtocolHandler for Protocol {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        accept_streams(conn, self.0.clone()).await;
+        serve_streams(conn, self.0.clone(), Service::Kernel).await;
         Ok(())
     }
 }
@@ -130,20 +159,26 @@ impl ProtocolHandler for Protocol {
 pub struct BlobProtocol(pub mpsc::Sender<Request>);
 impl ProtocolHandler for BlobProtocol {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        serve_streams(conn, self.0.clone(), true).await;
+        serve_streams(conn, self.0.clone(), Service::Blobs).await;
         Ok(())
     }
 }
 pub async fn accept_streams(conn: Connection, queue: mpsc::Sender<Request>) {
-    serve_streams(conn, queue, false).await;
+    serve_streams(conn, queue, Service::Provider).await;
 }
-async fn serve_streams(conn: Connection, queue: mpsc::Sender<Request>, blob_only: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Service {
+    Kernel,
+    Provider,
+    Blobs,
+}
+async fn serve_streams(conn: Connection, queue: mpsc::Sender<Request>, service: Service) {
     let mut streams = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             stream=conn.accept_bi(), if streams.len()<64=>{
                 let Ok((reply,recv))=stream else{break};
-                streams.spawn(receive_request(conn.clone(),queue.clone(),reply,recv,blob_only));
+                streams.spawn(receive_request(conn.clone(),queue.clone(),reply,recv,service));
             }
             Some(_)=streams.join_next(), if !streams.is_empty()=>{}
         }
@@ -154,17 +189,34 @@ async fn receive_request(
     queue: mpsc::Sender<Request>,
     mut reply: SendStream,
     mut recv: RecvStream,
-    blob_only: bool,
+    service: Service,
 ) {
-    let mut binary = blob_only;
+    let mut replies = if service == Service::Blobs {
+        Replies::Blob
+    } else {
+        Replies::Client
+    };
     let input = tokio::time::timeout(Duration::from_secs(30), async {
         let mut code = [0];
         recv.read_exact(&mut code).await.map_err(message)?;
-        let op = Op::try_from(code[0])?;
-        if blob_only && !op.blob() {
-            return Err("control operations require clave-kernel/2".into());
+        let code = code[0];
+        let external = code & INVOCATION != 0;
+        if external && service != Service::Blobs {
+            replies = Replies::External;
         }
-        binary = op.blob();
+        let op = Op::try_from(code & !INVOCATION)?;
+        if service == Service::Blobs && (external || !op.blob()) {
+            return Err("control operations require clave-kernel/3".into());
+        }
+        if external && !matches!(op, Op::Query | Op::Eval) {
+            return Err("invalid external invocation mode".into());
+        }
+        if op.blob() {
+            replies = Replies::Blob;
+        }
+        if service == Service::Provider && replies == Replies::Client {
+            return Err("expected an external invocation".into());
+        }
         match op {
             Op::BlobPut => Ok((op, Vec::new(), None, Some(recv))),
             Op::BlobGet => Ok((op, recv.read_to_end(8).await.map_err(message)?, None, None)),
@@ -184,6 +236,7 @@ async fn receive_request(
                 .send(Request {
                     connection,
                     op,
+                    replies,
                     body,
                     control,
                     upload,
@@ -191,11 +244,8 @@ async fn receive_request(
                 })
                 .await;
         }
-        Err(e) if binary => {
-            let _ = blob_finish(&mut reply, Err(e)).await;
-        }
         Err(e) => {
-            let _ = finish(&mut reply, Err(e)).await;
+            let _ = replies.finish(&mut reply, Err(e)).await;
         }
     }
 }
@@ -206,7 +256,12 @@ pub async fn connect(
     endpoint.connect(addr.into(), ALPN).await.map_err(message)
 }
 pub enum Reply {
-    Control(Control),
+    Client {
+        op: Op,
+        control: Control,
+        buffered: Option<Vec<u8>>,
+    },
+    External(Control),
     Blob(RecvStream),
 }
 
@@ -220,7 +275,11 @@ pub async fn request(conn: &Connection, op: Op, body: &[u8]) -> Result<Reply, St
     } else {
         line(&mut tx, &decode(body)?).await?;
         tx.finish().map_err(message)?;
-        Ok(Reply::Control(Control::new(rx)))
+        Ok(Reply::Client {
+            op,
+            control: Control::new(rx),
+            buffered: None,
+        })
     }
 }
 pub(crate) async fn invocation(
@@ -230,9 +289,11 @@ pub(crate) async fn invocation(
 ) -> Result<(SendStream, Reply), String> {
     let (mut tx, rx) = conn.open_bi().await.map_err(message)?;
     let op = if query { Op::Query } else { Op::Eval };
-    tx.write_all(&[op as u8]).await.map_err(message)?;
+    tx.write_all(&[INVOCATION | op as u8])
+        .await
+        .map_err(message)?;
     line(&mut tx, &decode(body)?).await?;
-    Ok((tx, Reply::Control(Control::new(rx))))
+    Ok((tx, Reply::External(Control::new(rx))))
 }
 pub enum Frame {
     Sample(Vec<u8>),
@@ -240,23 +301,77 @@ pub enum Frame {
 }
 pub async fn frame(reply: &mut Reply) -> Result<Frame, String> {
     let control = match reply {
-        Reply::Control(control) => control,
+        Reply::Client {
+            op,
+            control,
+            buffered,
+        } => return client_frame(*op, control, buffered).await,
+        Reply::External(control) => control,
         Reply::Blob(rx) => return blob_frame(rx).await,
     };
     let bytes = control
         .line()
         .await?
         .ok_or("stream closed before a terminal reply")?;
-    let Value::List(fields) = decode(&bytes)? else {
+    tagged_frame(&bytes, "final", true)
+}
+async fn client_frame(
+    op: Op,
+    control: &mut Control,
+    buffered: &mut Option<Vec<u8>>,
+) -> Result<Frame, String> {
+    if buffered.is_none() {
+        *buffered = control.line().await?;
+    }
+    let Some(bytes) = buffered.as_ref() else {
+        return if op == Op::Watch {
+            Ok(Frame::Done(Vec::new()))
+        } else {
+            Err("stream closed before a value".into())
+        };
+    };
+    if op != Op::Watch {
+        if control.line().await?.is_some() {
+            return Err("expected one result".into());
+        }
+        return tagged_frame(&buffered.take().unwrap(), "ok", false);
+    }
+    let value = decode(bytes)?;
+    if let Value::List(fields) = &value
+        && fields.len() == 2
+        && matches!(&fields[0], Value::Symbol(tag) if tag == "error")
+    {
+        // A following line makes this form data. Only immediate FIN makes it a fault.
+        if let Some(next) = control.line().await? {
+            return Ok(Frame::Sample(buffered.replace(next).unwrap()));
+        }
+        buffered.take();
+        return Err(diagnostic(&fields[1]));
+    }
+    Ok(Frame::Sample(buffered.take().unwrap()))
+}
+fn diagnostic(payload: &Value) -> String {
+    match payload {
+        Value::String(reason) => reason.clone(),
+        other => print(other),
+    }
+}
+fn tagged_frame(bytes: &[u8], terminal: &str, allow_sample: bool) -> Result<Frame, String> {
+    let Value::List(fields) = decode(bytes)? else {
         return Err("expected a reply list".into());
     };
     if fields.len() != 2 {
         return Err("expected a reply tag and value".into());
     }
     match (&fields[0], &fields[1]) {
-        (Value::Symbol(tag), v) if tag == "volatile" => Ok(Frame::Sample(print(v).into_bytes())),
-        (Value::Symbol(tag), v) if tag == "final" => Ok(Frame::Done(print(v).into_bytes())),
+        (Value::Symbol(tag), v) if allow_sample && tag == "volatile" => {
+            Ok(Frame::Sample(print(v).into_bytes()))
+        }
+        (Value::Symbol(tag), v) if tag == terminal => Ok(Frame::Done(print(v).into_bytes())),
         (Value::Symbol(tag), Value::String(reason)) if tag == "error" => Err(reason.clone()),
+        (Value::Symbol(tag), payload) if !allow_sample && tag == "error" => {
+            Err(diagnostic(payload))
+        }
         _ => Err("invalid reply form".into()),
     }
 }
@@ -264,11 +379,27 @@ pub async fn sample(tx: &mut SendStream, data: &[u8]) -> Result<(), String> {
     line(tx, &Value::list([Value::sym("volatile"), decode(data)?])).await
 }
 pub async fn finish(tx: &mut SendStream, result: Result<Vec<u8>, String>) -> Result<(), String> {
+    finish_tagged(tx, "final", result).await
+}
+async fn finish_tagged(
+    tx: &mut SendStream,
+    terminal: &str,
+    result: Result<Vec<u8>, String>,
+) -> Result<(), String> {
     let response = match result.and_then(|bytes| decode(&bytes)) {
-        Ok(v) => Value::list([Value::sym("final"), v]),
+        Ok(v) => Value::list([Value::sym(terminal), v]),
         Err(reason) => Value::list([Value::sym("error"), Value::String(reason)]),
     };
-    line(tx, &response).await?;
+    let text = print(&response);
+    if text.len() > LIMIT {
+        line(
+            tx,
+            &Value::list([Value::sym("error"), Value::String(TOO_LARGE.into())]),
+        )
+        .await?;
+    } else {
+        write_line(tx, text.as_bytes()).await?;
+    }
     tx.finish().map_err(message)
 }
 pub(crate) async fn blob_frame(rx: &mut RecvStream) -> Result<Frame, String> {
