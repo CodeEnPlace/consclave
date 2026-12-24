@@ -25,3 +25,27 @@ fn peek_returns_the_reached_impure_call_with_original_operands() {
         Err(Error::UnboundSymbol(_))
     ));
 }
+
+#[test]
+fn unary_peek_is_pure_even_when_its_operand_is_impure() {
+    let (scope, _) = block_on(evaluate(
+        Scope::default(),
+        &read("(let wrapper (fn () (peek (let x missing))))").unwrap(),
+    ))
+    .unwrap();
+    for (source, expected) in [
+        ("(clave/is-pure (peek (let x missing)))", "true"),
+        ("(clave/is-unwindable (peek (unknown)))", "true"),
+        ("(clave/is-pure wrapper)", "true"),
+        ("(peek (wrapper))", "(let x missing)"),
+        ("(clave/is-pure (peek))", "false"),
+        ("(clave/is-unwindable (peek 1 2))", "false"),
+        (
+            "(begin (let peek (fn () 1)) (clave/is-pure (peek)))",
+            "true",
+        ),
+    ] {
+        let (_, v) = block_on(evaluate(scope.clone(), &read(source).unwrap())).unwrap();
+        assert_eq!(v, read(expected).unwrap(), "{source}");
+    }
+}

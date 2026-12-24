@@ -150,7 +150,8 @@ fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effec
         }
         "lock" | "unlock" => Unwindable,
         "begin" | "if" => sequence(scope, args, seen),
-        "do" | "peek" => sequence(&mut scope.clone(), args, seen),
+        "peek" if xs.len() == 2 => Pure,
+        "do" => sequence(&mut scope.clone(), args, seen),
         "let" => {
             let mut effect = Unwindable;
             let mut args = args;
