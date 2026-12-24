@@ -80,8 +80,8 @@ mod tests {
 
     #[tokio::test]
     async fn plain_predicate_tracks_terminals_through_aliases_and_collections() {
-        let (updates, value) = Call::channel();
-        let (faults, failed) = Call::channel();
+        let (updates, value, _) = Call::channel();
+        let (faults, failed, _) = Call::channel();
         let mut scope = Scope::default();
         scope.bind_global("x", value).unwrap();
         scope.bind_global("failed", failed).unwrap();
