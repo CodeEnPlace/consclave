@@ -40,6 +40,22 @@ Dec 24, 2026 · @Freddie
 - Rationale: subscriptions re-run code, so an accidental side effect is a footgun
 - The kernel trusts the promise; it can’t check it
 
+### Invocation protocol
+
+Every connected client may invoke a registered hand. Iroh authenticates the connection. A provider connects to the kernel and registers itself with one ordinary mutation. Constructing a handle has no binding effect; `let` installs it.
+
+```lisp
+(begin (let hand/a7k3m2qx (clave/external-mutation "HAND_PUBLIC_KEY" '("hand"))) 'ok)
+(hand/a7k3m2qx 'version)                 ; 1
+(hand/a7k3m2qx 'public-key)              ; hex key string
+(let job (hand/a7k3m2qx 'bash '(5 "echo hello")))
+(peek job)
+```
+
+Each invocation opens its own bidirectional iroh stream. A single initial byte distinguishes mutation, query, or subscription. Subsequent control messages are UTF-8 S-expressions, one printed form per line. The reverse call opens with the path and arguments, for example `(("hand") (version))`. The hand may reply immediately with `(final 1)`.
+
+For ongoing work the provider sends an initial observation and may push more at any time. The kernel may send the symbol `ping` to suggest a fresh sample. It neither starts work nor requires a response. Each `(volatile value)` replaces the kernel's latest sample. One `(final value)` settles every alias to the same plain value. An explicit `(error "reason")` or a disconnect before final fails the call. The kernel never replays a mutation. Blob-byte transport is deferred.
+
 ## 5. Keep identity in the kernel
 
 - Only plain data crosses the wire
@@ -73,7 +89,9 @@ Dec 24, 2026 · @Freddie
 
 ## 7. Turn hands into externals
 
-- Running Bash becomes an external mutation
+- Each startup chooses a fresh eight-character suffix under `hand/`.
+- The `bash` selector accepts a timeout in seconds and one command string. This hand supports `echo`, `ls`, and `cat` with literal arguments and shell-style quoting.
+- Intermediate output is a cumulative map such as `{output "hello" exit-code ()}`. The terminal map uses the same keys and supplies the numeric exit code.
 - No special hand support in the kernel
 
 ## 8. Move inference out
