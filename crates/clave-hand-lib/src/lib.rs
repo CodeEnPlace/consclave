@@ -1,1 +1,122 @@
+//! A hand serves reverse calls on its authenticated outbound kernel connection.
+use clave_kernel_lib::{
+    key,
+    wire::{self, Op, Request, message},
+};
+use clave_lang::{Value, print, read};
+use iroh::{
+    Endpoint, PublicKey,
+    endpoint::{Connection, SendStream, presets},
+};
+use std::path::Path;
+use tokio::sync::mpsc;
 
+const ROUTE: &str = "hand";
+pub struct Hand {
+    endpoint: Endpoint,
+    connection: Connection,
+    binding: String,
+}
+
+impl Hand {
+    pub async fn attach(peer: &str, identity: Option<&Path>) -> Result<Self, String> {
+        let address = wire::address(peer)?;
+        let mut builder = Endpoint::builder(presets::N0);
+        if let Some(path) = identity {
+            builder = builder.secret_key(key(path).map_err(message)?);
+        }
+        let endpoint = builder.bind().await.map_err(message)?;
+        let connection = wire::connect(&endpoint, address).await?;
+        let suffix: String = std::iter::repeat_with(fastrand::alphanumeric)
+            .take(8)
+            .collect();
+        let binding = format!("hand/{suffix}");
+        let registration = format!(
+            "(begin (let {binding} (clave/external-mutation \"{}\" '(\"{ROUTE}\"))) 'ok)",
+            endpoint.id()
+        );
+        let ack = wire::once(&connection, Op::Eval, registration.as_bytes()).await?;
+        if ack != b"ok" {
+            return Err("unexpected hand registration reply".into());
+        }
+        Ok(Self {
+            endpoint,
+            connection,
+            binding,
+        })
+    }
+    pub fn binding(&self) -> &str {
+        &self.binding
+    }
+
+    pub async fn serve(self) -> Result<(), String> {
+        let (tx, mut incoming) = mpsc::channel(16);
+        let accept = tokio::spawn(wire::accept_streams(self.connection, tx));
+        let mut replies = tokio::task::JoinSet::new();
+        let public_key = self.endpoint.id();
+        loop {
+            tokio::select! {
+                req=incoming.recv(), if replies.len()<32 => match req{
+                    Some(req)=>{replies.spawn(reply(req,public_key));}
+                    None=>break
+                },
+                Some(done)=replies.join_next(),if !replies.is_empty()=>{done.map_err(message)?;}
+            }
+        }
+        replies.shutdown().await;
+        accept.await.map_err(message)?;
+        self.endpoint.close().await;
+        Ok(())
+    }
+}
+
+async fn reply(req: Request, public_key: PublicKey) {
+    let result = dispatch(req.op, &req.body, public_key);
+    let _ = Reply::new(req.reply).finish(result).await;
+}
+
+fn dispatch(op: Op, body: &[u8], public_key: PublicKey) -> Result<Value, String> {
+    if op != Op::Eval {
+        return Err("hand expects a mutation call".into());
+    }
+    let Value::List(call) = read(std::str::from_utf8(body).map_err(message)?)? else {
+        return Err("expected (path arguments)".into());
+    };
+    if call.len() != 2 || call.front() != Some(&Value::list([Value::String(ROUTE.into())])) {
+        return Err("unknown hand path".into());
+    }
+    let Some(Value::List(args)) = call.get(1) else {
+        return Err("expected a hand argument list".into());
+    };
+    let Some(Value::Symbol(selector)) = args.front() else {
+        return Err("expected a hand selector".into());
+    };
+    if args.len() != 1 {
+        return Err("hand selector takes no additional arguments".into());
+    }
+    match selector.as_str() {
+        "version" => Ok(Value::num(1.0)),
+        "public-key" => Ok(Value::String(public_key.to_string())),
+        _ => Err(format!("unknown hand selector {selector}")),
+    }
+}
+
+/// A response can publish provisional values before consuming the stream with its terminal result.
+pub struct Reply(SendStream);
+impl Reply {
+    pub fn new(stream: SendStream) -> Self {
+        Self(stream)
+    }
+    pub async fn sample(&mut self, value: &Value) -> Result<(), String> {
+        wire::sample(&mut self.0, &plain(value)?).await
+    }
+    pub async fn finish(mut self, result: Result<Value, String>) -> Result<(), String> {
+        wire::finish(&mut self.0, result.and_then(|v| plain(&v))).await
+    }
+}
+fn plain(v: &Value) -> Result<Vec<u8>, String> {
+    if !v.is_plain() {
+        return Err("hand reply must contain plain data".into());
+    }
+    Ok(print(v).into_bytes())
+}

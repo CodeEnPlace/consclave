@@ -2,3 +2,10 @@
 name = "clave-hand-lib"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+clave-kernel-lib = { path = "../clave-kernel-lib" }
+clave-lang = { path = "../clave-lang" }
+fastrand = "2"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+tokio = { version = "1", features = ["rt", "sync", "macros"] }

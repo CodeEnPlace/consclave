@@ -1,1 +1,39 @@
-fn main() {}
+use clap::Parser;
+use clave_hand_lib::Hand;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+/// Register a hand with a Clave kernel and serve its calls.
+#[derive(Parser)]
+struct Cli {
+    /// Kernel public key, optionally followed by @IP:PORT.
+    #[arg(long, env = "CLAVE_PEER")]
+    peer: String,
+    /// Persistent hand identity. A missing file is created.
+    #[arg(long, env = "CLAVE_IDENTITY")]
+    identity: Option<PathBuf>,
+}
+
+async fn run(cli: Cli) -> Result<(), String> {
+    let hand = Hand::attach(&cli.peer, cli.identity.as_deref()).await?;
+    {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{}", hand.binding())
+            .and_then(|_| out.flush())
+            .map_err(|err| err.to_string())?;
+    }
+    hand.serve().await
+}
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::FAILURE
+        }
+    }
+}
