@@ -1,12 +1,12 @@
 //! The kernel's initial bindings. All native functions here operate on their arguments only.
-use clave_lang::{Fault, NativeFn, Object, Outcome, Scope, Value};
+use clave_lang::{Error, NativeFn, Object, Outcome, Scope, Value};
 use futures::{FutureExt, future::LocalBoxFuture};
 use std::cmp::Ordering;
 
 macro_rules! native {
     ($name:ident, $prepare:ident, |$s:ident,$args:ident| $body:block) => {
         fn $name(scope: Scope, args: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
-            fn run($s: &Scope, $args: Vec<Value>) -> Result<Value, Fault> $body
+            fn run($s: &Scope, $args: Vec<Value>) -> Result<Value, Error> $body
             async move {
                 let args=$prepare(args,scope.inspect).await?;
                 let result=run(&scope,args)?;
@@ -15,17 +15,17 @@ macro_rules! native {
         }
     };
 }
-async fn settled(args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Fault> {
+async fn settled(args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     let mut ready = Vec::with_capacity(args.len());
     for arg in args {
         ready.push(clave_lang::force(arg, preview).await?);
     }
     Ok(ready)
 }
-async fn unchanged(args: Vec<Value>, _: bool) -> Result<Vec<Value>, Fault> {
+async fn unchanged(args: Vec<Value>, _: bool) -> Result<Vec<Value>, Error> {
     Ok(args)
 }
-async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Fault> {
+async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     if let Some(first) = args.first_mut()
         && matches!(first, Value::Volatile(_))
     {
@@ -36,11 +36,11 @@ async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, 
     }
     Ok(args)
 }
-fn numbers(args: &[Value]) -> Result<Vec<f64>, Fault> {
+fn numbers(args: &[Value]) -> Result<Vec<f64>, Error> {
     args.iter()
         .map(|v| match v {
             Value::Number(n) => Ok(n.0),
-            _ => Err("expected a number".into()),
+            _ => Err(Error::TypeMismatch("expected a number")),
         })
         .collect()
 }
@@ -53,7 +53,9 @@ native!(multiply, settled, |_scope, args| {
 });
 native!(subtract, settled, |_scope, args| {
     let ns = numbers(&args)?;
-    let (n, rest) = ns.split_first().ok_or("expected a number")?;
+    let (n, rest) = ns
+        .split_first()
+        .ok_or(Error::TypeMismatch("expected a number"))?;
     Ok(Value::num(if rest.is_empty() {
         -n
     } else {
@@ -62,13 +64,13 @@ native!(subtract, settled, |_scope, args| {
 });
 native!(eq, settled, |_scope, args| {
     let [a, b] = args.as_slice() else {
-        return Err("= expects two values".into());
+        return Err(Error::InvalidArguments("= expects two values"));
     };
     Ok(Value::sym(if a == b { "true" } else { "false" }))
 });
 native!(less, settled, |_scope, args| {
     let [a, b] = args.as_slice() else {
-        return Err("< expects two values".into());
+        return Err(Error::InvalidArguments("< expects two values"));
     };
     Ok(Value::sym(if a.cmp(b) == Ordering::Less {
         "true"
@@ -78,16 +80,15 @@ native!(less, settled, |_scope, args| {
 });
 native!(get, object_args, |_scope, args| {
     let [Value::Map(o), key] = args.as_slice() else {
-        return Err("get expects an object and key".into());
+        return Err(Error::TypeMismatch("get expects an object and key"));
     };
-    o.entries
-        .get(key)
-        .cloned()
-        .ok_or_else(|| "missing key".into())
+    o.entries.get(key).cloned().ok_or(Error::MissingKey)
 });
 native!(assoc, object_args, |scope, args| {
     let [Value::Map(o), key, v] = args.as_slice() else {
-        return Err("assoc expects an object, key and value".into());
+        return Err(Error::TypeMismatch(
+            "assoc expects an object, key and value",
+        ));
     };
     let mut o = o.clone();
     o.set(key.clone(), v.clone(), scope.authority)?;
@@ -95,7 +96,7 @@ native!(assoc, object_args, |scope, args| {
 });
 native!(cons, unchanged, |_scope, args| {
     let [v, Value::List(tail)] = args.as_slice() else {
-        return Err("cons expects a value and a list".into());
+        return Err(Error::InvalidArguments("cons expects a value and a list"));
     };
     let mut xs = tail.clone();
     xs.push_front(v.clone());
@@ -103,13 +104,13 @@ native!(cons, unchanged, |_scope, args| {
 });
 native!(first, object_args, |_scope, args| {
     let [Value::List(xs)] = args.as_slice() else {
-        return Err("first expects a list".into());
+        return Err(Error::TypeMismatch("first expects a list"));
     };
-    xs.front().cloned().ok_or_else(|| "empty list".into())
+    xs.front().cloned().ok_or(Error::EmptyList)
 });
 native!(rest, object_args, |_scope, args| {
     let [Value::List(xs)] = args.as_slice() else {
-        return Err("rest expects a list".into());
+        return Err(Error::TypeMismatch("rest expects a list"));
     };
     let mut xs = xs.clone();
     xs.pop_front();
@@ -117,35 +118,37 @@ native!(rest, object_args, |_scope, args| {
 });
 native!(keys, object_args, |_scope, args| {
     let [Value::Map(obj)] = args.as_slice() else {
-        return Err("keys expects an object".into());
+        return Err(Error::TypeMismatch("keys expects an object"));
     };
     Ok(Value::list(obj.entries.keys().cloned()))
 });
 native!(parse, settled, |_scope, args| {
     let [Value::String(s)] = args.as_slice() else {
-        return Err("read expects a string".into());
+        return Err(Error::InvalidArguments("read expects a string"));
     };
     clave_lang::read(s)
 });
 native!(render, settled, |_scope, args| {
     let [v] = args.as_slice() else {
-        return Err("print expects one value".into());
+        return Err(Error::InvalidArguments("print expects one value"));
     };
     Ok(Value::String(clave_lang::print(v)))
 });
-fn external(args: &[Value], query: bool) -> Result<Value, Fault> {
+fn external(args: &[Value], query: bool) -> Result<Value, Error> {
     let [Value::String(peer), Value::List(parts)] = args else {
-        return Err("expected peer key and path list".into());
+        return Err(Error::TypeMismatch("expected peer key and path list"));
     };
-    let peer = peer.parse().map_err(crate::wire::message)?;
+    let peer = peer
+        .parse()
+        .map_err(|e| Error::InvalidPublicKey(crate::wire::message(e)))?;
     if parts.is_empty() {
-        return Err("empty external path".into());
+        return Err(Error::InvalidArguments("empty external path"));
     }
     let path = parts
         .iter()
         .map(|part| match part {
             Value::String(s) => Ok(s.clone()),
-            _ => Err("expected string path component"),
+            _ => Err(Error::TypeMismatch("expected string path component")),
         })
         .collect::<Result<_, _>>()?;
     Ok(if query {

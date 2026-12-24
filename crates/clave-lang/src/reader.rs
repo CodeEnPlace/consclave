@@ -1,4 +1,4 @@
-use crate::{Fault, Value};
+use crate::{Error, Value};
 use im::{OrdMap, Vector};
 
 mod printer;
@@ -6,7 +6,7 @@ pub use printer::print;
 
 const MAX_DEPTH: usize = 256;
 
-pub fn read(source: &str) -> Result<Value, Fault> {
+pub fn read(source: &str) -> Result<Value, Error> {
     let mut reader = Reader {
         rest: source,
         source_len: source.len(),
@@ -35,9 +35,9 @@ impl Reader<'_> {
         Some(next)
     }
 
-    fn fault(&self, reason: &str) -> Fault {
+    fn fault(&self, reason: &'static str) -> Error {
         let offset = self.source_len - self.rest.len();
-        format!("{reason} at byte {offset}")
+        Error::Syntax { reason, offset }
     }
 
     fn skip_trivia(&mut self) {
@@ -53,7 +53,7 @@ impl Reader<'_> {
         }
     }
 
-    fn form(&mut self, depth: usize) -> Result<Value, Fault> {
+    fn form(&mut self, depth: usize) -> Result<Value, Error> {
         self.skip_trivia();
         let start = self.rest;
         let first = self.peek().ok_or_else(|| self.fault("expected a form"))?;
@@ -103,7 +103,7 @@ impl Reader<'_> {
         }
     }
 
-    fn list(&mut self, depth: usize) -> Result<Value, Fault> {
+    fn list(&mut self, depth: usize) -> Result<Value, Error> {
         let mut items = Vector::new();
         while !self.close(')') {
             items.push_back(self.form(depth)?);
@@ -111,7 +111,7 @@ impl Reader<'_> {
         Ok(Value::List(items))
     }
 
-    fn map(&mut self, depth: usize) -> Result<Value, Fault> {
+    fn map(&mut self, depth: usize) -> Result<Value, Error> {
         let mut items = OrdMap::new();
         while !self.close('}') {
             let key = self.form(depth)?;
@@ -130,18 +130,18 @@ impl Reader<'_> {
         false
     }
 
-    fn abbreviation(&mut self, name: &str, depth: usize) -> Result<Value, Fault> {
+    fn abbreviation(&mut self, name: &str, depth: usize) -> Result<Value, Error> {
         Ok(Value::list([Value::sym(name), self.form(depth)?]))
     }
 
-    fn check_symbol(&self, name: &str) -> Result<(), Fault> {
+    fn check_symbol(&self, name: &str) -> Result<(), Error> {
         if name.starts_with('\0') {
             return Err(self.fault("symbol name starts with reserved U+0000"));
         }
         Ok(())
     }
 
-    fn delimited(&mut self, delimiter: char) -> Result<String, Fault> {
+    fn delimited(&mut self, delimiter: char) -> Result<String, Error> {
         let mut text = String::new();
         while let Some(c) = self.bump() {
             if c == delimiter {
@@ -165,7 +165,7 @@ impl Reader<'_> {
         Err(self.fault("unterminated string or quoted symbol"))
     }
 
-    fn unicode_escape(&mut self) -> Result<char, Fault> {
+    fn unicode_escape(&mut self) -> Result<char, Error> {
         let invalid = || self.fault("invalid Unicode escape");
         let (digits, rest) = self
             .rest

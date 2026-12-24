@@ -1,5 +1,5 @@
 //! A call reads captured locals first and current globals second.
-use crate::{Fault, Value};
+use crate::{Error, Value};
 use im::OrdMap;
 use std::rc::Rc;
 pub type Bindings = OrdMap<String, Value>;
@@ -14,14 +14,14 @@ pub struct Scope {
 }
 
 pub trait Host {
-    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Fault>;
+    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
     fn pure_native(&self, name: &str) -> bool;
 }
 
 impl Scope {
-    pub fn bind_global(&mut self, key: &str, value: Value) -> Result<(), Fault> {
+    pub fn bind_global(&mut self, key: &str, value: Value) -> Result<(), Error> {
         if self.inspect {
-            return Err("global binding in read-only evaluation".into());
+            return Err(Error::ReadOnly("global binding in read-only evaluation"));
         }
         self.globals.set(Value::sym(key), value, self.authority)
     }

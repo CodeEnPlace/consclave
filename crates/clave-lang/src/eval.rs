@@ -1,15 +1,15 @@
 //! Evaluation proceeds left to right. Function bodies have lexical locals and read globals at call time.
 use crate::{
-    Fault, Outcome, Scope, Value,
+    Error, Outcome, Scope, Value,
     function::{function, validate},
 };
 use futures::{FutureExt, future::LocalBoxFuture};
 use im::{OrdMap, Vector};
 
-pub(crate) fn name(form: &Value) -> Result<&str, Fault> {
+pub(crate) fn name(form: &Value) -> Result<&str, Error> {
     match form {
         Value::Symbol(s) => Ok(s),
-        _ => Err("expected a symbol".into()),
+        _ => Err(Error::TypeMismatch("expected a symbol")),
     }
 }
 
@@ -25,17 +25,17 @@ pub(crate) fn expression<'a>(
     scope: &'a mut Scope,
     form: &'a Value,
     depth: usize,
-) -> LocalBoxFuture<'a, Result<Value, Fault>> {
+) -> LocalBoxFuture<'a, Result<Value, Error>> {
     async move {
         if depth >= 128 {
-            return Err("evaluation nesting limit exceeded".into());
+            return Err(Error::NestingLimit);
         }
         match form {
             Value::Symbol(s) if s == "true" || s == "false" => Ok(form.clone()),
             Value::Symbol(s) => scope
                 .lookup(s)
                 .cloned()
-                .ok_or_else(|| format!("unbound symbol {s}")),
+                .ok_or_else(|| Error::UnboundSymbol(s.clone())),
             Value::List(xs) if !xs.is_empty() => {
                 let head = &xs[0];
                 let args: Vec<_> = xs.iter().skip(1).cloned().collect();
@@ -50,7 +50,7 @@ pub(crate) fn expression<'a>(
                                     .unwrap_or_else(|| Value::sym("false")));
                             }
                             if scope.inspect {
-                                return Err("lock change in read-only evaluation".into());
+                                return Err(Error::ReadOnly("lock change in read-only evaluation"));
                             }
                             scope.globals.lock(path, scope.authority, tag == "lock")?;
                             return Ok(Value::sym("true"));
@@ -76,13 +76,15 @@ pub(crate) fn expression<'a>(
                         }
                         ("let", pairs) => {
                             if pairs.len() % 2 != 0 {
-                                return Err("let expects name/value pairs".into());
+                                return Err(Error::InvalidArguments(
+                                    "let expects name/value pairs",
+                                ));
                             }
                             let mut bound = OrdMap::new();
                             for pair in pairs.as_chunks::<2>().0 {
                                 let key = name(&pair[0])?.to_owned();
                                 if bound.contains_key(&Value::sym(&key)) {
-                                    return Err(format!("duplicate binding {key}"));
+                                    return Err(Error::DuplicateBinding(key));
                                 }
                                 let value = expression(scope, &pair[1], depth + 1).await?;
                                 if scope.local_frame {
@@ -123,7 +125,7 @@ pub(crate) fn expression<'a>(
                             let mut values = arguments(scope, prefix, depth + 1).await?;
                             let Value::List(rest) = expression(scope, tail, depth + 1).await?
                             else {
-                                return Err("apply expects a final list".into());
+                                return Err(Error::InvalidArguments("apply expects a final list"));
                             };
                             values.extend(rest);
                             return invoke(scope, callee, values, depth + 1).await;
@@ -164,7 +166,7 @@ pub(crate) fn expression<'a>(
     .boxed_local()
 }
 
-async fn arguments(scope: &mut Scope, forms: &[Value], depth: usize) -> Result<Vec<Value>, Fault> {
+async fn arguments(scope: &mut Scope, forms: &[Value], depth: usize) -> Result<Vec<Value>, Error> {
     let mut values = Vec::new();
     for form in forms {
         values.push(expression(scope, form, depth).await?);
@@ -176,7 +178,7 @@ pub(crate) async fn sequence(
     scope: &mut Scope,
     forms: &[Value],
     depth: usize,
-) -> Result<Value, Fault> {
+) -> Result<Value, Error> {
     let mut result = Value::list([]);
     for form in forms {
         result = expression(scope, form, depth).await?;
@@ -189,7 +191,7 @@ async fn invoke(
     callee: Value,
     args: Vec<Value>,
     depth: usize,
-) -> Result<Value, Fault> {
+) -> Result<Value, Error> {
     match &callee {
         Value::Native(name, f) => {
             if scope.inspect
@@ -198,7 +200,7 @@ async fn invoke(
                     .as_ref()
                     .is_some_and(|host| host.pure_native(name))
             {
-                return Err("native is not safe for inspection".into());
+                return Err(Error::ReadOnly("native is not safe for inspection"));
             }
             let (next, result) = f(scope.clone(), args).await?;
             *scope = next;
@@ -206,28 +208,28 @@ async fn invoke(
         }
         Value::ExternalQuery(..) | Value::ExternalMutation(..) => {
             if scope.inspect && matches!(callee, Value::ExternalMutation(..)) {
-                return Err("external mutation in read-only evaluation".into());
+                return Err(Error::ReadOnly("external mutation in read-only evaluation"));
             }
             let mut plain = Vec::new();
             for arg in args {
                 let v = force(arg, scope.inspect).await?;
                 if !v.is_plain() {
-                    return Err("external arguments must be plain".into());
+                    return Err(Error::TypeMismatch("external arguments must be plain"));
                 }
                 plain.push(v);
             }
             scope
                 .host
                 .as_ref()
-                .ok_or("no external host")?
+                .ok_or(Error::NoHost)?
                 .call(&callee, plain)
         }
         Value::Function { .. } => crate::function::call(scope, callee, args, depth).await,
-        _ => Err("expected a callable value".into()),
+        _ => Err(Error::TypeMismatch("expected a callable value")),
     }
 }
 
-pub fn force(value: Value, preview: bool) -> LocalBoxFuture<'static, Result<Value, Fault>> {
+pub fn force(value: Value, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>> {
     async move {
         match value {
             Value::Volatile(call) => call.read(preview).await,

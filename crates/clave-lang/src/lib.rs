@@ -1,4 +1,6 @@
 //! Clave language definition. Start with Value, then evaluate, then function calls.
+mod error;
+pub use error::Error;
 mod eval;
 mod function;
 mod inspect;

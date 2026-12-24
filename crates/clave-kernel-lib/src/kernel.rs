@@ -4,7 +4,7 @@ use crate::{
     storage::Storage,
     wire::{self, Op, Request, message},
 };
-use clave_lang::{Authority, Object, PublicKey, Scope, Value, evaluate, force, print, read};
+use clave_lang::{Authority, Error, Object, PublicKey, Scope, Value, evaluate, force, print, read};
 use iroh::{Endpoint, EndpointAddr, protocol::Router};
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 use tokio::{
@@ -89,10 +89,10 @@ impl State {
             self.rt.signal();
         }
     }
-    fn commit(&self, before: &Object, after: Object) -> Result<(), String> {
+    fn commit(&self, before: &Object, after: Object) -> Result<(), Error> {
         if before != &after {
             if &*self.root.borrow() != before {
-                return Err("root changed during evaluation".into());
+                return Err(Error::ConcurrentModification);
             }
             self.publish(after);
         }
@@ -104,28 +104,28 @@ impl State {
         peer: PublicKey,
         query: bool,
         request: &Value,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Error> {
         let Value::List(fields) = request else {
-            return Err("expected (path arguments)".into());
+            return Err(Error::TypeMismatch("expected (path arguments)"));
         };
         let (Some(Value::List(path)), Some(Value::List(args))) = (fields.get(0), fields.get(1))
         else {
-            return Err("invalid external call".into());
+            return Err(Error::TypeMismatch("invalid external call"));
         };
         if fields.len() != 2 || path.is_empty() {
-            return Err("invalid external call".into());
+            return Err(Error::TypeMismatch("invalid external call"));
         }
         let scope = self.scope(peer, query);
         let mut target = Value::Map(scope.globals.clone());
         for part in path {
             let (Value::String(name), Value::Map(object)) = (part, target) else {
-                return Err("invalid callable path".into());
+                return Err(Error::TypeMismatch("invalid callable path"));
             };
             target = object
                 .entries
                 .get(&Value::sym(name))
                 .cloned()
-                .ok_or("unknown callable path")?;
+                .ok_or_else(|| Error::UnboundSymbol(name.clone()))?;
         }
         let quote = |v| Value::list([Value::sym("quote"), v]);
         let form =
@@ -135,7 +135,7 @@ impl State {
         self.commit(&before, next.globals)?;
         let result = force(result, false).await?;
         if !result.is_plain() {
-            return Err("external result must be plain".into());
+            return Err(Error::TypeMismatch("external result must be plain"));
         }
         Ok(result)
     }

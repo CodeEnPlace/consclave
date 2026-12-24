@@ -438,6 +438,7 @@ dependencies = [
  "im",
  "iroh-base",
  "ordered-float",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

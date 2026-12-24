@@ -1,4 +1,4 @@
-use clave_lang::{Fault, Pending, Value};
+use clave_lang::{Error, Pending, Value};
 use futures::{FutureExt, future::LocalBoxFuture};
 use std::{
     rc::Rc,
@@ -10,7 +10,7 @@ use tokio::sync::watch;
 pub enum Sample {
     Waiting,
     Preview(Value),
-    Done(Result<Value, Fault>),
+    Done(Result<Value, Error>),
 }
 pub struct Call {
     id: u64,
@@ -30,7 +30,7 @@ impl Call {
     }
     pub fn interrupted(reason: String) -> Value {
         let (tx, value) = Self::channel();
-        tx.send_replace(Sample::Done(Err(reason)));
+        tx.send_replace(Sample::Done(Err(Error::Host(reason))));
         value
     }
 }
@@ -38,7 +38,7 @@ impl Pending for Call {
     fn id(&self) -> u64 {
         self.id
     }
-    fn sample(&self) -> Result<Option<Value>, Fault> {
+    fn sample(&self) -> Result<Option<Value>, Error> {
         match &*self.rx.borrow() {
             Sample::Waiting => Ok(None),
             Sample::Preview(v) => Ok(Some(v.clone())),
@@ -48,7 +48,7 @@ impl Pending for Call {
     fn finished(&self) -> bool {
         matches!(*self.rx.borrow(), Sample::Done(_))
     }
-    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Fault>> {
+    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>> {
         let mut rx = self.rx.clone();
         async move {
             loop {
@@ -57,7 +57,9 @@ impl Pending for Call {
                     Sample::Preview(v) if preview => return Ok(v.clone()),
                     _ => {}
                 }
-                rx.changed().await.map_err(|_| "external disconnected")?;
+                rx.changed()
+                    .await
+                    .map_err(|_| Error::Host("external disconnected".into()))?;
             }
         }
         .boxed_local()

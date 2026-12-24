@@ -112,7 +112,7 @@ impl Writer {
                 let why = if c.finished() {
                     match c.sample() {
                         Ok(Some(v)) => return self.encode(&v),
-                        Err(e) => e,
+                        Err(e) => e.to_string(),
                         _ => "missing terminal value".into(),
                     }
                 } else {
@@ -267,6 +267,7 @@ fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
                 captures,
                 kind == "macro",
             )
+            .map_err(Into::into)
         }
         ("fault", [reason]) => Ok(Call::interrupted(string(reason)?.into())),
         _ => Err(format!("invalid snapshot definition {tag}")),

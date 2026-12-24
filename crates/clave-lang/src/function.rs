@@ -1,6 +1,6 @@
 //! Lexical capture, parameter binding and wrapper closures for partial calls.
 use crate::{
-    Bindings, Fault, Scope, Value,
+    Bindings, Error, Scope, Value,
     eval::{expression, name, sequence},
 };
 use im::Vector;
@@ -25,7 +25,7 @@ pub(crate) fn function(
     }
 }
 
-pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Fault> {
+pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Error> {
     let mut seen = HashSet::new();
     let mut optional = false;
     let mut iter = params.iter();
@@ -36,17 +36,20 @@ pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Fault> {
                 name(&pair[0])?
             }
             Value::Symbol(s) if s == "&" => {
-                let key = name(iter.next().ok_or("missing rest parameter")?)?;
+                let key = name(
+                    iter.next()
+                        .ok_or(Error::InvalidArguments("missing rest parameter"))?,
+                )?;
                 if iter.next().is_some() {
-                    return Err("rest parameter must be last".into());
+                    return Err(Error::InvalidArguments("rest parameter must be last"));
                 }
                 key
             }
             Value::Symbol(s) if !optional => s,
-            _ => return Err("invalid parameter list".into()),
+            _ => return Err(Error::InvalidArguments("invalid parameter list")),
         };
         if key == "&" || !seen.insert(key) {
-            return Err("invalid or duplicate parameter".into());
+            return Err(Error::InvalidArguments("invalid or duplicate parameter"));
         }
     }
     Ok(())
@@ -57,7 +60,7 @@ pub(crate) async fn call(
     callee: Value,
     args: Vec<Value>,
     depth: usize,
-) -> Result<Value, Fault> {
+) -> Result<Value, Error> {
     let Value::Function {
         parameters,
         body,
@@ -66,7 +69,7 @@ pub(crate) async fn call(
         ..
     } = &callee
     else {
-        return Err("expected a function".into());
+        return Err(Error::TypeMismatch("expected a function"));
     };
     let required = parameters
         .iter()
@@ -101,7 +104,12 @@ pub(crate) async fn call(
     while let Some(param) = params.next() {
         if param == &Value::sym("&") {
             local.locals.insert(
-                name(params.next().ok_or("missing rest name")?)?.into(),
+                name(
+                    params
+                        .next()
+                        .ok_or(Error::InvalidArguments("missing rest name"))?,
+                )?
+                .into(),
                 Value::list(args.by_ref()),
             );
             break;
@@ -114,12 +122,16 @@ pub(crate) async fn call(
                     None => expression(&mut local, &pair[1], depth).await?,
                 },
             ),
-            p => (name(p)?, args.next().ok_or("missing argument")?),
+            p => (
+                name(p)?,
+                args.next()
+                    .ok_or(Error::InvalidArguments("missing argument"))?,
+            ),
         };
         local.locals.insert(key.into(), v);
     }
     if args.next().is_some() {
-        return Err("too many arguments".into());
+        return Err(Error::InvalidArguments("too many arguments"));
     }
     let forms: Vec<_> = body.iter().cloned().collect();
     let result = sequence(&mut local, &forms, depth).await?;
@@ -132,10 +144,10 @@ pub fn restore_function(
     body: Vector<Value>,
     captures: Bindings,
     is_macro: bool,
-) -> Result<Value, Fault> {
+) -> Result<Value, Error> {
     validate(&parameters)?;
     NEXT_FUNCTION.fetch_max(
-        id.checked_add(1).ok_or("function id overflow")?,
+        id.checked_add(1).ok_or(Error::IdentityOverflow)?,
         Ordering::Relaxed,
     );
     Ok(Value::Function {

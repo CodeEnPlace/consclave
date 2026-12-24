@@ -5,16 +5,16 @@ pub use iroh_base::PublicKey;
 use ordered_float::OrderedFloat;
 use std::{cmp::Ordering, fmt, rc::Rc};
 
-pub type Fault = String;
-pub type Outcome = Result<(Scope, Value), Fault>;
+use crate::Error;
+pub type Outcome = Result<(Scope, Value), Error>;
 pub type NativeFn = fn(Scope, Vec<Value>) -> LocalBoxFuture<'static, Outcome>;
 
 /// The kernel owns the sample stream. Cloning a value observes the same call.
 pub trait Pending {
     fn id(&self) -> u64;
-    fn sample(&self) -> Result<Option<Value>, Fault>;
+    fn sample(&self) -> Result<Option<Value>, Error>;
     fn finished(&self) -> bool;
-    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Fault>>;
+    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>>;
 }
 
 #[derive(Clone)]

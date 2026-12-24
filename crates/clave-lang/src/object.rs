@@ -1,5 +1,5 @@
 //! Locks belong to object entries. Persistent copies retain them.
-use crate::{Fault, PublicKey, Value};
+use crate::{Error, PublicKey, Value};
 use im::OrdMap;
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,8 +30,10 @@ impl From<OrdMap<Value, Value>> for Object {
 }
 
 impl Object {
-    pub fn owner(&self, path: &[Value]) -> Result<Option<PublicKey>, Fault> {
-        let (key, rest) = path.split_first().ok_or("expected an object key")?;
+    pub fn owner(&self, path: &[Value]) -> Result<Option<PublicKey>, Error> {
+        let (key, rest) = path
+            .split_first()
+            .ok_or(Error::TypeMismatch("expected an object key"))?;
         if let Some(owner) = self.owners.get(key) {
             return Ok(Some(*owner));
         }
@@ -39,12 +41,12 @@ impl Object {
             return Ok(None);
         }
         let Some(Value::Map(child)) = self.entries.get(key) else {
-            return Err("expected an object on lock path".into());
+            return Err(Error::TypeMismatch("expected an object on lock path"));
         };
         child.owner(rest)
     }
 
-    pub fn set(&mut self, key: Value, mut value: Value, who: Authority) -> Result<(), Fault> {
+    pub fn set(&mut self, key: Value, mut value: Value, who: Authority) -> Result<(), Error> {
         self.check(&key, who)?;
         if let Some(old) = self.entries.get(&key) {
             preserve(old, &mut value, who)?;
@@ -53,31 +55,33 @@ impl Object {
         Ok(())
     }
 
-    fn check(&self, key: &Value, who: Authority) -> Result<(), Fault> {
+    fn check(&self, key: &Value, who: Authority) -> Result<(), Error> {
         if let Some(owner) = self.owners.get(key)
             && !who.permits(*owner)
         {
-            return Err(format!("key locked by {owner}"));
+            return Err(Error::Locked(*owner));
         }
         Ok(())
     }
 
-    pub fn lock(&mut self, path: &[Value], who: Authority, lock: bool) -> Result<(), Fault> {
-        let (key, rest) = path.split_first().ok_or("expected an object key")?;
+    pub fn lock(&mut self, path: &[Value], who: Authority, lock: bool) -> Result<(), Error> {
+        let (key, rest) = path
+            .split_first()
+            .ok_or(Error::TypeMismatch("expected an object key"))?;
         self.check(key, who)?;
         if rest.is_empty() {
             if !self.entries.contains_key(key) {
-                return Err("missing key".into());
+                return Err(Error::MissingKey);
             }
             if lock {
                 self.owners
-                    .insert(key.clone(), who.caller.ok_or("missing caller identity")?);
+                    .insert(key.clone(), who.caller.ok_or(Error::MissingIdentity)?);
             } else {
                 self.owners.remove(key);
             }
         } else {
             let Some(Value::Map(child)) = self.entries.get_mut(key) else {
-                return Err("expected an object on lock path".into());
+                return Err(Error::TypeMismatch("expected an object on lock path"));
             };
             child.lock(rest, who, lock)?;
         }
@@ -86,7 +90,7 @@ impl Object {
 }
 
 // An ancestor replacement cannot silently drop a descendant's lock.
-fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Fault> {
+fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
     if old == new {
         return Ok(());
     }
@@ -100,9 +104,9 @@ fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Fault> {
                 if let Some(owner) = before.owners.get(k)
                     && !who.permits(*owner)
                 {
-                    let obj = after.ok_or("replacement removes locked entry")?;
+                    let obj = after.ok_or(Error::RemovesLockedEntry)?;
                     if obj.entries.get(k) != Some(v) {
-                        return Err(format!("key locked by {owner}"));
+                        return Err(Error::Locked(*owner));
                     }
                     obj.owners.insert(k.clone(), *owner);
                 } else if let Some(object) = after
@@ -113,7 +117,7 @@ fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Fault> {
                         object.owners.insert(k.clone(), *owner);
                     }
                 } else if protected(v, who) {
-                    return Err("replacement removes locked entry".into());
+                    return Err(Error::RemovesLockedEntry);
                 }
             }
         }
@@ -124,7 +128,7 @@ fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Fault> {
                 {
                     preserve(v, y, who)?;
                 } else if protected(v, who) {
-                    return Err("replacement removes locked entry".into());
+                    return Err(Error::RemovesLockedEntry);
                 }
             }
         }

@@ -1,0 +1,46 @@
+use crate::PublicKey;
+
+/// Failures of reading, evaluating, or observing a Clave form.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    #[error("{reason} at byte {offset}")]
+    Syntax { offset: usize, reason: &'static str },
+    #[error("unbound symbol {0}")]
+    UnboundSymbol(String),
+    #[error("duplicate binding {0}")]
+    DuplicateBinding(String),
+    #[error("{0}")]
+    InvalidArguments(&'static str),
+    #[error("{0}")]
+    TypeMismatch(&'static str),
+    #[error("{0}")]
+    ReadOnly(&'static str),
+    #[error("key locked by {0}")]
+    Locked(PublicKey),
+    #[error("replacement removes locked entry")]
+    RemovesLockedEntry,
+    #[error("missing caller identity")]
+    MissingIdentity,
+    #[error("missing key")]
+    MissingKey,
+    #[error("empty list")]
+    EmptyList,
+    #[error("evaluation nesting limit exceeded")]
+    NestingLimit,
+    #[error("function id overflow")]
+    IdentityOverflow,
+    #[error("no external host")]
+    NoHost,
+    #[error("root changed during evaluation")]
+    ConcurrentModification,
+    #[error("invalid external public key: {0}")]
+    InvalidPublicKey(String),
+    #[error("{0}")]
+    Host(String),
+}
+
+impl From<Error> for String {
+    fn from(error: Error) -> Self {
+        error.to_string()
+    }
+}

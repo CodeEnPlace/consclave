@@ -1,5 +1,5 @@
 //! Quasiquote preserves data and evaluates each unquote at its matching nesting level.
-use crate::{Fault, Scope, Value, eval::expression};
+use crate::{Error, Scope, Value, eval::expression};
 use futures::{FutureExt, future::LocalBoxFuture};
 use im::Vector;
 
@@ -10,10 +10,10 @@ fn operator(v: &Value) -> Option<&str> {
         _ => None,
     }
 }
-fn operand(v: &Value) -> Result<&Value, Fault> {
+fn operand(v: &Value) -> Result<&Value, Error> {
     match v {
         Value::List(xs) if xs.len() == 2 => Ok(&xs[1]),
-        _ => Err("expected one template operand".into()),
+        _ => Err(Error::TypeMismatch("expected one template operand")),
     }
 }
 pub(crate) fn expand<'a>(
@@ -21,17 +21,17 @@ pub(crate) fn expand<'a>(
     v: &'a Value,
     level: usize,
     depth: usize,
-) -> LocalBoxFuture<'a, Result<Value, Fault>> {
+) -> LocalBoxFuture<'a, Result<Value, Error>> {
     async move {
         if depth >= 128 {
-            return Err("evaluation nesting limit exceeded".into());
+            return Err(Error::NestingLimit);
         }
         match operator(v) {
             Some("unquote") if level == 1 => {
                 return expression(scope, operand(v)?, depth + 1).await;
             }
             Some("unquote-splicing") if level == 1 => {
-                return Err("splice requires a list element".into());
+                return Err(Error::InvalidArguments("splice requires a list element"));
             }
             Some(op @ ("quasiquote" | "unquote" | "unquote-splicing")) => {
                 let nested = if op == "quasiquote" {
@@ -53,7 +53,7 @@ pub(crate) fn expand<'a>(
                     if level == 1 && operator(x) == Some("unquote-splicing") {
                         let Value::List(items) = expression(scope, operand(x)?, depth + 1).await?
                         else {
-                            return Err("splice expects a list".into());
+                            return Err(Error::TypeMismatch("splice expects a list"));
                         };
                         out.append(items);
                     } else {

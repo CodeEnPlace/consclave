@@ -119,14 +119,16 @@ pub struct Calls {
     pub query_cache: Option<RefCell<BTreeMap<(Value, String), Value>>>,
 }
 
+use clave_lang::Error;
+
 impl Host for Calls {
     fn pure_native(&self, name: &str) -> bool {
         natives::NATIVES.iter().any(|(k, _)| *k == name)
     }
-    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, String> {
+    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error> {
         let (peer, path) = match external {
             Value::ExternalMutation(k, p) | Value::ExternalQuery(k, p) => (*k, p),
-            _ => return Err("expected external".into()),
+            _ => return Err(Error::TypeMismatch("expected external")),
         };
         let request = print(&Value::list([
             Value::list(path.iter().cloned().map(Value::String)),
@@ -147,7 +149,7 @@ impl Host for Calls {
         let rt = self.runtime.clone();
         let mut calls = self.runtime.calls.borrow_mut();
         while let Some(ended) = calls.try_join_next() {
-            ended.map_err(message)?;
+            ended.map_err(|e| Error::Host(message(e)))?;
         }
         calls.spawn_local(async move {
             let exchange = async {
@@ -156,26 +158,27 @@ impl Host for Calls {
                         .local
                         .get()
                         .and_then(|weak| weak.upgrade())
-                        .ok_or("kernel stopped")?;
+                        .ok_or_else(|| Error::Host("kernel stopped".into()))?;
                     return state.call(caller, query, &read(&request)?).await;
                 }
-                let conn = rt.connection(peer).await?;
+                let conn = rt.connection(peer).await.map_err(Error::Host)?;
                 let mut recv = wire::request(
                     &conn,
                     if query { Op::CallQuery } else { Op::Call },
                     request.as_bytes(),
                 )
-                .await?;
+                .await
+                .map_err(Error::Host)?;
                 loop {
-                    let frame = wire::frame(&mut recv).await?;
+                    let frame = wire::frame(&mut recv).await.map_err(Error::Host)?;
                     let bytes = match &frame {
                         Frame::Sample(b) | Frame::Done(b) => b,
                     };
-                    let v = read(std::str::from_utf8(bytes).map_err(message)?)?;
+                    let v = read(std::str::from_utf8(bytes).map_err(|e| Error::Host(message(e)))?)?;
                     if !v.is_plain() {
-                        return Err("external returned non-plain data".into());
+                        return Err(Error::TypeMismatch("external returned non-plain data"));
                     }
-                    rt.remember(&v, peer)?;
+                    rt.remember(&v, peer).map_err(Error::Host)?;
                     match frame {
                         Frame::Sample(_) => {
                             tx.send_replace(Sample::Preview(v));
