@@ -21,6 +21,7 @@ pub enum Op {
     BlobGet = 5,
     BlobPut = 6,
     CallQuery = 7,
+    Query = 8,
 }
 impl TryFrom<u8> for Op {
     type Error = String;
@@ -34,6 +35,7 @@ impl TryFrom<u8> for Op {
             Self::BlobGet,
             Self::BlobPut,
             Self::CallQuery,
+            Self::Query,
         ]
         .get(usize::from(b))
         .copied()

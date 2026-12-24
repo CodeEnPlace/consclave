@@ -220,6 +220,16 @@ impl State {
                         self.publish(scope.globals);
                         Ok(b"true".to_vec())
                     }
+                    Op::Query => {
+                        let read =
+                            self.interpreter
+                                .borrow()
+                                .read(self.scope(peer, true), form, false);
+                        tokio::select! {
+                            value=read=>plain(value?),
+                            _=r.reply.stopped()=>Ok(Vec::new()),
+                        }
+                    }
                     Op::Watch => {
                         let mut updates = self.rt.changed.subscribe();
                         let mut scope = self.scope(peer, true);
