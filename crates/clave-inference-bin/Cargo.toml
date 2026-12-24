@@ -1,0 +1,4 @@
+[package]
+name = "clave-inference-bin"
+version.workspace = true
+edition.workspace = true

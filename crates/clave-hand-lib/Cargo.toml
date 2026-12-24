@@ -1,0 +1,4 @@
+[package]
+name = "clave-hand-lib"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,4 @@
+[package]
+name = "clave-hand-bin"
+version.workspace = true
+edition.workspace = true

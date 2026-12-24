@@ -1,0 +1,4 @@
+[package]
+name = "clave-kernel-bin"
+version.workspace = true
+edition.workspace = true

@@ -1,0 +1,4 @@
+[package]
+name = "clave-network"
+version.workspace = true
+edition.workspace = true

@@ -392,6 +392,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "clave-hand-bin"
+version = "0.1.0"
+
+[[package]]
+name = "clave-hand-lib"
+version = "0.1.0"
+
+[[package]]
+name = "clave-inference-bin"
+version = "0.1.0"
+
+[[package]]
+name = "clave-inference-lib"
+version = "0.1.0"
+
+[[package]]
+name = "clave-kernel-bin"
+version = "0.1.0"
+
+[[package]]
+name = "clave-kernel-lib"
+version = "0.1.0"
+
+[[package]]
+name = "clave-lang"
+version = "0.1.0"
+
+[[package]]
+name = "clave-network"
+version = "0.1.0"
+
+[[package]]
+name = "clave-tui-bin"
+version = "0.1.0"
+
+[[package]]
+name = "clave-tui-lib"
+version = "0.1.0"
+
+[[package]]
 name = "clave_cli"
 version = "0.1.0"
 dependencies = [
