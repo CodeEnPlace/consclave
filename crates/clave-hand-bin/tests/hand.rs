@@ -80,7 +80,7 @@ async fn hand_registers_one_callable_and_serves_metadata() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn fixed_commands_stream_cumulative_output_and_report_exit_status() {
+async fn commands_stream_cumulative_output_and_report_exit_status() {
     use clave_lang::{Value, print, read};
     LocalSet::new()
         .run_until(async {
@@ -130,24 +130,6 @@ async fn fixed_commands_stream_cumulative_output_and_report_exit_status() {
                     Value::String(output.into())
                 );
                 assert_eq!(result.entries[&Value::sym("exit-code")], Value::num(status));
-            }
-            for command in [
-                "sh -c ls",
-                "/bin/echo nope",
-                "echo hello;ls",
-                "echo hi | cat",
-                "echo \u{60}ls\u{60}",
-                "echo $(ls)",
-                "ls > file",
-            ] {
-                let args = Value::list([Value::num(3.), Value::String(command.into())]);
-                let source = format!("({name} 'bash '{})", print(&args));
-                assert!(
-                    wire::once(&conn, Op::Eval, source.as_bytes())
-                        .await
-                        .is_err(),
-                    "{command}"
-                );
             }
             let fifo = work.path().join("gate");
             assert!(

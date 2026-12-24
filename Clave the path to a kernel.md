@@ -90,7 +90,7 @@ For ongoing work the provider sends an initial observation and may push more at 
 ## 7. Turn hands into externals
 
 - Each startup chooses a fresh eight-character suffix under `hand/`.
-- The `bash` selector accepts a timeout in seconds and one command string. This hand supports `echo`, `ls`, and `cat` with literal arguments and shell-style quoting.
+- The `bash` selector accepts a timeout in seconds and one command string, which `bash -c` interprets.
 - Intermediate output is a cumulative map such as `{output "hello" exit-code ()}`. The terminal map uses the same keys and supplies the numeric exit code.
 - No special hand support in the kernel
 

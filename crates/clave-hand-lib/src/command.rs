@@ -1,4 +1,4 @@
-//! Fixed executable selectors for a dedicated hand. POSIX quoting groups literal arguments.
+//! Command selector for a dedicated hand. The command string is interpreted by `bash -c`.
 use super::Reply;
 use clave_kernel_lib::wire::{self, Control, message};
 use clave_lang::Value;
@@ -14,45 +14,6 @@ use tokio::{
     sync::watch,
     time::Instant,
 };
-
-fn argv(source: &str) -> Result<(&'static str, Vec<String>), String> {
-    let mut quote = None;
-    let mut escaped = false;
-    for c in source.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if c == '\\' && quote != Some('\'') {
-            escaped = true;
-            continue;
-        }
-        if quote == Some(c) {
-            quote = None;
-            continue;
-        }
-        if quote.is_some() {
-            continue;
-        }
-        match c {
-            '\'' | '"' => quote = Some(c),
-            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\u{60}' | '\n' | '\r' => {
-                return Err("shell control syntax is unsupported".into());
-            }
-            _ => {}
-        }
-    }
-    let mut words = shlex::split(source)
-        .ok_or("invalid command quoting")?
-        .into_iter();
-    let binary = match words.next().as_deref() {
-        Some("echo") => "/bin/echo",
-        Some("ls") => "/bin/ls",
-        Some("cat") => "/bin/cat",
-        _ => return Err("expected an allowlisted command: echo, ls or cat".into()),
-    };
-    Ok((binary, words.collect()))
-}
 
 fn result(output: &str, code: Option<i32>) -> Value {
     let mut map = clave_lang::Object::default();
@@ -86,7 +47,6 @@ pub(super) async fn run(
     if duration.is_zero() {
         return Err("timeout must be positive".into());
     }
-    let (binary, argv) = argv(source)?;
     let (reader, writer) = std::os::unix::net::UnixStream::pair().map_err(message)?;
     reader.set_nonblocking(true).map_err(message)?;
     let reader = UnixStream::from_std(reader).map_err(message)?;
@@ -94,8 +54,9 @@ pub(super) async fn run(
     let deadline = Instant::now()
         .checked_add(duration)
         .ok_or("timeout exceeds clock range")?;
-    let child = Command::new(binary)
-        .args(argv)
+    let child = Command::new("bash")
+        .arg("-c")
+        .arg(source.as_str())
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(message)?)
         .stderr(writer)
