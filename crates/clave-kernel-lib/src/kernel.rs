@@ -39,7 +39,8 @@ impl Kernel {
         });
         let (queue, incoming) = mpsc::channel(64);
         let router = Router::builder(endpoint)
-            .accept(wire::ALPN, wire::Protocol(queue))
+            .accept(wire::ALPN, wire::Protocol(queue.clone()))
+            .accept(wire::BLOB_ALPN, wire::BlobProtocol(queue))
             .spawn();
         let (stop, rx) = oneshot::channel();
         let workers = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
@@ -177,49 +178,18 @@ impl State {
                 crate::blobs::send(file, &mut r.reply).await?;
                 Ok(Vec::new())
             }
-            Op::Call | Op::CallQuery => {
-                let form = read(std::str::from_utf8(&r.body).map_err(message)?)?;
-                self.rt.remember(&form, peer)?;
-                plain(self.call(peer, r.op == Op::CallQuery, &form).await?)
-            }
             op => {
                 let form = read(std::str::from_utf8(&r.body).map_err(message)?)?;
                 self.rt.remember(&form, peer)?;
+                if op == Op::Eval {
+                    let mut peers = self.rt.peers.borrow_mut();
+                    peers.retain(|_, route| route.close_reason().is_none());
+                    peers.entry(peer).or_insert_with(|| r.connection.clone());
+                }
+                if matches!(op, Op::Eval | Op::Query) && invocation(&form) {
+                    return plain(self.call(peer, op == Op::Query, &form).await?);
+                }
                 match op {
-                    Op::AttachQuery | Op::AttachMutation => {
-                        let Value::List(fields) = form else {
-                            return Err("expected (binding path...)".into());
-                        };
-                        let Some(Value::Symbol(binding)) = fields.front() else {
-                            return Err("expected a binding name".into());
-                        };
-                        let path = fields
-                            .iter()
-                            .skip(1)
-                            .map(|v| match v {
-                                Value::String(s) => Ok(s.clone()),
-                                _ => Err("expected a string path component"),
-                            })
-                            .collect::<Result<im::Vector<_>, _>>()?;
-                        if path.is_empty() {
-                            return Err("external path is empty".into());
-                        }
-                        let mut scope = self.scope(peer, false);
-                        scope.bind_global(
-                            binding,
-                            if op == Op::AttachQuery {
-                                Value::ExternalQuery(peer, path)
-                            } else {
-                                Value::ExternalMutation(peer, path)
-                            },
-                        )?;
-                        self.rt
-                            .peers
-                            .borrow_mut()
-                            .insert(peer, r.connection.clone());
-                        self.publish(scope.globals);
-                        Ok(b"true".to_vec())
-                    }
                     Op::Query => {
                         let read =
                             self.interpreter
@@ -266,7 +236,14 @@ impl State {
                         let before = scope.globals.clone();
                         let (next, v) = evaluate(scope, &form).await?;
                         wire_result(&v)?;
+                        let registered = registers_peer(&before, &next.globals, peer);
                         self.commit(&before, next.globals)?;
+                        if registered {
+                            self.rt
+                                .peers
+                                .borrow_mut()
+                                .insert(peer, r.connection.clone());
+                        }
                         plain(force(v, inspect).await?)
                     }
                     _ => unreachable!(),
@@ -274,6 +251,26 @@ impl State {
             }
         }
     }
+}
+
+// A plain mutation from another connection using the same key must preserve its live provider route.
+fn registers_peer(before: &Object, after: &Object, peer: PublicKey) -> bool {
+    use im::ordmap::DiffItem;
+    before
+        .entries
+        .diff(&after.entries)
+        .any(|change| match change {
+            DiffItem::Add(_, v) | DiffItem::Update { new: (_, v), .. } => {
+                matches!(v,Value::ExternalQuery(key,_)|Value::ExternalMutation(key,_) if *key==peer)
+            }
+            DiffItem::Remove(..) => false,
+        })
+}
+
+// A list of path strings in operator position identifies a remote callable.
+fn invocation(form: &Value) -> bool {
+    matches!(form,Value::List(call) if call.len()==2 && matches!(call.get(1),Some(Value::List(_)))
+        && matches!(call.front(),Some(Value::List(path)) if !path.is_empty() && path.iter().all(|part|matches!(part,Value::String(_)))))
 }
 
 // Pending calls can be published immediately; their provider can deliver only plain samples.
@@ -342,7 +339,7 @@ async fn serve(
                 let state=state.clone();
                 jobs.spawn_local(async move {
                     let result=state.handle(&mut request).await;
-                    let _=wire::finish(&mut request.reply,result).await;
+                    let _=request.finish(result).await;
                 });
             }
             Some(result)=jobs.join_next(), if !jobs.is_empty()=>{result.map_err(message)?;}

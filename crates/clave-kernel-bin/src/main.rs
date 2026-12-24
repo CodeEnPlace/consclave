@@ -76,7 +76,10 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Eval { peer, form } => (peer, Op::Eval, form.into_bytes()),
         Command::Watch { peer, form } => (peer, Op::Watch, form.into_bytes()),
         Command::BlobPut { peer, file } => {
-            let conn = wire::connect(&endpoint, wire::address(&peer)?).await?;
+            let conn = endpoint
+                .connect(wire::address(&peer)?, wire::BLOB_ALPN)
+                .await
+                .map_err(message)?;
             let id = clave_kernel_lib::upload(&conn, &file).await?;
             println!("#blob:{:016x}", u64::from_be_bytes(id));
             endpoint.close().await;
@@ -88,7 +91,10 @@ async fn run(cli: Cli) -> Result<(), String> {
                 return Err("expected 16 hex digits".into());
             }
             let id = u64::from_str_radix(hex, 16).map_err(message)?.to_be_bytes();
-            let conn = wire::connect(&endpoint, wire::address(&peer)?).await?;
+            let conn = endpoint
+                .connect(wire::address(&peer)?, wire::BLOB_ALPN)
+                .await
+                .map_err(message)?;
             clave_kernel_lib::download(&conn, id, &file).await?;
             endpoint.close().await;
             return Ok(());

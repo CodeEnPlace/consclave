@@ -103,7 +103,7 @@ pub async fn upload(conn: &Connection, path: &Path) -> Result<[u8; 8], String> {
     tx.write_all(&[Op::BlobPut as u8]).await.map_err(message)?;
     tokio::io::copy(&mut file, &mut tx).await.map_err(message)?;
     tx.finish().map_err(message)?;
-    match wire::frame(&mut rx).await? {
+    match wire::blob_frame(&mut rx).await? {
         Frame::Done(id) => id.try_into().map_err(|_| "expected 8-byte blob ID".into()),
         Frame::Sample(_) => Err("unexpected upload sample".into()),
     }
@@ -116,7 +116,7 @@ pub(crate) async fn send(file: File, reply: &mut SendStream) -> Result<(), Strin
         if n == 0 {
             return Ok(());
         }
-        wire::sample(reply, &chunk[..n]).await?;
+        wire::blob_sample(reply, &chunk[..n]).await?;
     }
 }
 

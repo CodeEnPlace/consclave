@@ -33,7 +33,11 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             let (tx, mut incoming) = mpsc::channel(4);
             tokio::spawn(wire::accept_streams(provider.clone(), tx));
-            wire::once(&provider, Op::AttachMutation, b"(image \"image\")")
+            let bind = format!(
+                r#"(begin (let image (clave/external-mutation "{}" '("image"))) true)"#,
+                external.id()
+            );
+            wire::once(&provider, Op::Eval, bind.as_bytes())
                 .await
                 .unwrap();
             let mut watch = wire::request(&conn, Op::Watch, b"(image)").await.unwrap();
@@ -54,7 +58,7 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
             let handle2 = handle.clone();
             let service = tokio::task::spawn_local(async move {
                 let mut req = incoming.recv().await.unwrap();
-                assert_eq!(req.op, Op::Call);
+                assert_eq!(req.op, Op::Eval);
                 assert_eq!(req.body, b"((\"image\") ())");
                 wire::sample(&mut req.reply, b"1").await.unwrap();
                 wait.await.unwrap();
@@ -64,9 +68,7 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
                 let mut fetch = incoming.recv().await.unwrap();
                 assert_eq!(fetch.op, Op::BlobGet);
                 assert_eq!(fetch.body, hash);
-                wire::finish(&mut fetch.reply, Ok(blobs.get(hash).unwrap()))
-                    .await
-                    .unwrap();
+                fetch.finish(Ok(blobs.get(hash).unwrap())).await.unwrap();
             });
             wire::once(&conn, Op::Eval, b"(begin (let x (image) y x) 'ok)")
                 .await

@@ -20,11 +20,15 @@ async fn main() -> Result<(), String> {
     let conn = wire::connect(&endpoint, wire::address(&peer)?).await?;
     let (tx, mut incoming) = mpsc::channel(16);
     tokio::spawn(wire::accept_streams(conn.clone(), tx));
-    wire::once(&conn, Op::AttachQuery, br#"(echo "echo")"#).await?;
+    let bind = format!(
+        r#"(begin (let echo (clave/external-query "{}" '("echo"))) true)"#,
+        endpoint.id()
+    );
+    wire::once(&conn, Op::Eval, bind.as_bytes()).await?;
     println!("echo attached as {}", endpoint.id());
     while let Some(mut req) = incoming.recv().await {
         let result = (|| {
-            if req.op != Op::CallQuery {
+            if req.op != Op::Query {
                 return Err("unsupported operation".into());
             }
             let Value::List(fields) = read(std::str::from_utf8(&req.body).map_err(message)?)?

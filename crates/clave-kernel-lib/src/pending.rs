@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 #[derive(Clone)]
 pub enum Sample {
@@ -15,21 +15,25 @@ pub enum Sample {
 pub struct Call {
     id: u64,
     rx: watch::Receiver<Sample>,
+    ping: mpsc::Sender<()>,
 }
 impl Call {
-    pub fn channel() -> (watch::Sender<Sample>, Value) {
+    pub fn channel() -> (watch::Sender<Sample>, Value, mpsc::Receiver<()>) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let (tx, rx) = watch::channel(Sample::Waiting);
+        let (ping, requests) = mpsc::channel(1);
         (
             tx,
             Value::Volatile(Arc::new(Self {
                 id: NEXT.fetch_add(1, Ordering::Relaxed),
                 rx,
+                ping,
             })),
+            requests,
         )
     }
     pub fn interrupted(reason: String) -> Value {
-        let (tx, value) = Self::channel();
+        let (tx, value, _) = Self::channel();
         tx.send_replace(Sample::Done(Err(Error::Host(reason))));
         value
     }
@@ -49,6 +53,9 @@ impl Pending for Call {
         matches!(*self.rx.borrow(), Sample::Done(_))
     }
     fn read(&self, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
+        if preview && !self.finished() {
+            let _ = self.ping.try_send(());
+        }
         let mut rx = self.rx.clone();
         async move {
             loop {

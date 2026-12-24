@@ -1,7 +1,7 @@
 use crate::{
     BlobStore, natives,
     pending::{Call, Sample},
-    wire::{self, Frame, Op, message},
+    wire::{self, Frame, message},
 };
 use clave_lang::{Host, PublicKey, Value, print, read};
 use iroh::{Endpoint, endpoint::Connection};
@@ -29,7 +29,7 @@ impl Runtime {
     pub fn signal(&self) {
         self.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
-    pub async fn connection(&self, id: PublicKey) -> Result<Connection, String> {
+    async fn connection(&self, id: PublicKey, alpn: &[u8]) -> Result<Connection, String> {
         if let Some(c) = self.peers.borrow().get(&id)
             && c.close_reason().is_none()
         {
@@ -38,7 +38,7 @@ impl Runtime {
         if id == self.endpoint.id() {
             return Err("self call requires a registered local handler".into());
         }
-        wire::connect(&self.endpoint, id).await
+        self.endpoint.connect(id, alpn).await.map_err(message)
     }
     pub fn remember(&self, v: &Value, peer: PublicKey) -> Result<(), String> {
         match v {
@@ -90,7 +90,7 @@ impl Runtime {
                 continue;
             }
             let result = async {
-                let c = self.connection(peer).await?;
+                let c = self.connection(peer, wire::BLOB_ALPN).await?;
                 let file = self.blobs.stage().map_err(message)?;
                 crate::blobs::fetch(&c, id, &file).await?;
                 let store = self.blobs.clone();
@@ -120,6 +120,7 @@ pub(crate) struct Dispatch {
     caller: PublicKey,
     request: String,
     tx: watch::Sender<Sample>,
+    pings: mpsc::Receiver<()>,
 }
 
 type QueryCache = Mutex<BTreeMap<(Value, String), Value>>;
@@ -150,7 +151,7 @@ impl Host for Calls {
         if let Some(value) = cache.as_ref().and_then(|c| c.get(&key)) {
             return Ok(value.clone());
         }
-        let (tx, value) = Call::channel();
+        let (tx, value, pings) = Call::channel();
         let query = matches!(external, Value::ExternalQuery(..));
         let caller = self.caller;
         self.dispatch
@@ -160,6 +161,7 @@ impl Host for Calls {
                 caller,
                 request,
                 tx,
+                pings,
             })
             .map_err(|e| Error::Host(message(e)))?;
         if let Some(cache) = cache.as_mut() {
@@ -176,6 +178,7 @@ impl Runtime {
             caller,
             request,
             tx,
+            mut pings,
         } = call;
         let rt = self.clone();
         let mut calls = self.calls.borrow_mut();
@@ -192,32 +195,40 @@ impl Runtime {
                         .ok_or_else(|| Error::Host("kernel stopped".into()))?;
                     return state.call(caller, query, &read(&request)?).await;
                 }
-                let conn = rt.connection(peer).await.map_err(Error::Host)?;
-                let mut recv = wire::request(
-                    &conn,
-                    if query { Op::CallQuery } else { Op::Call },
-                    request.as_bytes(),
-                )
-                .await
-                .map_err(Error::Host)?;
-                loop {
-                    let frame = wire::frame(&mut recv).await.map_err(Error::Host)?;
-                    let bytes = match &frame {
-                        Frame::Sample(b) | Frame::Done(b) => b,
-                    };
-                    let v = read(std::str::from_utf8(bytes).map_err(|e| Error::Host(message(e)))?)?;
-                    if !v.is_plain() {
-                        return Err(Error::TypeMismatch("external returned non-plain data"));
-                    }
-                    rt.remember(&v, peer).map_err(Error::Host)?;
-                    match frame {
-                        Frame::Sample(_) => {
-                            tx.send_replace(Sample::Preview(v));
-                            rt.signal();
+                let conn = rt.connection(peer, wire::ALPN).await.map_err(Error::Host)?;
+                let (mut control, mut recv) = wire::invocation(&conn, query, request.as_bytes())
+                    .await
+                    .map_err(Error::Host)?;
+                let send_pings = async move {
+                    while pings.recv().await.is_some() {
+                        if control.write_all(b"ping\n").await.is_err() {
+                            break;
                         }
-                        Frame::Done(_) => return Ok(v),
                     }
-                }
+                };
+                let receive = async {
+                    loop {
+                        let frame = wire::frame(&mut recv).await.map_err(Error::Host)?;
+                        let bytes = match &frame {
+                            Frame::Sample(b) | Frame::Done(b) => b,
+                        };
+                        let v =
+                            read(std::str::from_utf8(bytes).map_err(|e| Error::Host(message(e)))?)?;
+                        if !v.is_plain() {
+                            return Err(Error::TypeMismatch("external returned non-plain data"));
+                        }
+                        rt.remember(&v, peer).map_err(Error::Host)?;
+                        match frame {
+                            Frame::Sample(_) => {
+                                tx.send_replace(Sample::Preview(v));
+                                rt.signal();
+                            }
+                            Frame::Done(_) => return Ok(v),
+                        }
+                    }
+                };
+                tokio::pin!(receive);
+                tokio::select! {result=&mut receive=>result,()=send_pings=>receive.await}
             };
             let result = tokio::select! {r=exchange=>r,_=tx.closed(),if query=>return};
             tx.send_replace(Sample::Done(result));

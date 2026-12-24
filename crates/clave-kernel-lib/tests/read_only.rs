@@ -28,7 +28,7 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
             for (op, request) in [
                 (Op::Watch, "(f)"),
                 (Op::Query, "(f)"),
-                (Op::CallQuery, "((\"f\") ())"),
+                (Op::Query, "((\"f\") ())"),
             ] {
                 let err = wire::once(&conn, op, request.as_bytes()).await.unwrap_err();
                 assert!(err.contains("read-only"), "{op:?}: {err}");
