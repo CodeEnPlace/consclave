@@ -3,7 +3,12 @@ use clave_kernel_lib::{
     wire::{self, Op},
 };
 use iroh::{Endpoint, endpoint::presets};
-use tokio::task::LocalSet;
+use std::time::Duration;
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    task::LocalSet,
+    time::timeout,
+};
 
 #[tokio::test(flavor = "current_thread")]
 async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin() {
@@ -16,23 +21,102 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
                     .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
-            let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-            tx.write_all(&[Op::Query as u8]).await.unwrap();
-            tx.write_all(b"(+ 1 2)\n").await.unwrap();
-            assert_eq!(
-                tokio::time::timeout(std::time::Duration::from_secs(2), rx.read_to_end(64))
+            for (mode, form, result) in [
+                (Op::Eval, "(begin (let count 1) count)", "1"),
+                (Op::Query, "(+ count 2)", "3"),
+                (Op::Query, "'(ok 3)", "(ok 3)"),
+                (Op::Query, "'(final 3)", "(final 3)"),
+                (Op::Query, "'(volatile x)", "(volatile x)"),
+                (Op::Eval, "'(error \"data\")", "(error \"data\")"),
+            ] {
+                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+                tx.write_all(&[mode as u8]).await.unwrap();
+                tx.write_all(format!("{form}\n").as_bytes()).await.unwrap();
+                assert_eq!(
+                    timeout(Duration::from_secs(2), rx.read_to_end(256))
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    format!("(ok {result})\n").as_bytes(),
+                    "{form}"
+                );
+                assert_eq!(
+                    wire::once(&conn, mode, form.as_bytes()).await.unwrap(),
+                    result.as_bytes()
+                );
+            }
+
+            let (mut watch_tx, watch_rx) = conn.open_bi().await.unwrap();
+            watch_tx.write_all(&[Op::Watch as u8]).await.unwrap();
+            watch_tx.write_all(b"count\n").await.unwrap();
+            let mut samples = BufReader::new(watch_rx).lines();
+            let first = timeout(Duration::from_secs(2), samples.next_line())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(first.as_deref(), Some("1"));
+            wire::once(
+                &conn,
+                Op::Eval,
+                br#"(begin (let count '(error "data")) true)"#,
+            )
+            .await
+            .unwrap();
+            let second = timeout(Duration::from_secs(2), samples.next_line())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(second.as_deref(), Some(r#"(error "data")"#));
+
+            let listener = wire::connect(&client, kernel.addr()).await.unwrap();
+            let received = listener.stats().frame_rx.stream;
+            let mut subscription = wire::request(&listener, Op::Watch, b"(if count count missing)")
+                .await
+                .unwrap();
+            // An error-shaped sample needs lookahead. Wait for its bytes on this subscription's dedicated connection.
+            timeout(Duration::from_secs(2), async {
+                while listener.stats().frame_rx.stream == received {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            wire::once(&conn, Op::Eval, b"(begin (let count 2) true)")
+                .await
+                .unwrap();
+            for expected in [br#"(error "data")"#.as_slice(), b"2"] {
+                let frame = timeout(Duration::from_secs(2), wire::frame(&mut subscription))
                     .await
                     .unwrap()
-                    .unwrap(),
-                b"(final 3)\n"
-            );
-            let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-            tx.write_all(&[Op::Query as u8]).await.unwrap();
-            tx.write_all(b"missing\n").await.unwrap();
-            assert_eq!(
-                rx.read_to_end(256).await.unwrap(),
-                b"(error \"unbound symbol missing\")\n"
-            );
+                    .unwrap();
+                assert!(matches!(frame, wire::Frame::Sample(bytes) if bytes == expected));
+            }
+            wire::once(&conn, Op::Eval, b"(begin (let count false) true)")
+                .await
+                .unwrap();
+            let fault = timeout(Duration::from_secs(2), wire::frame(&mut subscription))
+                .await
+                .unwrap();
+            assert!(matches!(fault, Err(reason) if reason == "unbound symbol missing"));
+
+            for mode in [Op::Eval, Op::Query, Op::Watch] {
+                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+                tx.write_all(&[mode as u8]).await.unwrap();
+                tx.write_all(b"missing\n").await.unwrap();
+                assert_eq!(
+                    timeout(Duration::from_secs(2), rx.read_to_end(256))
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    b"(error \"unbound symbol missing\")\n"
+                );
+            }
+            for mode in [Op::Eval, Op::Query] {
+                let reason = wire::once(&conn, mode, br#"(("+") (1 2))"#)
+                    .await
+                    .unwrap_err();
+                assert!(reason.contains("expected a callable value"), "{reason}");
+            }
             kernel.shutdown().await.unwrap();
         })
         .await;
@@ -49,8 +133,6 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                     .unwrap();
             let external = Endpoint::bind(presets::N0).await.unwrap();
             let link = wire::connect(&external, kernel.addr()).await.unwrap();
-            let (queue, mut calls) = tokio::sync::mpsc::channel(4);
-            tokio::spawn(wire::accept_streams(link.clone(), queue));
             let bind = format!(
                 r#"(begin (let job (clave/external-mutation "{}" '("test"))) true)"#,
                 external.id()
@@ -65,34 +147,64 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
             wire::once(&conn, Op::Eval, b"(begin (let x (job 1)) true)")
                 .await
                 .unwrap();
-            let mut first = calls.recv().await.unwrap();
-            assert_eq!(first.body, br#"(("test") (1))"#);
-            let mut peek = wire::request(&conn, Op::Query, b"(peek x)").await.unwrap();
-            assert!(
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(3),
-                    wire::ping_control(first.control.as_mut().unwrap())
-                )
-                .await
-                .unwrap()
-                .unwrap()
+            let (mut first_reply, mut first_call) = link.accept_bi().await.unwrap();
+            let mut mode = [0];
+            first_call.read_exact(&mut mode).await.unwrap();
+            assert_eq!(mode, [128]);
+            let mut messages = BufReader::new(first_call).lines();
+            assert_eq!(
+                messages.next_line().await.unwrap().as_deref(),
+                Some(r#"(("test") (1))"#)
             );
-            wire::sample(&mut first.reply, b"7").await.unwrap();
+            let mut peek = wire::request(&conn, Op::Query, b"(peek x)").await.unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(3), messages.next_line())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .as_deref(),
+                Some("ping")
+            );
+            first_reply.write_all(b"(volatile 7)\n").await.unwrap();
             assert!(
                 matches!(wire::frame(&mut peek).await.unwrap(),wire::Frame::Done(v) if v==b"7")
             );
-            first.reply.finish().unwrap();
+            first_reply.finish().unwrap();
             let err = wire::once(&conn, Op::Eval, b"x").await.unwrap_err();
             assert!(err.contains("before a terminal reply"), "{err}");
             let mut next = wire::request(&conn, Op::Eval, b"(job 2)").await.unwrap();
-            let mut second = calls.recv().await.unwrap();
-            assert_eq!(second.op, Op::Eval);
-            assert_eq!(second.body, br#"(("test") (2))"#);
-            wire::finish(&mut second.reply, Ok(b"8".to_vec()))
-                .await
-                .unwrap();
+            let (mut second_reply, mut second_call) = link.accept_bi().await.unwrap();
+            second_call.read_exact(&mut mode).await.unwrap();
+            assert_eq!(mode, [128]);
+            let mut messages = BufReader::new(second_call).lines();
+            assert_eq!(
+                messages.next_line().await.unwrap().as_deref(),
+                Some(r#"(("test") (2))"#)
+            );
+            second_reply.write_all(b"(final 8)\n").await.unwrap();
+            second_reply.finish().unwrap();
             assert!(
                 matches!(wire::frame(&mut next).await.unwrap(),wire::Frame::Done(v) if v==b"8")
+            );
+            let query = format!(
+                r#"((clave/external-query "{}" '("test")) 3)"#,
+                external.id()
+            );
+            let mut result = wire::request(&conn, Op::Query, query.as_bytes())
+                .await
+                .unwrap();
+            let (mut third_reply, mut third_call) = link.accept_bi().await.unwrap();
+            third_call.read_exact(&mut mode).await.unwrap();
+            assert_eq!(mode, [136]);
+            let mut messages = BufReader::new(third_call).lines();
+            assert_eq!(
+                messages.next_line().await.unwrap().as_deref(),
+                Some(r#"(("test") (3))"#)
+            );
+            third_reply.write_all(b"(final 9)\n").await.unwrap();
+            third_reply.finish().unwrap();
+            assert!(
+                matches!(wire::frame(&mut result).await.unwrap(), wire::Frame::Done(v) if v == b"9")
             );
             kernel.shutdown().await.unwrap();
         })

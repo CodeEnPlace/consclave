@@ -25,14 +25,17 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
                 wire::once(&conn, Op::Eval, b"(peek (f))").await.unwrap(),
                 b"(f)"
             );
-            for (op, request) in [
-                (Op::Watch, "(f)"),
-                (Op::Query, "(f)"),
-                (Op::Query, "((\"f\") ())"),
-            ] {
-                let err = wire::once(&conn, op, request.as_bytes()).await.unwrap_err();
+            for op in [Op::Watch, Op::Query] {
+                let err = wire::once(&conn, op, b"(f)").await.unwrap_err();
                 assert!(err.contains("read-only"), "{op:?}: {err}");
             }
+            let (mut request, mut reply) = conn.open_bi().await.unwrap();
+            request.write_all(&[136]).await.unwrap();
+            request.write_all(b"((\"f\") ())\n").await.unwrap();
+            assert_eq!(
+                reply.read_to_end(256).await.unwrap(),
+                b"(error \"binding in read-only evaluation\")\n"
+            );
             kernel.shutdown().await.unwrap();
         })
         .await;

@@ -65,6 +65,29 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
             assert!(!failed.status.success());
             assert!(failed.stdout.is_empty());
             assert!(!failed.stderr.is_empty());
+            let fault = timeout(
+                Duration::from_secs(15),
+                client("subscription", "missing").output(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(fault.status.code(), Some(1));
+            assert!(fault.stdout.is_empty());
+            assert_eq!(fault.stderr, b"unbound symbol missing\n");
+
+            let literal = client("query", r#"'(error "data")"#)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                literal.status.success(),
+                "{}",
+                String::from_utf8_lossy(&literal.stderr)
+            );
+            assert_eq!(literal.stdout, b"(error \"data\")\n");
+            assert!(literal.stderr.is_empty());
+
             let query = client("query", "counter").output().await.unwrap();
             assert!(
                 query.status.success(),
