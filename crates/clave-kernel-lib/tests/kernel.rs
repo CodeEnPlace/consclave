@@ -13,7 +13,7 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
             let alice = Endpoint::bind(presets::N0).await.unwrap();
             let bob = Endpoint::bind(presets::N0).await.unwrap();
             let server = Endpoint::bind(presets::N0).await.unwrap();
-            let kernel = Kernel::start(server, dir.path(), None).await.unwrap();
+            let kernel = Kernel::start(server, dir.path()).await.unwrap();
             let a = wire::connect(&alice, kernel.addr()).await.unwrap();
             let b = wire::connect(&bob, kernel.addr()).await.unwrap();
             wire::once(&a, Op::Eval, b"(begin (let m {a 1 b 2}) (lock m a))")
@@ -29,10 +29,9 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
             );
             assert_eq!(wire::once(&a, Op::Eval, b"(get n 'b)").await.unwrap(), b"3");
             kernel.shutdown().await.unwrap();
-            let kernel =
-                Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path(), None)
-                    .await
-                    .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
             let b = wire::connect(&bob, kernel.addr()).await.unwrap();
             assert_eq!(
                 wire::once(&b, Op::Eval, b"(clave/locked-by n a)")
@@ -58,15 +57,13 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
             let admin = Endpoint::bind(presets::N0).await.unwrap();
             let owner = Endpoint::bind(presets::N0).await.unwrap();
             let stranger = Endpoint::bind(presets::N0).await.unwrap();
-            let kernel = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                dir.path(),
-                Some(admin.id()),
-            )
-            .await
-            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
             let a = wire::connect(&owner, kernel.addr()).await.unwrap();
             let b = wire::connect(&stranger, kernel.addr()).await.unwrap();
+            let registry = format!(r#"(let clave/admin-keys '("{}"))"#, admin.id());
+            wire::once(&a, Op::Eval, registry.as_bytes()).await.unwrap();
             assert_eq!(wire::once(&a, Op::Eval, b"answer").await.unwrap(), b"(42)");
             wire::once(
                 &a,
@@ -81,13 +78,9 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
             wire::once(&a, Op::Eval, b"(let m {a 7})").await.unwrap();
             assert!(wire::once(&b, Op::Eval, b"(let m {a 9})").await.is_err());
             kernel.shutdown().await.unwrap();
-            let kernel = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                dir.path(),
-                Some(admin.id()),
-            )
-            .await
-            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
             let a = wire::connect(&admin, kernel.addr()).await.unwrap();
             assert_eq!(wire::once(&a, Op::Eval, b"(g 3)").await.unwrap(), b"10");
             assert_eq!(wire::once(&a, Op::Eval, b"(g 3 0)").await.unwrap(), b"5");
@@ -95,6 +88,163 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
             let b = wire::connect(&stranger, kernel.addr()).await.unwrap();
             wire::once(&b, Op::Eval, b"(let m {a 9})").await.unwrap();
             kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registry_membership_governs_lock_overrides_across_restart() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let bootstrap = Endpoint::bind(presets::N0).await.unwrap();
+            let owner = Endpoint::bind(presets::N0).await.unwrap();
+            let delegate = Endpoint::bind(presets::N0).await.unwrap();
+            let server = Endpoint::bind(presets::N0).await.unwrap();
+            let kernel = Kernel::start(server, dir.path()).await.unwrap();
+            let admin = wire::connect(&bootstrap, kernel.addr()).await.unwrap();
+            let writer = wire::connect(&owner, kernel.addr()).await.unwrap();
+            let candidate = wire::connect(&delegate, kernel.addr()).await.unwrap();
+
+            wire::once(
+                &writer,
+                Op::Eval,
+                b"(begin (let box {count 1}) (lock box count))",
+            )
+            .await
+            .unwrap();
+            let replace = b"(let box {count 2})";
+            let locked = format!("key locked by {}", owner.id());
+            assert_eq!(
+                wire::once(&candidate, Op::Eval, replace).await.unwrap_err(),
+                locked
+            );
+
+            let duplicate = format!(r#"(let clave/admin-keys '("{0}" "{0}"))"#, bootstrap.id());
+            let mixed_case = format!(
+                r#"(let clave/admin-keys '("{}" "{}"))"#,
+                bootstrap.id(),
+                bootstrap.id().to_string().to_uppercase()
+            );
+            for invalid in [
+                "(let clave/admin-keys 1)",
+                r#"(let clave/admin-keys '("invalid"))"#,
+                &duplicate,
+                &mixed_case,
+            ] {
+                assert!(
+                    wire::once(&admin, Op::Eval, invalid.as_bytes())
+                        .await
+                        .is_err(),
+                    "{invalid}"
+                );
+            }
+            let both = format!(
+                r#"(let clave/admin-keys '("{}" "{}"))"#,
+                bootstrap.id(),
+                delegate.id()
+            );
+            let only_delegate = format!(r#"(let clave/admin-keys '("{}"))"#, delegate.id());
+            wire::once(&admin, Op::Eval, both.as_bytes()).await.unwrap();
+            wire::once(&candidate, Op::Eval, replace).await.unwrap();
+            wire::once(&candidate, Op::Eval, only_delegate.as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(
+                wire::once(&admin, Op::Query, b"(clave/locked-by clave/admin-keys)")
+                    .await
+                    .unwrap(),
+                format!(r#""{}""#, bootstrap.id()).as_bytes()
+            );
+            for conn in [&admin, &writer] {
+                assert!(wire::once(conn, Op::Eval, both.as_bytes()).await.is_err());
+            }
+            assert_eq!(
+                wire::once(&admin, Op::Eval, b"(let box {count 3})")
+                    .await
+                    .unwrap_err(),
+                locked
+            );
+            assert!(
+                wire::once(&candidate, Op::Eval, b"(unlock clave/admin-keys)")
+                    .await
+                    .is_err()
+            );
+            assert!(
+                wire::once(&candidate, Op::Eval, duplicate.as_bytes())
+                    .await
+                    .is_err()
+            );
+            kernel.shutdown().await.unwrap();
+
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let admin = wire::connect(&bootstrap, kernel.addr()).await.unwrap();
+            let candidate = wire::connect(&delegate, kernel.addr()).await.unwrap();
+            assert_eq!(
+                wire::once(&candidate, Op::Query, b"clave/admin-keys")
+                    .await
+                    .unwrap(),
+                format!(r#"("{}")"#, delegate.id()).into_bytes()
+            );
+            assert!(wire::once(&admin, Op::Eval, both.as_bytes()).await.is_err());
+            wire::once(&candidate, Op::Eval, b"(let box {count 4})")
+                .await
+                .unwrap();
+            assert_eq!(
+                wire::once(
+                    &candidate,
+                    Op::Eval,
+                    b"(begin (let clave/admin-keys '()) (let box {count 5}))"
+                )
+                .await
+                .unwrap_err(),
+                locked
+            );
+            assert_eq!(
+                wire::once(&candidate, Op::Query, b"(get box 'count)")
+                    .await
+                    .unwrap(),
+                b"4"
+            );
+            wire::once(&candidate, Op::Eval, b"(let clave/admin-keys '())")
+                .await
+                .unwrap();
+            assert!(
+                wire::once(&candidate, Op::Eval, both.as_bytes())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                wire::once(&candidate, Op::Eval, b"(unlock box count)")
+                    .await
+                    .unwrap_err(),
+                locked
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let server = Endpoint::bind(presets::N0).await.unwrap();
+            let old = format!(
+                r#"(restore-value ((list "{}") (map 'clave/admin-keys (ref 0))) (ref 1))"#,
+                server.id()
+            );
+            let state = dir.path().join("state.clave");
+            std::fs::write(&state, &old).unwrap();
+            let error = Kernel::start(server, dir.path())
+                .await
+                .err()
+                .expect("unlocked registry must reject startup");
+            assert!(error.contains("clave/admin-keys"), "{error}");
+            assert_eq!(std::fs::read_to_string(state).unwrap(), old);
         })
         .await;
 }

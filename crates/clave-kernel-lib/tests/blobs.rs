@@ -33,7 +33,6 @@ async fn file_transfer_streams_past_the_expression_frame_limit() {
             let kernel = Kernel::start(
                 Endpoint::bind(presets::N0).await.unwrap(),
                 &dir.path().join("kernel"),
-                None,
             )
             .await
             .unwrap();

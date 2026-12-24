@@ -24,7 +24,7 @@ fn protected_bindings_report_the_authority_failure() {
         std::slice::from_ref(&key),
         Authority {
             caller: Some(owner),
-            admin: None,
+            ..Authority::default()
         },
         true,
     )

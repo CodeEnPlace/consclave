@@ -15,10 +15,9 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
-            let kernel =
-                Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path(), None)
-                    .await
-                    .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             for (mode, form, result) in [
@@ -127,10 +126,9 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
-            let kernel =
-                Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path(), None)
-                    .await
-                    .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
             let external = Endpoint::bind(presets::N0).await.unwrap();
             let link = wire::connect(&external, kernel.addr()).await.unwrap();
             let bind = format!(
@@ -220,7 +218,6 @@ async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
             let secondary = Kernel::start(
                 Endpoint::bind(presets::N0).await.unwrap(),
                 &dirs.path().join("secondary"),
-                None,
             )
             .await
             .unwrap();
@@ -247,7 +244,7 @@ async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
                 .bind()
                 .await
                 .unwrap();
-            let primary = Kernel::start(endpoint, &dirs.path().join("primary"), None)
+            let primary = Kernel::start(endpoint, &dirs.path().join("primary"))
                 .await
                 .unwrap();
             let local = wire::connect(&client, primary.addr()).await.unwrap();

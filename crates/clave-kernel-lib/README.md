@@ -25,7 +25,11 @@ cargo run -p clave-kernel-lib --example echo -- PEER ./echo.key
 cargo run -p clave-kernel-bin -- eval PEER '(echo 42 "hello")'
 ```
 
-The reply is `(42 "hello")`. Use `--identity FILE` to keep a client's key across runs. The server keeps its own identity in `identity.key`. Set the admin explicitly with `serve DIRECTORY --admin PUBLIC_KEY`. Ctrl-C flushes the current root and closes the endpoint.
+The reply is `(42 "hello")`. Use `--identity FILE` to keep a client's key across runs. The server keeps its own identity in `identity.key`. Ctrl-C flushes the current root and closes the endpoint.
+
+Administrators are the public keys in the global `clave/admin-keys` list. To initialize it, send a mutation such as `(let clave/admin-keys '("PUBLIC_KEY_HEX"))`, replacing the placeholder with a full iroh public key. The first authenticated caller to bind it creates its lock. Members can override ordinary locks and replace the registry with a list of distinct hex public keys. Removing a key revokes its membership immediately. An empty list freezes registry updates. The original writer remains visible through `clave/locked-by`; registry edits require current membership.
+
+Snapshots persist the registry and its lock. A saved root without the registry starts with no administrators. If an older snapshot has an unlocked binding named `clave/admin-keys`, startup rejects it. Rename that binding in the offline snapshot before initializing the registry.
 
 The kernel starts with arithmetic, comparison, list, object, source-text and external-constructor natives. See the [binding table](src/natives.rs) and the [language definition](../clave-lang/README.md). A common way to install a function is `(begin (let f (fn (x) (+ x 1))) 'ok)`. This returns a plain acknowledgement. A normal evaluation publishes bindings before waiting for the final external sample. If a suspended writer observes a concurrent root change, its commit fails and its effects are never automatically replayed.
 

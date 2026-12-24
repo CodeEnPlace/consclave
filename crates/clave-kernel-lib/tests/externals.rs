@@ -20,13 +20,9 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
             let image = b"binary\0image";
             let hash = blobs.put(image).unwrap();
             let handle = format!("#blob:{:016x}", u64::from_be_bytes(hash));
-            let kernel = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                state.path(),
-                None,
-            )
-            .await
-            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path())
+                .await
+                .unwrap();
             let external = Endpoint::bind(presets::N0).await.unwrap();
             let provider = wire::connect(&external, kernel.addr()).await.unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();

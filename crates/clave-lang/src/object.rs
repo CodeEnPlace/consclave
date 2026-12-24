@@ -11,12 +11,12 @@ pub struct Object {
 #[derive(Clone, Copy, Default)]
 pub struct Authority {
     pub caller: Option<PublicKey>,
-    pub admin: Option<PublicKey>,
+    pub is_admin: bool,
 }
 
 impl Authority {
     pub fn permits(self, owner: PublicKey) -> bool {
-        self.caller == Some(owner) || self.caller.is_some() && self.caller == self.admin
+        self.caller.is_some() && (self.caller == Some(owner) || self.is_admin)
     }
 }
 

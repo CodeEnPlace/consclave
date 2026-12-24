@@ -20,7 +20,7 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 | `(apply f arg... tail)` | Append the elements of the final list to the arguments and invoke the callable. |
 | `(eval form)` | Explicitly evaluate the resulting form with the caller’s authority. An external returning source returns data until the caller takes this step. |
 | `(peek form)` | Observe current samples. At the first reached impure callable or binding/lock change, return its original call as data and leave that peek. Operands stay unevaluated. A newly started query waits for its first sample. |
-| `(lock m key)`, `(unlock m key)` | Walk literal object keys from the root. A lock belongs to its entry and follows persistent copies. The owner or admin may change it. |
+| `(lock m key)`, `(unlock m key)` | Walk literal object keys from the root. A lock belongs to its entry and follows persistent copies. The owner or a current member of the global `clave/admin-keys` registry may change an ordinary lock. |
 | `(clave/locked-by m key)` | Return the protecting public key as a hex string, or `false`. |
 
 `clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections and captured locals. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. A settled call counts as plain when its terminal value is plain. A preview or terminal fault does not. These forms inspect without invoking the operand.

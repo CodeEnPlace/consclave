@@ -21,11 +21,7 @@ pub struct Kernel {
 }
 impl Kernel {
     /// Start inside a Tokio LocalSet. Root publication stays on its owning thread; reads use snapshot workers.
-    pub async fn start(
-        endpoint: Endpoint,
-        dir: &Path,
-        admin: Option<PublicKey>,
-    ) -> Result<Self, String> {
+    pub async fn start(endpoint: Endpoint, dir: &Path) -> Result<Self, String> {
         let (storage, root) = Storage::open(dir)?;
         let (rt_tx, _) = watch::channel(0);
         let runtime = Rc::new(Runtime {
@@ -45,8 +41,7 @@ impl Kernel {
         let (stop, rx) = oneshot::channel();
         let workers = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
         let interpreter = Interpreter::new(root, workers).map_err(message)?;
-        let worker =
-            tokio::task::spawn_local(serve(runtime, interpreter, storage, admin, incoming, rx));
+        let worker = tokio::task::spawn_local(serve(runtime, interpreter, storage, incoming, rx));
         Ok(Self {
             router,
             stop,
@@ -71,7 +66,6 @@ pub(crate) struct State {
     rt: Rc<Runtime>,
     interpreter: RefCell<Interpreter>,
     dispatch: mpsc::Sender<Dispatch>,
-    admin: Option<PublicKey>,
 }
 impl State {
     fn scope(&self, peer: PublicKey, inspect: bool) -> Scope {
@@ -79,7 +73,7 @@ impl State {
             globals: self.interpreter.borrow().root().clone(),
             authority: Authority {
                 caller: Some(peer),
-                admin: self.admin,
+                ..Default::default()
             },
             inspect,
             host: Some(std::sync::Arc::new(Calls {
@@ -292,7 +286,6 @@ async fn serve(
     rt: Rc<Runtime>,
     interpreter: Interpreter,
     storage: Storage,
-    admin: Option<PublicKey>,
     mut incoming: mpsc::Receiver<Request>,
     mut stop: oneshot::Receiver<()>,
 ) -> Result<(), String> {
@@ -301,7 +294,6 @@ async fn serve(
         rt: rt.clone(),
         interpreter: RefCell::new(interpreter),
         dispatch,
-        admin,
     });
     rt.local
         .set(Rc::downgrade(&state))

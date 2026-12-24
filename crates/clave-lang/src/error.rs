@@ -19,6 +19,10 @@ pub enum Error {
     Locked(PublicKey),
     #[error("replacement removes locked entry")]
     RemovesLockedEntry,
+    #[error("only a current clave/admin-keys member can change the registry")]
+    AdminMembershipRequired,
+    #[error("clave/admin-keys must stay locked")]
+    AdminRegistryLocked,
     #[error("missing caller identity")]
     MissingIdentity,
     #[error("missing key")]

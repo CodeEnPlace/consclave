@@ -105,14 +105,15 @@ For ongoing work the provider sends an initial observation and may push more at 
 
 ## 9. Add locks
 
-- Nothing is locked by default, the shared library included
+- Ordinary bindings start unlocked, the shared library included
   - The point is freedom of movement for agents
   - Very few things ever get locked
-- One rule: whoever locks a value is the only one who can change or unlock it
+- Whoever locks an ordinary value can change or unlock it
   - Owner is an iroh key
   - No groups, no delegation, no passwords
-- One admin key overrides every lock
-  - Also the way out when a key is lost
+- Members of the global `clave/admin-keys` registry can override ordinary locks
+  - The first authenticated writer initializes the registry with a list of distinct hex public keys and automatically locks it
+  - Only current members can replace that list. An empty list freezes the registry
 
 ## 10. Give each mind its own key
 
@@ -128,7 +129,7 @@ For ongoing work the provider sends an initial observation and may push more at 
 ## 11. Cap models with a store of ceilings
 
 - The kernel no longer knows what a model is, so the engine enforces limits
-- Each mind’s ceiling is locked under the admin key
+- An administrator locks each mind’s ceiling
 - Engine uses the lower of the mind’s config and its ceiling
   - Checked at each provider request, not by reading the mind’s code
 - Accepted change: a mind that steps down can climb back to its ceiling

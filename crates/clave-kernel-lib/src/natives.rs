@@ -91,7 +91,7 @@ native!(assoc, object_args, |scope, args| {
         ));
     };
     let mut o = o.clone();
-    o.set(key.clone(), v.clone(), scope.authority)?;
+    o.set(key.clone(), v.clone(), scope.effective_authority())?;
     Ok(Value::Map(o))
 });
 native!(cons, unchanged, |_scope, args| {

@@ -102,7 +102,7 @@ pub(crate) fn expression<'a>(
                                     Error::ReadOnly("lock change in read-only evaluation").into()
                                 );
                             }
-                            scope.globals.lock(path, scope.authority, tag == "lock")?;
+                            scope.lock_global(path, tag == "lock")?;
                             return Ok(Value::sym("true"));
                         }
                         ("eval", [code]) => {

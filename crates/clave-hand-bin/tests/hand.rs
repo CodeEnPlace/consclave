@@ -18,13 +18,9 @@ async fn hand_registers_one_callable_and_serves_metadata() {
             let state = tempfile::tempdir().unwrap();
             let directory = tempfile::tempdir().unwrap();
             let identity = directory.path().join("hand.key");
-            let kernel = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                state.path(),
-                None,
-            )
-            .await
-            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path())
+                .await
+                .unwrap();
             let addr = kernel.addr();
             let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
             let client = Endpoint::bind(presets::N0).await.unwrap();
@@ -87,13 +83,9 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
             let state = tempfile::tempdir().unwrap();
             let work = tempfile::tempdir().unwrap();
             std::fs::write(work.path().join("quoted file"), "file data").unwrap();
-            let kernel = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                state.path(),
-                None,
-            )
-            .await
-            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path())
+                .await
+                .unwrap();
             let addr = kernel.addr();
             let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
             let client = Endpoint::bind(presets::N0).await.unwrap();

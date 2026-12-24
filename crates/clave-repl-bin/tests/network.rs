@@ -15,7 +15,7 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
             let directory = tempfile::tempdir().unwrap();
             let identity = directory.path().join("alice.key");
             let server = Endpoint::bind(presets::N0).await.unwrap();
-            let kernel = Kernel::start(server, directory.path(), None).await.unwrap();
+            let kernel = Kernel::start(server, directory.path()).await.unwrap();
             let addr = kernel.addr();
             let peer = format!(
                 "{}@{}",

@@ -11,7 +11,7 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
             let server = Endpoint::bind(presets::N0).await.unwrap();
-            let kernel = Kernel::start(server, dir.path(), None).await.unwrap();
+            let kernel = Kernel::start(server, dir.path()).await.unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             wire::once(
@@ -47,7 +47,7 @@ async fn query_returns_one_result_and_cannot_publish_bindings() {
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
             let server = Endpoint::bind(presets::N0).await.unwrap();
-            let kernel = Kernel::start(server, dir.path(), None).await.unwrap();
+            let kernel = Kernel::start(server, dir.path()).await.unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             wire::once(&conn, Op::Eval, b"(let count 7)").await.unwrap();

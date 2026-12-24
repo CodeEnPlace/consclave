@@ -34,6 +34,7 @@ impl Storage {
             Err(e) if e.kind() == io::ErrorKind::NotFound => natives::initial(),
             Err(e) => return Err(message(e)),
         };
+        root.validate_admin_keys().map_err(message)?;
         Ok((
             Self {
                 dir: dir.into(),

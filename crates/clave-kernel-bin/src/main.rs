@@ -3,7 +3,7 @@ use clave_kernel_lib::{
     Kernel, key,
     wire::{self, Frame, Op, message},
 };
-use iroh::{Endpoint, PublicKey, endpoint::presets};
+use iroh::{Endpoint, endpoint::presets};
 use std::{
     fs,
     io::{self, Write},
@@ -22,8 +22,6 @@ struct Cli {
 enum Command {
     Serve {
         directory: PathBuf,
-        #[arg(long)]
-        admin: Option<PublicKey>,
     },
     Eval {
         peer: String,
@@ -46,7 +44,7 @@ enum Command {
 
 async fn run(cli: Cli) -> Result<(), String> {
     let identity = match &cli.command {
-        Command::Serve { directory, .. } => {
+        Command::Serve { directory } => {
             fs::create_dir_all(directory).map_err(message)?;
             Some(
                 cli.identity
@@ -61,8 +59,8 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
     let endpoint = builder.bind().await.map_err(message)?;
     let (peer, op, body) = match cli.command {
-        Command::Serve { directory, admin } => {
-            let mut kernel = Kernel::start(endpoint, &directory, admin).await?;
+        Command::Serve { directory } => {
+            let mut kernel = Kernel::start(endpoint, &directory).await?;
             let addr = kernel.addr();
             let id = addr.id;
             match addr.ip_addrs().next() {
