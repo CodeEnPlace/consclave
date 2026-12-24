@@ -3,7 +3,7 @@ use crate::{
     Error, Outcome, Scope, Value,
     function::{function, validate},
 };
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{FutureExt, future::BoxFuture};
 use im::{OrdMap, Vector};
 
 pub(crate) fn name(form: &Value) -> Result<&str, Error> {
@@ -13,12 +13,12 @@ pub(crate) fn name(form: &Value) -> Result<&str, Error> {
     }
 }
 
-pub fn evaluate<'a>(mut scope: Scope, form: &'a Value) -> LocalBoxFuture<'a, Outcome> {
+pub fn evaluate<'a>(mut scope: Scope, form: &'a Value) -> BoxFuture<'a, Outcome> {
     async move {
         let result = expression(&mut scope, form, 0).await?;
         Ok((scope, result))
     }
-    .boxed_local()
+    .boxed()
 }
 
 /// Evaluate against a persistent snapshot. Reaching a mutation aborts the read.
@@ -32,7 +32,7 @@ pub(crate) fn expression<'a>(
     scope: &'a mut Scope,
     form: &'a Value,
     depth: usize,
-) -> LocalBoxFuture<'a, Result<Value, Error>> {
+) -> BoxFuture<'a, Result<Value, Error>> {
     async move {
         if depth >= 128 {
             return Err(Error::NestingLimit);
@@ -175,7 +175,7 @@ pub(crate) fn expression<'a>(
             _ => Ok(form.clone()),
         }
     }
-    .boxed_local()
+    .boxed()
 }
 
 async fn arguments(scope: &mut Scope, forms: &[Value], depth: usize) -> Result<Vec<Value>, Error> {
@@ -258,7 +258,7 @@ async fn invoke(
     }
 }
 
-pub fn force(value: Value, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>> {
+pub fn force(value: Value, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
     async move {
         match value {
             Value::Volatile(call) => call.read(preview).await,
@@ -282,5 +282,5 @@ pub fn force(value: Value, preview: bool) -> LocalBoxFuture<'static, Result<Valu
             v => Ok(v),
         }
     }
-    .boxed_local()
+    .boxed()
 }

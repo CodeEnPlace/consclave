@@ -1,7 +1,7 @@
 //! A call reads captured locals first and current globals second.
 use crate::{Error, Value};
 use im::OrdMap;
-use std::rc::Rc;
+use std::sync::Arc;
 pub type Bindings = OrdMap<String, Value>;
 #[derive(Clone, Default)]
 pub struct Scope {
@@ -10,10 +10,10 @@ pub struct Scope {
     pub locals: Bindings,
     pub local_frame: bool,
     pub inspect: bool,
-    pub host: Option<Rc<dyn Host>>,
+    pub host: Option<Arc<dyn Host>>,
 }
 
-pub trait Host {
+pub trait Host: Send + Sync {
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
     fn pure_native(&self, name: &str) -> bool;
 }

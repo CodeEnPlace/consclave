@@ -1,17 +1,17 @@
 //! The kernel's initial bindings. All native functions here operate on their arguments only.
 use clave_lang::{Error, NativeFn, Object, Outcome, Scope, Value};
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{FutureExt, future::BoxFuture};
 use std::cmp::Ordering;
 
 macro_rules! native {
     ($name:ident, $prepare:ident, |$s:ident,$args:ident| $body:block) => {
-        fn $name(scope: Scope, args: Vec<Value>) -> LocalBoxFuture<'static, Outcome> {
+        fn $name(scope: Scope, args: Vec<Value>) -> BoxFuture<'static, Outcome> {
             fn run($s: &Scope, $args: Vec<Value>) -> Result<Value, Error> $body
             async move {
                 let args=$prepare(args,scope.inspect).await?;
                 let result=run(&scope,args)?;
                 Ok((scope,result))
-            }.boxed_local()
+            }.boxed()
         }
     };
 }

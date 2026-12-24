@@ -1,20 +1,20 @@
 use crate::{Bindings, Scope};
-use futures::future::LocalBoxFuture;
+use futures::future::BoxFuture;
 use im::Vector;
 pub use iroh_base::PublicKey;
 use ordered_float::OrderedFloat;
-use std::{cmp::Ordering, fmt, rc::Rc};
+use std::{cmp::Ordering, fmt, sync::Arc};
 
 use crate::Error;
 pub type Outcome = Result<(Scope, Value), Error>;
-pub type NativeFn = fn(Scope, Vec<Value>) -> LocalBoxFuture<'static, Outcome>;
+pub type NativeFn = fn(Scope, Vec<Value>) -> BoxFuture<'static, Outcome>;
 
 /// The kernel owns the sample stream. Cloning a value observes the same call.
-pub trait Pending {
+pub trait Pending: Send + Sync {
     fn id(&self) -> u64;
     fn sample(&self) -> Result<Option<Value>, Error>;
     fn finished(&self) -> bool;
-    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>>;
+    fn read(&self, preview: bool) -> BoxFuture<'static, Result<Value, Error>>;
 }
 
 #[derive(Clone)]
@@ -35,7 +35,7 @@ pub enum Value {
         captures: Bindings,
         is_macro: bool,
     },
-    Volatile(Rc<dyn Pending>),
+    Volatile(Arc<dyn Pending>),
 }
 
 impl Value {

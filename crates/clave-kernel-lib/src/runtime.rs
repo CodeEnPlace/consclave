@@ -5,6 +5,7 @@ use crate::{
 };
 use clave_lang::{Host, PublicKey, Value, print, read};
 use iroh::{Endpoint, endpoint::Connection};
+use std::sync::Mutex;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -12,7 +13,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
 };
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 pub(crate) struct Runtime {
     pub endpoint: Endpoint,
@@ -113,10 +114,20 @@ impl Runtime {
     }
 }
 
+pub(crate) struct Dispatch {
+    peer: PublicKey,
+    query: bool,
+    caller: PublicKey,
+    request: String,
+    tx: watch::Sender<Sample>,
+}
+
+type QueryCache = Mutex<BTreeMap<(Value, String), Value>>;
+
 pub struct Calls {
-    pub runtime: Rc<Runtime>,
+    pub dispatch: mpsc::Sender<Dispatch>,
     pub caller: PublicKey,
-    pub query_cache: Option<RefCell<BTreeMap<(Value, String), Value>>>,
+    pub query_cache: Option<QueryCache>,
 }
 
 use clave_lang::Error;
@@ -135,21 +146,41 @@ impl Host for Calls {
             Value::list(args),
         ]));
         let key = (external.clone(), request.clone());
-        if let Some(cache) = &self.query_cache
-            && let Some(v) = cache.borrow().get(&key)
-        {
-            return Ok(v.clone());
+        let mut cache = self.query_cache.as_ref().map(|c| c.lock().unwrap());
+        if let Some(value) = cache.as_ref().and_then(|c| c.get(&key)) {
+            return Ok(value.clone());
         }
         let (tx, value) = Call::channel();
-        if let Some(cache) = &self.query_cache {
-            cache.borrow_mut().insert(key, value.clone());
-        }
         let query = matches!(external, Value::ExternalQuery(..));
         let caller = self.caller;
-        let rt = self.runtime.clone();
-        let mut calls = self.runtime.calls.borrow_mut();
+        self.dispatch
+            .try_send(Dispatch {
+                peer,
+                query,
+                caller,
+                request,
+                tx,
+            })
+            .map_err(|e| Error::Host(message(e)))?;
+        if let Some(cache) = cache.as_mut() {
+            cache.insert(key, value.clone());
+        }
+        Ok(value)
+    }
+}
+impl Runtime {
+    pub fn dispatch(self: &Rc<Self>, call: Dispatch) -> Result<(), String> {
+        let Dispatch {
+            peer,
+            query,
+            caller,
+            request,
+            tx,
+        } = call;
+        let rt = self.clone();
+        let mut calls = self.calls.borrow_mut();
         while let Some(ended) = calls.try_join_next() {
-            ended.map_err(|e| Error::Host(message(e)))?;
+            ended.map_err(message)?;
         }
         calls.spawn_local(async move {
             let exchange = async {
@@ -192,6 +223,6 @@ impl Host for Calls {
             tx.send_replace(Sample::Done(result));
             rt.signal();
         });
-        Ok(value)
+        Ok(())
     }
 }

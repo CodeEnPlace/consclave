@@ -1,10 +1,12 @@
 use crate::{
     BlobStore,
-    runtime::{Calls, Runtime},
+    runtime::{Calls, Dispatch, Runtime},
     storage::Storage,
     wire::{self, Op, Request, message},
 };
-use clave_lang::{Authority, Error, Object, PublicKey, Scope, Value, evaluate, force, print, read};
+use clave_lang::{
+    Authority, Error, Interpreter, Object, PublicKey, Scope, Value, evaluate, force, print, read,
+};
 use iroh::{Endpoint, EndpointAddr, protocol::Router};
 use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
 use tokio::{
@@ -18,7 +20,7 @@ pub struct Kernel {
     worker: JoinHandle<Result<(), String>>,
 }
 impl Kernel {
-    /// Start inside a Tokio LocalSet. All Lisp state runs on its owning thread.
+    /// Start inside a Tokio LocalSet. Root publication stays on its owning thread; reads use snapshot workers.
     pub async fn start(
         endpoint: Endpoint,
         dir: &Path,
@@ -40,7 +42,10 @@ impl Kernel {
             .accept(wire::ALPN, wire::Protocol(queue))
             .spawn();
         let (stop, rx) = oneshot::channel();
-        let worker = tokio::task::spawn_local(serve(runtime, root, storage, admin, incoming, rx));
+        let workers = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
+        let interpreter = Interpreter::new(root, workers).map_err(message)?;
+        let worker =
+            tokio::task::spawn_local(serve(runtime, interpreter, storage, admin, incoming, rx));
         Ok(Self {
             router,
             stop,
@@ -63,20 +68,21 @@ impl Kernel {
 
 pub(crate) struct State {
     rt: Rc<Runtime>,
-    root: RefCell<Object>,
+    interpreter: RefCell<Interpreter>,
+    dispatch: mpsc::Sender<Dispatch>,
     admin: Option<PublicKey>,
 }
 impl State {
     fn scope(&self, peer: PublicKey, inspect: bool) -> Scope {
         Scope {
-            globals: self.root.borrow().clone(),
+            globals: self.interpreter.borrow().root().clone(),
             authority: Authority {
                 caller: Some(peer),
                 admin: self.admin,
             },
             inspect,
-            host: Some(Rc::new(Calls {
-                runtime: self.rt.clone(),
+            host: Some(std::sync::Arc::new(Calls {
+                dispatch: self.dispatch.clone(),
                 caller: peer,
                 query_cache: inspect.then(Default::default),
             })),
@@ -84,14 +90,14 @@ impl State {
         }
     }
     fn publish(&self, root: Object) {
-        if *self.root.borrow() != root {
-            self.root.replace(root);
+        if self.interpreter.borrow().root() != &root {
+            self.interpreter.borrow_mut().publish(root);
             self.rt.signal();
         }
     }
     fn commit(&self, before: &Object, after: Object) -> Result<(), Error> {
         if before != &after {
-            if &*self.root.borrow() != before {
+            if self.interpreter.borrow().root() != before {
                 return Err(Error::ConcurrentModification);
             }
             self.publish(after);
@@ -130,6 +136,14 @@ impl State {
         let quote = |v| Value::list([Value::sym("quote"), v]);
         let form =
             Value::list(std::iter::once(quote(target)).chain(args.iter().cloned().map(quote)));
+        if query {
+            let read = self.interpreter.borrow().read(scope, form, false);
+            let result = read.await?;
+            if !result.is_plain() {
+                return Err(Error::TypeMismatch("external result must be plain"));
+            }
+            return Ok(result);
+        }
         let before = scope.globals.clone();
         let (next, result) = evaluate(scope, &form).await?;
         self.commit(&before, next.globals)?;
@@ -212,13 +226,13 @@ impl State {
                         let mut previous = None;
                         loop {
                             updates.borrow_and_update();
-                            if scope.globals != *self.root.borrow() {
+                            if &scope.globals != self.interpreter.borrow().root() {
                                 scope = self.scope(peer, true);
                             }
-                            let evaluate_sample = async {
-                                let (_, v) = evaluate(scope.clone(), &form).await?;
-                                force(v, true).await
-                            };
+                            let evaluate_sample =
+                                self.interpreter
+                                    .borrow()
+                                    .read(scope.clone(), form.clone(), true);
                             let value = tokio::select! {
                                 v=evaluate_sample=>v?,
                                 _=r.reply.stopped()=>return Ok(Vec::new()),
@@ -235,6 +249,10 @@ impl State {
                     Op::Eval => {
                         let inspect = matches!(&form,Value::List(xs) if xs.front()==Some(&Value::sym("peek")));
                         let scope = self.scope(peer, inspect);
+                        if inspect {
+                            let read = self.interpreter.borrow().read(scope, form, true);
+                            return plain(read.await?);
+                        }
                         let before = scope.globals.clone();
                         let (next, v) = evaluate(scope, &form).await?;
                         wire_result(&v)?;
@@ -271,15 +289,17 @@ fn plain(v: Value) -> Result<Vec<u8>, String> {
 
 async fn serve(
     rt: Rc<Runtime>,
-    root: Object,
+    interpreter: Interpreter,
     storage: Storage,
     admin: Option<PublicKey>,
     mut incoming: mpsc::Receiver<Request>,
     mut stop: oneshot::Receiver<()>,
 ) -> Result<(), String> {
+    let (dispatch, mut dispatches) = mpsc::channel(256);
     let state = Rc::new(State {
         rt: rt.clone(),
-        root: RefCell::new(root),
+        interpreter: RefCell::new(interpreter),
+        dispatch,
         admin,
     });
     rt.local
@@ -294,10 +314,11 @@ async fn serve(
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            Some(call)=dispatches.recv()=>rt.dispatch(call)?,
             _ = ticks.tick(), if flush.is_none() => {
                 let stamp=(*rt.changed.borrow(),Storage::hour().map_err(message)?);
                 if saved!=Some(stamp) {
-                    let root=state.root.borrow().clone();
+                    let root=state.interpreter.borrow().root().clone();
                     let storage=storage.clone();
                     flush=Some(tokio::task::spawn_local(async move { storage.write(&root).await }));
                     saved=Some(stamp);
@@ -322,6 +343,6 @@ async fn serve(
     if let Some(active) = flush {
         active.await.map_err(message)??;
     }
-    let root = state.root.borrow().clone();
+    let root = state.interpreter.borrow().root().clone();
     storage.write(&root).await
 }

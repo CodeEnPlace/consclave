@@ -32,3 +32,7 @@ The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(assoc m 'b 3)
 ## Read the implementation
 
 Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. [Evaluation](src/eval.rs) defines the special forms and call dispatch. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Inspection](src/inspect.rs) computes effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
+
+## Concurrent evaluation
+
+An `Interpreter` owns the published root on its creating thread. The writer evaluates changes and publishes a new persistent object. `Interpreter::read` captures the current root and runs read-only evaluation on a worker pool. Existing reads keep their captured bindings while new reads see the latest publication. Pending externals still share their live sample stream. Drop a read handle to cancel a suspended read.

@@ -1,7 +1,7 @@
 use clave_lang::{Error, Pending, Value};
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{FutureExt, future::BoxFuture};
 use std::{
-    rc::Rc,
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
 use tokio::sync::watch;
@@ -22,7 +22,7 @@ impl Call {
         let (tx, rx) = watch::channel(Sample::Waiting);
         (
             tx,
-            Value::Volatile(Rc::new(Self {
+            Value::Volatile(Arc::new(Self {
                 id: NEXT.fetch_add(1, Ordering::Relaxed),
                 rx,
             })),
@@ -48,7 +48,7 @@ impl Pending for Call {
     fn finished(&self) -> bool {
         matches!(*self.rx.borrow(), Sample::Done(_))
     }
-    fn read(&self, preview: bool) -> LocalBoxFuture<'static, Result<Value, Error>> {
+    fn read(&self, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
         let mut rx = self.rx.clone();
         async move {
             loop {
@@ -62,6 +62,6 @@ impl Pending for Call {
                     .map_err(|_| Error::Host("external disconnected".into()))?;
             }
         }
-        .boxed_local()
+        .boxed()
     }
 }

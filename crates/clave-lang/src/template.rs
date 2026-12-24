@@ -1,6 +1,6 @@
 //! Quasiquote preserves data and evaluates each unquote at its matching nesting level.
 use crate::{Error, Scope, Value, eval::expression};
-use futures::{FutureExt, future::LocalBoxFuture};
+use futures::{FutureExt, future::BoxFuture};
 use im::Vector;
 
 fn operator(v: &Value) -> Option<&str> {
@@ -21,7 +21,7 @@ pub(crate) fn expand<'a>(
     v: &'a Value,
     level: usize,
     depth: usize,
-) -> LocalBoxFuture<'a, Result<Value, Error>> {
+) -> BoxFuture<'a, Result<Value, Error>> {
     async move {
         if depth >= 128 {
             return Err(Error::NestingLimit);
@@ -77,5 +77,5 @@ pub(crate) fn expand<'a>(
             _ => Ok(v.clone()),
         }
     }
-    .boxed_local()
+    .boxed()
 }

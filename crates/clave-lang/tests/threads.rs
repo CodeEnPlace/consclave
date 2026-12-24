@@ -1,0 +1,75 @@
+use clave_lang::{Error, Host, Interpreter, Scope, Value, evaluate, read};
+use futures::{FutureExt, executor::block_on, future::BoxFuture};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, OnceLock, mpsc},
+    thread,
+    time::Duration,
+};
+
+type Arrival = mpsc::Sender<(thread::ThreadId, mpsc::Sender<()>)>;
+static ARRIVAL: OnceLock<Arrival> = OnceLock::new();
+const DEADLINE: Duration = Duration::from_secs(5);
+
+fn identify(scope: Scope, _: Vec<Value>) -> BoxFuture<'static, clave_lang::Outcome> {
+    async move {
+        let (release, wait) = mpsc::channel();
+        ARRIVAL
+            .get()
+            .unwrap()
+            .send((thread::current().id(), release))
+            .unwrap();
+        wait.recv_timeout(DEADLINE).unwrap();
+        let value = scope.lookup("x").unwrap().clone();
+        Ok((scope, value))
+    }
+    .boxed()
+}
+
+struct ThreadProbe;
+impl Host for ThreadProbe {
+    fn pure_native(&self, name: &str) -> bool {
+        name == "identify"
+    }
+    fn call(&self, _: &Value, _: Vec<Value>) -> Result<Value, Error> {
+        Err(Error::NoHost)
+    }
+}
+
+#[test]
+fn readers_use_distinct_threads_and_keep_their_snapshot_across_publication() {
+    let mut scope = Scope {
+        host: Some(Arc::new(ThreadProbe)),
+        ..Scope::default()
+    };
+    scope.bind_global("x", Value::num(1.)).unwrap();
+    scope
+        .bind_global("identify", Value::Native("identify".into(), identify))
+        .unwrap();
+    let mut interpreter =
+        Interpreter::new(scope.globals.clone(), NonZeroUsize::new(2).unwrap()).unwrap();
+    let (tx, arrivals) = mpsc::channel();
+    ARRIVAL.set(tx).unwrap();
+    let form = read("(identify)").unwrap();
+    let first = interpreter.read(scope.clone(), form.clone(), true);
+    let second = interpreter.read(scope.clone(), form, true);
+    let (a, release_a) = arrivals.recv_timeout(DEADLINE).unwrap();
+    let (b, release_b) = arrivals.recv_timeout(DEADLINE).unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, thread::current().id());
+    assert_ne!(b, thread::current().id());
+    let (next, _) = block_on(evaluate(scope.clone(), &read("(let x 2)").unwrap())).unwrap();
+    interpreter.publish(next.globals);
+    release_a.send(()).unwrap();
+    release_b.send(()).unwrap();
+    assert_eq!(block_on(first).unwrap(), Value::num(1.));
+    assert_eq!(block_on(second).unwrap(), Value::num(1.));
+    assert_eq!(
+        block_on(interpreter.read(scope.clone(), Value::sym("x"), true)).unwrap(),
+        Value::num(2.)
+    );
+    assert!(matches!(
+        block_on(interpreter.read(scope, read("(let x 3)").unwrap(), true)),
+        Err(Error::ReadOnly(_))
+    ));
+}
