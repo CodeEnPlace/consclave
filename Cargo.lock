@@ -449,10 +449,23 @@ version = "0.1.0"
 [[package]]
 name = "clave-repl-bin"
 version = "0.1.0"
+dependencies = [
+ "clap",
+ "clave-kernel-lib",
+ "clave-repl-lib",
+ "iroh",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "clave-repl-lib"
 version = "0.1.0"
+dependencies = [
+ "clap",
+ "clave-kernel-lib",
+ "iroh",
+]
 
 [[package]]
 name = "clave-tui-bin"

@@ -2,3 +2,8 @@
 name = "clave-repl-lib"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+clave-kernel-lib = { path = "../clave-kernel-lib" }
+clap = { version = "4", features = ["derive"] }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
