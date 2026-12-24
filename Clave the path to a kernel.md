@@ -52,7 +52,9 @@ Every connected client may invoke a registered hand. Iroh authenticates the conn
 (peek job)
 ```
 
-Each invocation opens its own bidirectional iroh stream. A single initial byte distinguishes mutation, query, or subscription. Subsequent control messages are UTF-8 S-expressions, one printed form per line. The reverse call opens with the path and arguments, for example `(("hand") (version))`. The hand may reply immediately with `(final 1)`.
+A client mutation or query receives one reply, `(ok value)` on success or `(error payload)` on failure. A subscription receives the initial value and each changed value as a bare S-expression on its own line. A literal `(error payload)` sample leaves the stream open. On failure, the kernel sends `(error payload)` followed by FIN. A client may defer an error-shaped sample until the next form confirms it was data or FIN identifies it as a fault.
+
+Each external invocation opens its own bidirectional iroh stream. The control ALPN is `clave-kernel/3`. The initial byte selects the operation. Client requests use 0 for mutation, 1 for subscription and 8 for query. External invocations have two modes, 128 for mutation and 136 for query. Subsequent control messages are UTF-8 S-expressions, one printed form per line. The reverse call opens with the path and arguments, for example `(("hand") (version))`. The hand may reply immediately with `(final 1)`.
 
 For ongoing work the provider sends an initial observation and may push more at any time. The kernel may send the symbol `ping` to suggest a fresh sample. It neither starts work nor requires a response. Each `(volatile value)` replaces the kernel's latest sample. One `(final value)` settles every alias to the same plain value. An explicit `(error "reason")` or a disconnect before final fails the call. The kernel never replays a mutation. Blob-byte transport is deferred.
 
