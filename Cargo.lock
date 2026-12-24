@@ -398,6 +398,7 @@ dependencies = [
  "clap",
  "clave-hand-lib",
  "clave-kernel-lib",
+ "clave-lang",
  "iroh",
  "tempfile",
  "tokio",
@@ -411,6 +412,7 @@ dependencies = [
  "clave-lang",
  "fastrand",
  "iroh",
+ "shlex",
  "tokio",
 ]
 

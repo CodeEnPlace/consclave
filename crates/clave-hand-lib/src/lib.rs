@@ -1,4 +1,6 @@
 //! A hand serves reverse calls on its authenticated outbound kernel connection.
+mod command;
+
 use clave_kernel_lib::{
     key,
     wire::{self, Op, Request, message},
@@ -71,11 +73,18 @@ impl Hand {
 }
 
 async fn reply(req: Request, public_key: PublicKey) {
-    let result = dispatch(req.op, &req.body, public_key);
-    let _ = Reply::new(req.reply).finish(result).await;
+    let mut response = Reply::new(req.reply);
+    let result = dispatch(req.op, &req.body, public_key, req.control, &mut response).await;
+    let _ = response.finish(result).await;
 }
 
-fn dispatch(op: Op, body: &[u8], public_key: PublicKey) -> Result<Value, String> {
+async fn dispatch(
+    op: Op,
+    body: &[u8],
+    public_key: PublicKey,
+    control: Option<wire::Control>,
+    reply: &mut Reply,
+) -> Result<Value, String> {
     if op != Op::Eval {
         return Err("hand expects a mutation call".into());
     }
@@ -91,12 +100,11 @@ fn dispatch(op: Op, body: &[u8], public_key: PublicKey) -> Result<Value, String>
     let Some(Value::Symbol(selector)) = args.front() else {
         return Err("expected a hand selector".into());
     };
-    if args.len() != 1 {
-        return Err("hand selector takes no additional arguments".into());
-    }
-    match selector.as_str() {
-        "version" => Ok(Value::num(1.0)),
-        "public-key" => Ok(Value::String(public_key.to_string())),
+    match (selector.as_str(), args.len()) {
+        ("version", 1) => Ok(Value::num(1.0)),
+        ("public-key", 1) => Ok(Value::String(public_key.to_string())),
+        ("bash", 2) => command::run(&args[1], control, reply).await,
+        ("version" | "public-key" | "bash", _) => Err(format!("invalid arguments for {selector}")),
         _ => Err(format!("unknown hand selector {selector}")),
     }
 }
