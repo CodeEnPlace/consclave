@@ -8,6 +8,16 @@ cargo run -p clave-kernel-bin -- --identity ./alice.key eval PEER '(let count 7)
 cargo run -p clave-kernel-bin -- watch PEER 'count'
 ```
 
+For the three Lisp request modes, build `cargo build --bin clave-repl` and export `CLAVE_PEER` with the kernel's printed address. Set `CLAVE_IDENTITY` to a private key file to keep the same authenticated caller across commands.
+
+```sh
+clave-repl mutation '(let count 1)'
+clave-repl query '(+ count 1)'
+clave-repl subscription 'count'
+```
+
+A query returns once. A subscription prints the initial value and each changed result until interrupted. Both reject reached mutations, including local bindings. Errors go to stderr with a nonzero exit status.
+
 Launch the echo provider in a separate terminal.
 
 ```sh
