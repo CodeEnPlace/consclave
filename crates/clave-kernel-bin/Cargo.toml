@@ -2,3 +2,9 @@
 name = "clave-kernel-bin"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+clave-kernel-lib = { path = "../clave-kernel-lib" }
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["rt", "macros", "signal", "io-util"] }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }

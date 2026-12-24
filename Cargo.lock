@@ -410,17 +410,46 @@ version = "0.1.0"
 [[package]]
 name = "clave-kernel-bin"
 version = "0.1.0"
+dependencies = [
+ "clap",
+ "clave-kernel-lib",
+ "iroh",
+ "tokio",
+]
 
 [[package]]
 name = "clave-kernel-lib"
 version = "0.1.0"
+dependencies = [
+ "blake3",
+ "clave-lang",
+ "futures",
+ "im",
+ "iroh",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "clave-lang"
 version = "0.1.0"
+dependencies = [
+ "futures",
+ "im",
+ "iroh-base",
+ "ordered-float",
+]
 
 [[package]]
 name = "clave-network"
+version = "0.1.0"
+
+[[package]]
+name = "clave-repl-bin"
+version = "0.1.0"
+
+[[package]]
+name = "clave-repl-lib"
 version = "0.1.0"
 
 [[package]]

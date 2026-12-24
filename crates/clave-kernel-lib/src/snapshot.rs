@@ -1,0 +1,337 @@
+//! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
+use crate::{natives, pending::Call};
+use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
+use std::collections::HashMap;
+
+fn tagged(tag: &str, fields: impl IntoIterator<Item = Value>) -> Value {
+    Value::list(std::iter::once(Value::sym(tag)).chain(fields))
+}
+fn quoted(v: Value) -> Value {
+    tagged("quote", [v])
+}
+
+#[derive(Default)]
+struct Writer {
+    defs: Vec<Value>,
+    functions: HashMap<u64, Value>,
+    calls: HashMap<u64, Value>,
+    collections: HashMap<*const Value, Vec<(Value, Value)>>,
+}
+impl Writer {
+    fn encode(&mut self, v: &Value) -> Result<Value, String> {
+        // Persistent collections may share their first leaf even when later entries differ.
+        let first = match v {
+            Value::List(xs) if !xs.is_inline() => xs.front(),
+            Value::Map(obj) => obj.entries.get_min().map(|(key, _)| key),
+            _ => None,
+        }
+        .map(std::ptr::from_ref);
+        if let Some(versions) = first.and_then(|key| self.collections.get(&key)) {
+            for (prior, reference) in versions {
+                let shared = match (v, prior) {
+                    (Value::List(a), Value::List(b)) => a.ptr_eq(b),
+                    (Value::Map(a), Value::Map(b)) => {
+                        a.entries.ptr_eq(&b.entries) && a.owners.ptr_eq(&b.owners)
+                    }
+                    _ => false,
+                };
+                if shared {
+                    return Ok(reference.clone());
+                }
+            }
+        }
+        let def = match v {
+            Value::Number(_) | Value::Blob(_) | Value::String(_) => return Ok(v.clone()),
+            Value::Symbol(_) => return Ok(quoted(v.clone())),
+            Value::Native(name, _) => return Ok(Value::sym(name)),
+            Value::List(xs) => tagged(
+                "list",
+                xs.iter()
+                    .map(|v| self.encode(v))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            Value::Map(obj) => {
+                let mut fields = Vec::new();
+                for (k, v) in &obj.entries {
+                    fields.extend([self.encode(k)?, self.encode(v)?]);
+                }
+                let map = tagged("map", fields);
+                if obj.owners.is_empty() {
+                    map
+                } else {
+                    let mut locks = Vec::new();
+                    for (k, owner) in &obj.owners {
+                        locks.extend([self.encode(k)?, Value::String(owner.to_string())]);
+                    }
+                    tagged("locked-map", [map, Value::list(locks)])
+                }
+            }
+            Value::ExternalQuery(k, path) | Value::ExternalMutation(k, path) => tagged(
+                if matches!(v, Value::ExternalQuery(..)) {
+                    "external-query"
+                } else {
+                    "external-mutation"
+                },
+                [
+                    Value::String(k.to_string()),
+                    Value::list(path.iter().cloned().map(Value::String)),
+                ],
+            ),
+            Value::Function {
+                id,
+                parameters,
+                body,
+                captures,
+                is_macro,
+            } => {
+                if let Some(r) = self.functions.get(id) {
+                    return Ok(r.clone());
+                }
+                let source = tagged(
+                    if *is_macro { "macro" } else { "fn" },
+                    std::iter::once(Value::List(parameters.clone())).chain(body.iter().cloned()),
+                );
+                let mut pairs = Vec::new();
+                for (n, v) in captures {
+                    pairs.extend([quoted(Value::sym(n)), self.encode(v)?]);
+                }
+                tagged(
+                    "closure",
+                    [
+                        Value::num(*id as f64),
+                        self.encode(&source)?,
+                        Value::list([Value::list(pairs)]),
+                        Value::list([]),
+                    ],
+                )
+            }
+            Value::Volatile(c) => {
+                if let Some(r) = self.calls.get(&c.id()) {
+                    return Ok(r.clone());
+                }
+                let why = if c.finished() {
+                    match c.sample() {
+                        Ok(Some(v)) => return self.encode(&v),
+                        Err(e) => e,
+                        _ => "missing terminal value".into(),
+                    }
+                } else {
+                    "external call interrupted by restart".into()
+                };
+                tagged("fault", [Value::String(why)])
+            }
+        };
+        let reference = tagged("ref", [Value::num(self.defs.len() as f64)]);
+        self.defs.push(def);
+        match v {
+            Value::Function { id, .. } => {
+                self.functions.insert(*id, reference.clone());
+            }
+            Value::Volatile(c) => {
+                self.calls.insert(c.id(), reference.clone());
+            }
+            _ => {}
+        }
+        if let Some(key) = first {
+            self.collections
+                .entry(key)
+                .or_default()
+                .push((v.clone(), reference.clone()));
+        }
+        Ok(reference)
+    }
+}
+pub fn save(root: &Object) -> Result<String, String> {
+    let mut w = Writer::default();
+    let r = w.encode(&Value::Map(root.clone()))?;
+    Ok(print(&tagged("restore-value", [Value::list(w.defs), r])))
+}
+fn list(v: &Value) -> Result<Vec<Value>, String> {
+    match v {
+        Value::List(xs) => Ok(xs.iter().cloned().collect()),
+        _ => Err("expected a list".into()),
+    }
+}
+fn string(v: &Value) -> Result<&str, String> {
+    match v {
+        Value::String(s) => Ok(s),
+        _ => Err("expected a string".into()),
+    }
+}
+fn integer(v: &Value) -> Result<u64, String> {
+    match v {
+        Value::Number(n) if n.0 >= 0. && n.0 <= (1u64 << 53) as f64 && n.0.fract() == 0. => {
+            Ok(n.0 as u64)
+        }
+        _ => Err("invalid object index".into()),
+    }
+}
+
+fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
+    match v {
+        Value::Symbol(s) => natives::initial()
+            .entries
+            .get(&Value::sym(s))
+            .cloned()
+            .ok_or_else(|| format!("unknown native {s}")),
+        Value::List(_) => match list(v)?.as_slice() {
+            [Value::Symbol(tag), v] if tag == "quote" => Ok(v.clone()),
+            [Value::Symbol(tag), i] if tag == "ref" => defs
+                .get(integer(i)? as usize)
+                .and_then(Clone::clone)
+                .ok_or_else(|| "invalid object reference".into()),
+            _ => Err("invalid snapshot expression".into()),
+        },
+        _ => Ok(v.clone()),
+    }
+}
+fn map(fields: &[Value], defs: &[Option<Value>]) -> Result<Object, String> {
+    if fields.len() % 2 != 0 {
+        return Err("incomplete map".into());
+    }
+    let mut obj = Object::default();
+    for pair in fields.as_chunks::<2>().0 {
+        if obj
+            .entries
+            .insert(expr(&pair[0], defs)?, expr(&pair[1], defs)?)
+            .is_some()
+        {
+            return Err("duplicate map key".into());
+        }
+    }
+    Ok(obj)
+}
+fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
+    let fields = list(v)?;
+    let [Value::Symbol(tag), args @ ..] = fields.as_slice() else {
+        return Err("invalid definition".into());
+    };
+    match (tag.as_str(), args) {
+        ("map", xs) => Ok(Value::Map(map(xs, defs)?)),
+        ("locked-map", [m, locks]) => {
+            let Value::Map(mut obj) = definition(m, defs)? else {
+                return Err("expected map".into());
+            };
+            let owners = map(&list(locks)?, defs)?;
+            for (k, v) in owners.entries {
+                if !obj.entries.contains_key(&k) {
+                    return Err("lock on missing key".into());
+                }
+                obj.owners.insert(
+                    k,
+                    string(&v)?
+                        .parse::<PublicKey>()
+                        .map_err(crate::wire::message)?,
+                );
+            }
+            Ok(Value::Map(obj))
+        }
+        ("list", xs) => Ok(Value::list(
+            xs.iter()
+                .map(|v| expr(v, defs))
+                .collect::<Result<Vec<_>, _>>()?,
+        )),
+        ("external-query" | "external-mutation", [key, path]) => {
+            let key = string(key)?.parse().map_err(crate::wire::message)?;
+            let path = list(path)?
+                .iter()
+                .map(|v| Ok(string(v)?.to_owned()))
+                .collect::<Result<_, String>>()?;
+            Ok(if tag == "external-query" {
+                Value::ExternalQuery(key, path)
+            } else {
+                Value::ExternalMutation(key, path)
+            })
+        }
+        ("closure", [rank, code, frames, supplied]) if list(supplied)?.is_empty() => {
+            let form = list(&expr(code, defs)?)?;
+            let [Value::Symbol(kind), Value::List(params), body @ ..] = form.as_slice() else {
+                return Err("invalid closure".into());
+            };
+            if !matches!(kind.as_str(), "fn" | "macro") || body.is_empty() {
+                return Err("invalid closure body".into());
+            }
+            let mut captures = Bindings::new();
+            for frame in list(frames)? {
+                for (k, v) in map(&list(&frame)?, defs)?.entries {
+                    let Value::Symbol(name) = k else {
+                        return Err("invalid capture".into());
+                    };
+                    captures.insert(name, v);
+                }
+            }
+            clave_lang::restore_function(
+                integer(rank)?,
+                params.clone(),
+                body.iter().cloned().collect(),
+                captures,
+                kind == "macro",
+            )
+        }
+        ("fault", [reason]) => Ok(Call::interrupted(string(reason)?.into())),
+        _ => Err(format!("invalid snapshot definition {tag}")),
+    }
+}
+pub fn load(text: &str) -> Result<Object, String> {
+    let parsed = read(text)?;
+    if let Value::Map(root) = parsed {
+        return Ok(root);
+    }
+    let fields = list(&parsed)?;
+    let [Value::Symbol(tag), nodes, root] = fields.as_slice() else {
+        return Err("invalid snapshot".into());
+    };
+    if tag != "restore-value" {
+        return Err("expected restore-value".into());
+    }
+    let nodes = list(nodes)?;
+    let mut defs = vec![None; nodes.len()];
+    let mut visiting = vec![false; nodes.len()];
+    let mut indices = std::collections::HashSet::new();
+    for start in 0..nodes.len() {
+        let mut work = vec![(start, false)];
+        while let Some((i, ready)) = work.pop() {
+            let node = nodes.get(i).ok_or("invalid object reference")?;
+            if defs[i].is_some() {
+                continue;
+            }
+            if ready {
+                let value = definition(node, &defs)?;
+                if let Value::Function { id, .. } = &value
+                    && !indices.insert(*id)
+                {
+                    return Err("duplicate closure rank".into());
+                }
+                defs[i] = Some(value);
+                visiting[i] = false;
+                continue;
+            }
+            if visiting[i] {
+                return Err("cyclic snapshot reference".into());
+            }
+            visiting[i] = true;
+            work.push((i, true));
+            references(node, &mut work)?;
+        }
+    }
+    match expr(root, &defs)? {
+        Value::Map(o) => Ok(o),
+        _ => Err("expected root object".into()),
+    }
+}
+
+fn references(v: &Value, work: &mut Vec<(usize, bool)>) -> Result<(), String> {
+    if let Value::List(xs) = v {
+        if xs.front() == Some(&Value::sym("quote")) {
+            return Ok(());
+        }
+        if xs.front() == Some(&Value::sym("ref")) && xs.len() == 2 {
+            work.push((integer(&xs[1])? as usize, false));
+        } else {
+            for x in xs {
+                references(x, work)?;
+            }
+        }
+    }
+    Ok(())
+}

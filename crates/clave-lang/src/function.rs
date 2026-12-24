@@ -1,0 +1,148 @@
+//! Lexical capture, parameter binding and wrapper closures for partial calls.
+use crate::{
+    Bindings, Fault, Scope, Value,
+    eval::{expression, name, sequence},
+};
+use im::Vector;
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT_FUNCTION: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn function(
+    parameters: Vector<Value>,
+    body: Vector<Value>,
+    captures: Bindings,
+    is_macro: bool,
+) -> Value {
+    Value::Function {
+        id: NEXT_FUNCTION.fetch_add(1, Ordering::Relaxed),
+        parameters,
+        body,
+        captures,
+        is_macro,
+    }
+}
+
+pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Fault> {
+    let mut seen = HashSet::new();
+    let mut optional = false;
+    let mut iter = params.iter();
+    while let Some(p) = iter.next() {
+        let key = match p {
+            Value::List(pair) if pair.len() == 2 => {
+                optional = true;
+                name(&pair[0])?
+            }
+            Value::Symbol(s) if s == "&" => {
+                let key = name(iter.next().ok_or("missing rest parameter")?)?;
+                if iter.next().is_some() {
+                    return Err("rest parameter must be last".into());
+                }
+                key
+            }
+            Value::Symbol(s) if !optional => s,
+            _ => return Err("invalid parameter list".into()),
+        };
+        if key == "&" || !seen.insert(key) {
+            return Err("invalid or duplicate parameter".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn call(
+    scope: &mut Scope,
+    callee: Value,
+    args: Vec<Value>,
+    depth: usize,
+) -> Result<Value, Fault> {
+    let Value::Function {
+        parameters,
+        body,
+        captures,
+        is_macro,
+        ..
+    } = &callee
+    else {
+        return Err("expected a function".into());
+    };
+    let required = parameters
+        .iter()
+        .take_while(|p| matches!(p,Value::Symbol(s) if s!="&"))
+        .count();
+    if args.len() < required {
+        // The wrapper has its own frame. Its body contains only these synthetic names.
+        let is_macro = *is_macro;
+        let target = Value::sym("$callee");
+        let rest = Value::sym("$rest");
+        let mut env = Bindings::new();
+        env.insert("$callee".into(), callee);
+        let mut call = vec![Value::sym("apply"), target];
+        for (i, v) in args.into_iter().enumerate() {
+            let key = format!("$arg{i}");
+            env.insert(key.clone(), v);
+            call.push(Value::sym(key));
+        }
+        call.push(rest.clone());
+        return Ok(function(
+            [Value::sym("&"), rest].into_iter().collect(),
+            [Value::list(call)].into_iter().collect(),
+            env,
+            is_macro,
+        ));
+    }
+    let mut local = scope.clone();
+    local.locals = captures.clone();
+    local.local_frame = true;
+    let mut args = args.into_iter();
+    let mut params = parameters.iter();
+    while let Some(param) = params.next() {
+        if param == &Value::sym("&") {
+            local.locals.insert(
+                name(params.next().ok_or("missing rest name")?)?.into(),
+                Value::list(args.by_ref()),
+            );
+            break;
+        }
+        let (key, v) = match param {
+            Value::List(pair) => (
+                name(&pair[0])?,
+                match args.next() {
+                    Some(v) => v,
+                    None => expression(&mut local, &pair[1], depth).await?,
+                },
+            ),
+            p => (name(p)?, args.next().ok_or("missing argument")?),
+        };
+        local.locals.insert(key.into(), v);
+    }
+    if args.next().is_some() {
+        return Err("too many arguments".into());
+    }
+    let forms: Vec<_> = body.iter().cloned().collect();
+    let result = sequence(&mut local, &forms, depth).await?;
+    scope.globals = local.globals;
+    Ok(result)
+}
+pub fn restore_function(
+    id: u64,
+    parameters: Vector<Value>,
+    body: Vector<Value>,
+    captures: Bindings,
+    is_macro: bool,
+) -> Result<Value, Fault> {
+    validate(&parameters)?;
+    NEXT_FUNCTION.fetch_max(
+        id.checked_add(1).ok_or("function id overflow")?,
+        Ordering::Relaxed,
+    );
+    Ok(Value::Function {
+        id,
+        parameters,
+        body,
+        captures,
+        is_macro,
+    })
+}

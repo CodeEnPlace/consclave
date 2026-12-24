@@ -1,0 +1,4 @@
+[package]
+name = "clave-repl-lib"
+version.workspace = true
+edition.workspace = true

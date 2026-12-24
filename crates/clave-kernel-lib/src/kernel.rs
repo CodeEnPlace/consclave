@@ -1,0 +1,327 @@
+use crate::{
+    BlobStore,
+    runtime::{Calls, Runtime},
+    storage::Storage,
+    wire::{self, Op, Request, message},
+};
+use clave_lang::{Authority, Object, PublicKey, Scope, Value, evaluate, force, print, read};
+use iroh::{Endpoint, EndpointAddr, protocol::Router};
+use std::{cell::RefCell, path::Path, rc::Rc, time::Duration};
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
+
+pub struct Kernel {
+    router: Router,
+    stop: oneshot::Sender<()>,
+    worker: JoinHandle<Result<(), String>>,
+}
+impl Kernel {
+    /// Start inside a Tokio LocalSet. All Lisp state runs on its owning thread.
+    pub async fn start(
+        endpoint: Endpoint,
+        dir: &Path,
+        admin: Option<PublicKey>,
+    ) -> Result<Self, String> {
+        let (storage, root) = Storage::open(dir)?;
+        let (rt_tx, _) = watch::channel(0);
+        let runtime = Rc::new(Runtime {
+            endpoint: endpoint.clone(),
+            peers: Default::default(),
+            changed: rt_tx,
+            local: Default::default(),
+            calls: Default::default(),
+            blobs: BlobStore::open(&dir.join("blobs")).map_err(message)?,
+            sources: dir.join("sources"),
+        });
+        let (queue, incoming) = mpsc::channel(64);
+        let router = Router::builder(endpoint)
+            .accept(wire::ALPN, wire::Protocol(queue))
+            .spawn();
+        let (stop, rx) = oneshot::channel();
+        let worker = tokio::task::spawn_local(serve(runtime, root, storage, admin, incoming, rx));
+        Ok(Self {
+            router,
+            stop,
+            worker,
+        })
+    }
+    pub fn addr(&self) -> EndpointAddr {
+        self.router.endpoint().addr()
+    }
+    pub async fn stopped(&mut self) -> Result<(), String> {
+        (&mut self.worker).await.map_err(message)?
+    }
+    pub async fn shutdown(self) -> Result<(), String> {
+        let _ = self.stop.send(());
+        let result = self.worker.await.map_err(message)?;
+        self.router.shutdown().await.map_err(message)?;
+        result
+    }
+}
+
+pub(crate) struct State {
+    rt: Rc<Runtime>,
+    root: RefCell<Object>,
+    admin: Option<PublicKey>,
+}
+impl State {
+    fn scope(&self, peer: PublicKey, inspect: bool) -> Scope {
+        Scope {
+            globals: self.root.borrow().clone(),
+            authority: Authority {
+                caller: Some(peer),
+                admin: self.admin,
+            },
+            inspect,
+            host: Some(Rc::new(Calls {
+                runtime: self.rt.clone(),
+                caller: peer,
+                query_cache: inspect.then(Default::default),
+            })),
+            ..Scope::default()
+        }
+    }
+    fn publish(&self, root: Object) {
+        if *self.root.borrow() != root {
+            self.root.replace(root);
+            self.rt.signal();
+        }
+    }
+    fn commit(&self, before: &Object, after: Object) -> Result<(), String> {
+        if before != &after {
+            if &*self.root.borrow() != before {
+                return Err("root changed during evaluation".into());
+            }
+            self.publish(after);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn call(
+        &self,
+        peer: PublicKey,
+        query: bool,
+        request: &Value,
+    ) -> Result<Value, String> {
+        let Value::List(fields) = request else {
+            return Err("expected (path arguments)".into());
+        };
+        let (Some(Value::List(path)), Some(Value::List(args))) = (fields.get(0), fields.get(1))
+        else {
+            return Err("invalid external call".into());
+        };
+        if fields.len() != 2 || path.is_empty() {
+            return Err("invalid external call".into());
+        }
+        let scope = self.scope(peer, query);
+        let mut target = Value::Map(scope.globals.clone());
+        for part in path {
+            let (Value::String(name), Value::Map(object)) = (part, target) else {
+                return Err("invalid callable path".into());
+            };
+            target = object
+                .entries
+                .get(&Value::sym(name))
+                .cloned()
+                .ok_or("unknown callable path")?;
+        }
+        let quote = |v| Value::list([Value::sym("quote"), v]);
+        let form =
+            Value::list(std::iter::once(quote(target)).chain(args.iter().cloned().map(quote)));
+        let before = scope.globals.clone();
+        let (next, result) = evaluate(scope, &form).await?;
+        self.commit(&before, next.globals)?;
+        let result = force(result, false).await?;
+        if !result.is_plain() {
+            return Err("external result must be plain".into());
+        }
+        Ok(result)
+    }
+
+    async fn handle(&self, r: &mut Request) -> Result<Vec<u8>, String> {
+        let peer = r.connection.remote_id();
+        match r.op {
+            Op::BlobPut => Ok(crate::blobs::receive_upload(
+                self.rt.blobs.clone(),
+                r.upload.take().ok_or("missing upload stream")?,
+            )
+            .await?
+            .to_vec()),
+            Op::BlobGet => {
+                let file = self
+                    .rt
+                    .blob(
+                        r.body
+                            .as_slice()
+                            .try_into()
+                            .map_err(|_| "expected 8-byte blob id")?,
+                        peer,
+                    )
+                    .await?;
+                crate::blobs::send(file, &mut r.reply).await?;
+                Ok(Vec::new())
+            }
+            Op::Call | Op::CallQuery => {
+                let form = read(std::str::from_utf8(&r.body).map_err(message)?)?;
+                self.rt.remember(&form, peer)?;
+                plain(self.call(peer, r.op == Op::CallQuery, &form).await?)
+            }
+            op => {
+                let form = read(std::str::from_utf8(&r.body).map_err(message)?)?;
+                self.rt.remember(&form, peer)?;
+                match op {
+                    Op::AttachQuery | Op::AttachMutation => {
+                        let Value::List(fields) = form else {
+                            return Err("expected (binding path...)".into());
+                        };
+                        let Some(Value::Symbol(binding)) = fields.front() else {
+                            return Err("expected a binding name".into());
+                        };
+                        let path = fields
+                            .iter()
+                            .skip(1)
+                            .map(|v| match v {
+                                Value::String(s) => Ok(s.clone()),
+                                _ => Err("expected a string path component"),
+                            })
+                            .collect::<Result<im::Vector<_>, _>>()?;
+                        if path.is_empty() {
+                            return Err("external path is empty".into());
+                        }
+                        let mut scope = self.scope(peer, false);
+                        scope.bind_global(
+                            binding,
+                            if op == Op::AttachQuery {
+                                Value::ExternalQuery(peer, path)
+                            } else {
+                                Value::ExternalMutation(peer, path)
+                            },
+                        )?;
+                        self.rt
+                            .peers
+                            .borrow_mut()
+                            .insert(peer, r.connection.clone());
+                        self.publish(scope.globals);
+                        Ok(b"true".to_vec())
+                    }
+                    Op::Watch => {
+                        let mut updates = self.rt.changed.subscribe();
+                        let mut scope = self.scope(peer, true);
+                        let mut previous = None;
+                        loop {
+                            updates.borrow_and_update();
+                            if scope.globals != *self.root.borrow() {
+                                scope = self.scope(peer, true);
+                            }
+                            let evaluate_sample = async {
+                                let (_, v) = evaluate(scope.clone(), &form).await?;
+                                force(v, true).await
+                            };
+                            let value = tokio::select! {
+                                v=evaluate_sample=>v?,
+                                _=r.reply.stopped()=>return Ok(Vec::new()),
+                                change=updates.changed()=>{change.map_err(message)?;continue;}
+                            };
+                            let data = plain(value)?;
+                            if previous.as_ref() != Some(&data) {
+                                wire::sample(&mut r.reply, &data).await?;
+                                previous = Some(data);
+                            }
+                            tokio::select! {_ = r.reply.stopped()=>return Ok(Vec::new()),r=updates.changed()=>r.map_err(message)?}
+                        }
+                    }
+                    Op::Eval => {
+                        let inspect = matches!(&form,Value::List(xs) if xs.front()==Some(&Value::sym("peek")));
+                        let scope = self.scope(peer, inspect);
+                        let before = scope.globals.clone();
+                        let (next, v) = evaluate(scope, &form).await?;
+                        wire_result(&v)?;
+                        self.commit(&before, next.globals)?;
+                        plain(force(v, inspect).await?)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+// Pending calls can be published immediately; their provider can deliver only plain samples.
+fn wire_result(v: &Value) -> Result<(), String> {
+    match v {
+        Value::Volatile(_) => Ok(()),
+        Value::List(xs) => xs.iter().try_for_each(wire_result),
+        Value::Map(obj) => obj.entries.iter().try_for_each(|(k, v)| {
+            wire_result(k)?;
+            wire_result(v)
+        }),
+        v if v.is_plain() => Ok(()),
+        _ => Err("only plain values can cross the wire".into()),
+    }
+}
+
+fn plain(v: Value) -> Result<Vec<u8>, String> {
+    if !v.is_plain() {
+        return Err("only plain values can cross the wire".into());
+    }
+    Ok(print(&v).into_bytes())
+}
+
+async fn serve(
+    rt: Rc<Runtime>,
+    root: Object,
+    storage: Storage,
+    admin: Option<PublicKey>,
+    mut incoming: mpsc::Receiver<Request>,
+    mut stop: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let state = Rc::new(State {
+        rt: rt.clone(),
+        root: RefCell::new(root),
+        admin,
+    });
+    rt.local
+        .set(Rc::downgrade(&state))
+        .map_err(|_| "duplicate kernel runtime")?;
+    let mut jobs = tokio::task::JoinSet::new();
+    let storage = Rc::new(storage);
+    let mut flush: Option<JoinHandle<Result<(), String>>> = None;
+    let mut ticks = tokio::time::interval(Duration::from_secs(2));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut saved = None;
+    loop {
+        tokio::select! {
+            _ = &mut stop => break,
+            _ = ticks.tick(), if flush.is_none() => {
+                let stamp=(*rt.changed.borrow(),Storage::hour().map_err(message)?);
+                if saved!=Some(stamp) {
+                    let root=state.root.borrow().clone();
+                    let storage=storage.clone();
+                    flush=Some(tokio::task::spawn_local(async move { storage.write(&root).await }));
+                    saved=Some(stamp);
+                }
+            }
+            result=async {flush.as_mut().unwrap().await}, if flush.is_some() => {
+                flush=None;
+                result.map_err(message)??;
+            }
+            Some(mut request)=incoming.recv(), if jobs.len()<256 => {
+                let state=state.clone();
+                jobs.spawn_local(async move {
+                    let result=state.handle(&mut request).await;
+                    let _=wire::finish(&mut request.reply,result).await;
+                });
+            }
+            Some(result)=jobs.join_next(), if !jobs.is_empty()=>{result.map_err(message)?;}
+        }
+    }
+    jobs.shutdown().await;
+    rt.calls.borrow_mut().abort_all();
+    if let Some(active) = flush {
+        active.await.map_err(message)??;
+    }
+    let root = state.root.borrow().clone();
+    storage.write(&root).await
+}

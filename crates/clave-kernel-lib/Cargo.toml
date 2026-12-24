@@ -2,3 +2,12 @@
 name = "clave-kernel-lib"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+blake3 = "1"
+tempfile = "3"
+clave-lang = { path = "../clave-lang" }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "signal", "time", "io-util", "fs"] }
+im = "15"
+futures = "0.3"

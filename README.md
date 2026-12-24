@@ -1,5 +1,7 @@
 # Clave
 
+The new kernel has a [language definition](crates/clave-lang/README.md) and a [kernel and external provider guide](crates/clave-kernel-lib/README.md).
+
 Clave is a Lisp-1 with persistent collections, late-bound globals, macros, and an asynchronous Rust host interface.
 
 ```sh

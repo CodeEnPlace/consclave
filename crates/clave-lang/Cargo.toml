@@ -2,3 +2,9 @@
 name = "clave-lang"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+im = "15"
+ordered-float = "5"
+iroh-base = { version = "1.7", features = ["key"] }
+futures = "0.3"

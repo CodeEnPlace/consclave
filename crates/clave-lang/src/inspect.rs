@@ -1,0 +1,173 @@
+//! Inspect syntax and the current bindings. No evaluation or host calls take place.
+use crate::{Scope, Value};
+use im::Vector;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Effect {
+    Pure,
+    Unwindable,
+    UnknownOrIrreversible,
+}
+use Effect::*;
+
+pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
+    let value = match form {
+        Value::Symbol(s) if s != "true" && s != "false" => scope.lookup(s),
+        Value::List(xs) if xs.front() == Some(&Value::sym("quote")) && xs.len() == 2 => xs.get(1),
+        Value::List(xs) if !xs.is_empty() => None,
+        _ => Some(form),
+    };
+    let yes = match test {
+        "clave/is-plain" => value.is_some_and(Value::is_plain),
+        "clave/is-volatile" => value.is_some_and(Value::is_volatile),
+        "clave/is-external" => value.is_some_and(Value::is_external),
+        _ => {
+            let mut seen = HashSet::new();
+            let effect = match (form, value) {
+                (Value::List(xs), _) if xs.front() == Some(&Value::sym("fn")) => match xs.get(1) {
+                    Some(Value::List(params)) => body_effect(
+                        &mut scope.clone(),
+                        params,
+                        &xs.iter().skip(2).cloned().collect(),
+                        &mut seen,
+                    ),
+                    _ => UnknownOrIrreversible,
+                },
+                (Value::List(_), _) => expression(&mut scope.clone(), form, &mut seen),
+                (_, Some(v)) => value_effect(scope, v, &mut seen),
+                (_, None) => UnknownOrIrreversible,
+            };
+            effect
+                <= if test == "clave/is-pure" {
+                    Pure
+                } else {
+                    Unwindable
+                }
+        }
+    };
+    Value::sym(if yes { "true" } else { "false" })
+}
+
+fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect {
+    match value {
+        Value::ExternalMutation(..) => UnknownOrIrreversible,
+        Value::Native(name, _) if !scope.host.as_ref().is_some_and(|h| h.pure_native(name)) => {
+            UnknownOrIrreversible
+        }
+        Value::Function { is_macro: true, .. } => UnknownOrIrreversible,
+        Value::Function {
+            id,
+            body,
+            captures,
+            parameters,
+            ..
+        } => {
+            if seen.len() >= 128 {
+                return UnknownOrIrreversible;
+            }
+            if !seen.insert(*id) {
+                return Pure;
+            }
+            let mut local = scope.clone();
+            local.locals = captures.clone();
+            let effect = body_effect(&mut local, parameters, body, seen);
+            seen.remove(id);
+            effect
+        }
+        _ => Pure,
+    }
+}
+fn body_effect(
+    scope: &mut Scope,
+    params: &Vector<Value>,
+    body: &Vector<Value>,
+    seen: &mut HashSet<u64>,
+) -> Effect {
+    let mut effect = Pure;
+    for param in params {
+        let name = match param {
+            Value::Symbol(s) => s,
+            Value::List(xs) if xs.len() == 2 => {
+                effect = effect.max(expression(scope, &xs[1], seen));
+                let Value::Symbol(s) = &xs[0] else {
+                    return UnknownOrIrreversible;
+                };
+                s
+            }
+            _ => return UnknownOrIrreversible,
+        };
+        scope.locals.insert(name.clone(), Value::sym("unknown"));
+    }
+    effect.max(sequence(scope, body.iter(), seen))
+}
+fn sequence<'a>(
+    scope: &mut Scope,
+    forms: impl Iterator<Item = &'a Value>,
+    seen: &mut HashSet<u64>,
+) -> Effect {
+    forms
+        .map(|form| expression(scope, form, seen))
+        .max()
+        .unwrap_or(Pure)
+}
+fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effect {
+    let Value::List(xs) = form else { return Pure };
+    let Some(head) = xs.front() else { return Pure };
+    let Value::Symbol(tag) = head else {
+        return UnknownOrIrreversible;
+    };
+    let args = xs.iter().skip(1);
+    match tag.as_str() {
+        "quote"
+        | "fn"
+        | "macro"
+        | "clave/is-pure"
+        | "clave/is-unwindable"
+        | "clave/is-volatile"
+        | "clave/is-external"
+        | "clave/is-plain"
+        | "clave/locked-by" => Pure,
+        "eval" | "quasiquote" => UnknownOrIrreversible,
+        "apply" => {
+            let Some(Value::Symbol(target)) = xs.get(1) else {
+                return UnknownOrIrreversible;
+            };
+            let Some(call) = scope.lookup(target) else {
+                return UnknownOrIrreversible;
+            };
+            let effect = match call {
+                Value::Function { .. } | Value::Native(..) | Value::ExternalQuery(..) => {
+                    value_effect(scope, call, seen)
+                }
+                _ => UnknownOrIrreversible,
+            };
+            effect.max(sequence(scope, args.skip(1), seen))
+        }
+        "lock" | "unlock" => Unwindable,
+        "begin" | "if" => sequence(scope, args, seen),
+        "do" | "peek" => sequence(&mut scope.clone(), args, seen),
+        "let" => {
+            let mut effect = Unwindable;
+            let mut args = args;
+            while let Some(key) = args.next() {
+                let (Value::Symbol(name), Some(init)) = (key, args.next()) else {
+                    return UnknownOrIrreversible;
+                };
+                effect = effect.max(expression(scope, init, seen));
+                // Unknown initializers mask inherited bindings, including an outer pure function of the same name.
+                scope.locals.insert(name.clone(), Value::sym("unknown"));
+            }
+            effect
+        }
+        _ => {
+            let call = match scope.lookup(tag) {
+                Some(
+                    v @ (Value::Native(..) | Value::ExternalQuery(..) | Value::Function { .. }),
+                ) => value_effect(scope, v, seen),
+                _ => UnknownOrIrreversible,
+            };
+            call.max(sequence(scope, args, seen))
+        }
+    }
+}
