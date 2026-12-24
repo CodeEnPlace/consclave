@@ -25,6 +25,8 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 
 `clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections and captured locals. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. These forms inspect without invoking the operand.
 
+Rust callers can use `evaluate_read_only(&scope, &form)` to evaluate a persistent snapshot. Reaching a `let` binding, lock change, external mutation or impure native aborts immediately, including in a local frame. An untaken branch can contain a write. An ordinary function call can still bind its parameters.
+
 The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(assoc m 'b 3)`. Both objects retain Alice’s lock on `a`. Replacing an ancestor checks its protected descendants. Owner identity comes from the authenticated caller.
 
 ## Read the implementation

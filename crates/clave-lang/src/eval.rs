@@ -21,6 +21,13 @@ pub fn evaluate<'a>(mut scope: Scope, form: &'a Value) -> LocalBoxFuture<'a, Out
     .boxed_local()
 }
 
+/// Evaluate against a persistent snapshot. Reaching a mutation aborts the read.
+pub async fn evaluate_read_only(scope: &Scope, form: &Value) -> Result<Value, Error> {
+    let mut snapshot = scope.clone();
+    snapshot.inspect = true;
+    expression(&mut snapshot, form, 0).await
+}
+
 pub(crate) fn expression<'a>(
     scope: &'a mut Scope,
     form: &'a Value,
@@ -43,8 +50,8 @@ pub(crate) fn expression<'a>(
                     match (tag.as_str(), args.as_slice()) {
                         ("begin", forms) => return sequence(scope, forms, depth + 1).await,
                         ("lock" | "unlock" | "clave/locked-by", path) => {
-                            let owner = scope.globals.owner(path)?;
                             if tag == "clave/locked-by" {
+                                let owner = scope.globals.owner(path)?;
                                 return Ok(owner
                                     .map(|key| Value::String(key.to_string()))
                                     .unwrap_or_else(|| Value::sym("false")));
@@ -75,6 +82,9 @@ pub(crate) fn expression<'a>(
                             ));
                         }
                         ("let", pairs) => {
+                            if scope.inspect && !pairs.is_empty() {
+                                return Err(Error::ReadOnly("binding in read-only evaluation"));
+                            }
                             if pairs.len() % 2 != 0 {
                                 return Err(Error::InvalidArguments(
                                     "let expects name/value pairs",
@@ -122,6 +132,7 @@ pub(crate) fn expression<'a>(
                         }
                         ("apply", [target, prefix @ .., tail]) => {
                             let callee = expression(scope, target, depth + 1).await?;
+                            check_call(scope, &callee)?;
                             let mut values = arguments(scope, prefix, depth + 1).await?;
                             let Value::List(rest) = expression(scope, tail, depth + 1).await?
                             else {
@@ -147,6 +158,7 @@ pub(crate) fn expression<'a>(
                 }
                 let callee =
                     force(expression(scope, head, depth + 1).await?, scope.inspect).await?;
+                check_call(scope, &callee)?;
                 let is_macro = matches!(callee, Value::Function { is_macro: true, .. });
                 let args = if is_macro {
                     args
@@ -186,6 +198,26 @@ pub(crate) async fn sequence(
     Ok(result)
 }
 
+fn check_call(scope: &Scope, callee: &Value) -> Result<(), Error> {
+    if scope.inspect {
+        match callee {
+            Value::ExternalMutation(..) => {
+                return Err(Error::ReadOnly("external mutation in read-only evaluation"));
+            }
+            Value::Native(name, _)
+                if !scope
+                    .host
+                    .as_ref()
+                    .is_some_and(|host| host.pure_native(name)) =>
+            {
+                return Err(Error::ReadOnly("native call in read-only evaluation"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 async fn invoke(
     scope: &mut Scope,
     callee: Value,
@@ -193,23 +225,20 @@ async fn invoke(
     depth: usize,
 ) -> Result<Value, Error> {
     match &callee {
-        Value::Native(name, f) => {
-            if scope.inspect
-                && !scope
-                    .host
-                    .as_ref()
-                    .is_some_and(|host| host.pure_native(name))
-            {
-                return Err(Error::ReadOnly("native is not safe for inspection"));
-            }
+        Value::Native(_, f) => {
             let (next, result) = f(scope.clone(), args).await?;
-            *scope = next;
+            if scope.inspect {
+                if next.globals != scope.globals || next.locals != scope.locals {
+                    return Err(Error::ReadOnly(
+                        "native binding change in read-only evaluation",
+                    ));
+                }
+            } else {
+                *scope = next;
+            }
             Ok(result)
         }
         Value::ExternalQuery(..) | Value::ExternalMutation(..) => {
-            if scope.inspect && matches!(callee, Value::ExternalMutation(..)) {
-                return Err(Error::ReadOnly("external mutation in read-only evaluation"));
-            }
             let mut plain = Vec::new();
             for arg in args {
                 let v = force(arg, scope.inspect).await?;

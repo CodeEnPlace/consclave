@@ -10,7 +10,7 @@ mod scope;
 mod template;
 mod value;
 
-pub use eval::{evaluate, force};
+pub use eval::{evaluate, evaluate_read_only, force};
 pub use function::restore_function;
 pub use object::{Authority, Object};
 pub use reader::{print, read};

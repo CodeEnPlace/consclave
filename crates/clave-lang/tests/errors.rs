@@ -38,8 +38,5 @@ fn protected_bindings_report_the_authority_failure() {
         ..Scope::default()
     };
     let result = futures::executor::block_on(evaluate(scope, &read("(let x 1)").unwrap()));
-    assert!(matches!(
-        result,
-        Err(Error::ReadOnly("global binding in read-only evaluation"))
-    ));
+    assert!(matches!(result, Err(Error::ReadOnly(_))));
 }
