@@ -1,6 +1,8 @@
 # Clave kernel
 
-Start a kernel in its own directory. The first stdout line gives its iroh public key and a direct address. Use that line as PEER. A bare public key uses iroh discovery. On networks that require a relay, set `CLAVE_RELAY_URL` to your iroh relay URL on the kernel, hands and clients (for example, `https://relay.example.org/`). Each endpoint still tries direct UDP. With the variable unset, iroh uses its default public relays.
+Start a kernel in its own directory. The first stdout line gives its iroh public key and a direct address. Use that line as PEER. A bare public key uses iroh discovery.
+
+To use a private home relay, start the kernel with `clave-kernel-bin serve ./kernel-data --relay-url https://relay.example.org/`. Hands and clients can dial the kernel by public key using iroh discovery. To connect through the kernel’s relay, they must be able to reach it and its access policy must admit them. Set their home relay only if they need one of their own. On the kernel, hand and REPL, `--relay-url` takes precedence over `CLAVE_RELAY_URL`. With both unset, iroh uses its default public relays. Endpoints still try direct UDP.
 
 ```sh
 cargo run -p clave-kernel-bin -- serve ./kernel-data

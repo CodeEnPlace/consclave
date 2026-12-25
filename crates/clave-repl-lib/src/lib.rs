@@ -1,6 +1,6 @@
 //! Plain S-expression client for an authenticated Clave kernel.
 use clave_kernel_lib::{
-    bind_endpoint,
+    bind_endpoint_with_relay,
     wire::{self, Frame, Op, message},
 };
 use std::{io::Write, path::Path};
@@ -17,10 +17,21 @@ pub async fn run(
     identity: Option<&Path>,
     mode: Mode,
     sexp: &str,
+    output: impl Write,
+) -> Result<(), String> {
+    run_with_relay(peer, identity, None, mode, sexp, output).await
+}
+
+pub async fn run_with_relay(
+    peer: &str,
+    identity: Option<&Path>,
+    relay_url: Option<&str>,
+    mode: Mode,
+    sexp: &str,
     mut output: impl Write,
 ) -> Result<(), String> {
     let address = wire::address(peer)?;
-    let endpoint = bind_endpoint(identity).await?;
+    let endpoint = bind_endpoint_with_relay(identity, relay_url).await?;
     let result = async {
         let connection = wire::connect(&endpoint, address).await?;
         let op = match mode {

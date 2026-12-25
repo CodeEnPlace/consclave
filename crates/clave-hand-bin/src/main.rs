@@ -15,10 +15,15 @@ struct Cli {
     /// Persistent hand identity. A missing file is created.
     #[arg(long, env = "CLAVE_IDENTITY")]
     identity: Option<PathBuf>,
+    /// Home iroh relay URL. Overrides CLAVE_RELAY_URL.
+    #[arg(long)]
+    relay_url: Option<String>,
 }
 
 async fn run(cli: Cli) -> Result<(), String> {
-    let hand = Hand::attach(&cli.peer, cli.identity.as_deref()).await?;
+    let hand =
+        Hand::attach_with_relay(&cli.peer, cli.identity.as_deref(), cli.relay_url.as_deref())
+            .await?;
     {
         let mut out = io::stdout().lock();
         writeln!(out, "{}", hand.binding())

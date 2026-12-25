@@ -3,7 +3,7 @@ mod blob_command;
 mod command;
 
 use clave_kernel_lib::{
-    bind_endpoint,
+    bind_endpoint_with_relay,
     wire::{self, Op, Request, message},
 };
 use clave_lang::{Value, print, read};
@@ -23,8 +23,16 @@ pub struct Hand {
 
 impl Hand {
     pub async fn attach(peer: &str, identity: Option<&Path>) -> Result<Self, String> {
+        Self::attach_with_relay(peer, identity, None).await
+    }
+
+    pub async fn attach_with_relay(
+        peer: &str,
+        identity: Option<&Path>,
+        relay_url: Option<&str>,
+    ) -> Result<Self, String> {
         let address = wire::address(peer)?;
-        let endpoint = bind_endpoint(identity).await?;
+        let endpoint = bind_endpoint_with_relay(identity, relay_url).await?;
         let connection = wire::connect(&endpoint, address).await?;
         let suffix: String = std::iter::repeat_with(fastrand::alphanumeric)
             .take(8)

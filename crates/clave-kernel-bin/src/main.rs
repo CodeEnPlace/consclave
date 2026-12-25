@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use clave_kernel_lib::{
-    Kernel, bind_endpoint,
+    Kernel, bind_endpoint_with_relay,
     wire::{self, Frame, Op, message},
 };
 use std::{
@@ -14,6 +14,9 @@ struct Cli {
     /// Private identity file. A missing file is created with mode 0600.
     #[arg(long, global = true)]
     identity: Option<PathBuf>,
+    /// Home iroh relay URL. Overrides CLAVE_RELAY_URL.
+    #[arg(long, global = true)]
+    relay_url: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -52,7 +55,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         _ => cli.identity,
     };
-    let endpoint = bind_endpoint(identity.as_deref()).await?;
+    let endpoint = bind_endpoint_with_relay(identity.as_deref(), cli.relay_url.as_deref()).await?;
     let (peer, op, body) = match cli.command {
         Command::Serve { directory } => {
             let mut kernel = Kernel::start(endpoint, &directory).await?;
