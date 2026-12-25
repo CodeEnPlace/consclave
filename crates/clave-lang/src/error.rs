@@ -1,5 +1,6 @@
 use crate::PublicKey;
 
+// r[impl error.abort]
 /// Failures of reading, evaluating, or observing a Clave form.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -43,7 +44,9 @@ pub enum Error {
     Host(String),
 }
 
+// r[impl error.abort]
 impl From<Error> for String {
+    // r[impl error.abort]
     fn from(error: Error) -> Self {
         error.to_string()
     }

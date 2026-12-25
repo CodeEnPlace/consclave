@@ -6,6 +6,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+// r[impl server.identity]
 pub fn key(path: &Path) -> io::Result<SecretKey> {
     match fs::read(path) {
         Ok(bytes) => {

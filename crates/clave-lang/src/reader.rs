@@ -1,11 +1,14 @@
 use crate::{Error, Value};
 use im::{OrdMap, Vector};
 
+// r[impl reader.roundtrip]
 mod printer;
 pub use printer::print;
 
+// r[impl reader.depth]
 const MAX_DEPTH: usize = 256;
 
+// r[impl reader.form]
 pub fn read(source: &str) -> Result<Value, Error> {
     let mut reader = Reader {
         rest: source,
@@ -19,27 +22,33 @@ pub fn read(source: &str) -> Result<Value, Error> {
     Ok(value)
 }
 
+// r[impl reader.form]
 struct Reader<'a> {
     rest: &'a str,
     source_len: usize,
 }
 
+// r[impl reader.form]
 impl Reader<'_> {
+    // r[impl reader.form]
     fn peek(&self) -> Option<char> {
         self.rest.chars().next()
     }
 
+    // r[impl reader.form]
     fn bump(&mut self) -> Option<char> {
         let next = self.peek()?;
         self.rest = &self.rest[next.len_utf8()..];
         Some(next)
     }
 
+    // r[impl reader.form]
     fn fault(&self, reason: &'static str) -> Error {
         let offset = self.source_len - self.rest.len();
         Error::Syntax { reason, offset }
     }
 
+    // r[impl reader.form]
     fn skip_trivia(&mut self) {
         loop {
             self.rest = self.rest.trim_start();
@@ -53,6 +62,8 @@ impl Reader<'_> {
         }
     }
 
+    // r[impl reader.atoms]
+    // r[impl reader.depth]
     fn form(&mut self, depth: usize) -> Result<Value, Error> {
         self.skip_trivia();
         let start = self.rest;
@@ -103,6 +114,7 @@ impl Reader<'_> {
         }
     }
 
+    // r[impl reader.collection]
     fn list(&mut self, depth: usize) -> Result<Value, Error> {
         let mut items = Vector::new();
         while !self.close(')') {
@@ -111,6 +123,7 @@ impl Reader<'_> {
         Ok(Value::List(items))
     }
 
+    // r[impl reader.collection]
     fn map(&mut self, depth: usize) -> Result<Value, Error> {
         let mut items = OrdMap::new();
         while !self.close('}') {
@@ -121,6 +134,7 @@ impl Reader<'_> {
         Ok(Value::Map(items.into()))
     }
 
+    // r[impl reader.form]
     fn close(&mut self, end: char) -> bool {
         self.skip_trivia();
         if self.peek() == Some(end) {
@@ -130,10 +144,12 @@ impl Reader<'_> {
         false
     }
 
+    // r[impl reader.quote]
     fn abbreviation(&mut self, name: &str, depth: usize) -> Result<Value, Error> {
         Ok(Value::list([Value::sym(name), self.form(depth)?]))
     }
 
+    // r[impl reader.generated-symbol]
     fn check_symbol(&self, name: &str) -> Result<(), Error> {
         if name.starts_with('\0') {
             return Err(self.fault("symbol name starts with reserved U+0000"));
@@ -141,6 +157,7 @@ impl Reader<'_> {
         Ok(())
     }
 
+    // r[impl reader.escapes]
     fn delimited(&mut self, delimiter: char) -> Result<String, Error> {
         let mut text = String::new();
         while let Some(c) = self.bump() {
@@ -165,6 +182,7 @@ impl Reader<'_> {
         Err(self.fault("unterminated string or quoted symbol"))
     }
 
+    // r[impl reader.escapes]
     fn unicode_escape(&mut self) -> Result<char, Error> {
         let invalid = || self.fault("invalid Unicode escape");
         let (digits, rest) = self
@@ -184,6 +202,7 @@ impl Reader<'_> {
     }
 }
 
+// r[impl reader.atoms]
 fn is_separator(c: char) -> bool {
     c.is_whitespace()
         || matches!(

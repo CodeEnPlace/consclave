@@ -7,6 +7,8 @@ use clave_lang::{Value, print, read};
 use std::path::Path;
 use tokio::sync::mpsc;
 
+// r[impl external.handle]
+// r[impl external.invocation]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);

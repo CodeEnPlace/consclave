@@ -5,19 +5,25 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+// r[impl blob.store]
 #[derive(Clone)]
 pub struct BlobStore(PathBuf);
+// r[impl blob.store]
 impl BlobStore {
+    // r[impl blob.store]
     pub fn open(dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         Ok(Self(dir.into()))
     }
+    // r[impl blob.store]
     pub(crate) fn stage(&self) -> io::Result<NamedTempFile> {
         NamedTempFile::new_in(&self.0)
     }
+    // r[impl blob.store]
     fn path(&self, id: [u8; 8]) -> PathBuf {
         self.0.join(format!("{:016x}", u64::from_be_bytes(id)))
     }
+    // r[impl blob.store]
     fn digest(file: &mut File) -> io::Result<blake3::Hash> {
         file.rewind()?;
         let mut hash = blake3::Hasher::new();
@@ -25,6 +31,7 @@ impl BlobStore {
         file.rewind()?;
         Ok(hash.finalize())
     }
+    // r[impl blob.store]
     pub(crate) fn verified(&self, id: [u8; 8]) -> io::Result<File> {
         let mut file = File::open(self.path(id))?;
         if Self::digest(&mut file)?.as_bytes()[..8] != id {
@@ -32,21 +39,25 @@ impl BlobStore {
         }
         Ok(file)
     }
+    // r[impl blob.store]
     pub fn get(&self, id: [u8; 8]) -> io::Result<Vec<u8>> {
         let mut data = Vec::new();
         self.verified(id)?.read_to_end(&mut data)?;
         Ok(data)
     }
+    // r[impl blob.store]
     pub fn put(&self, bytes: &[u8]) -> io::Result<[u8; 8]> {
         let mut file = self.stage()?;
         file.write_all(bytes)?;
         self.install(file, None)
     }
+    // r[impl blob.store]
     pub fn receive(&self, id: [u8; 8], bytes: &[u8]) -> io::Result<()> {
         let mut file = self.stage()?;
         file.write_all(bytes)?;
         self.install(file, Some(id)).map(|_| ())
     }
+    // r[impl blob.store]
     pub(crate) fn install(
         &self,
         mut file: NamedTempFile,
@@ -82,6 +93,7 @@ use crate::wire::{self, Frame, Op, message};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+// r[impl blob.transfer]
 pub(crate) async fn receive_upload(
     store: BlobStore,
     mut upload: RecvStream,
@@ -97,6 +109,7 @@ pub(crate) async fn receive_upload(
         .map_err(message)?
         .map_err(message)
 }
+// r[impl blob.transfer]
 pub async fn upload(conn: &Connection, path: &Path) -> Result<[u8; 8], String> {
     let mut file = tokio::fs::File::open(path).await.map_err(message)?;
     let (mut tx, mut rx) = conn.open_bi().await.map_err(message)?;
@@ -108,6 +121,7 @@ pub async fn upload(conn: &Connection, path: &Path) -> Result<[u8; 8], String> {
         Frame::Sample(_) => Err("unexpected upload sample".into()),
     }
 }
+// r[impl blob.transfer]
 pub(crate) async fn send(file: File, reply: &mut SendStream) -> Result<(), String> {
     let mut file = tokio::fs::File::from_std(file);
     let mut chunk = vec![0; 256 * 1024];
@@ -120,6 +134,7 @@ pub(crate) async fn send(file: File, reply: &mut SendStream) -> Result<(), Strin
     }
 }
 
+// r[impl blob.transfer]
 pub(crate) async fn fetch(
     conn: &Connection,
     id: [u8; 8],
@@ -146,6 +161,7 @@ pub(crate) async fn fetch(
     }
     Ok(())
 }
+// r[impl blob.transfer]
 pub async fn download(conn: &Connection, id: [u8; 8], path: &Path) -> Result<(), String> {
     let parent = path
         .parent()

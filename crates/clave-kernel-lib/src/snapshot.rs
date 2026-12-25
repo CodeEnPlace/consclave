@@ -3,13 +3,16 @@ use crate::{natives, pending::Call};
 use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
 use std::collections::HashMap;
 
+// r[impl writer.source]
 fn tagged(tag: &str, fields: impl IntoIterator<Item = Value>) -> Value {
     Value::list(std::iter::once(Value::sym(tag)).chain(fields))
 }
+// r[impl writer.source]
 fn quoted(v: Value) -> Value {
     tagged("quote", [v])
 }
 
+// r[impl writer.source]
 #[derive(Default)]
 struct Writer {
     defs: Vec<Value>,
@@ -17,7 +20,13 @@ struct Writer {
     calls: HashMap<u64, Value>,
     collections: HashMap<*const Value, Vec<(Value, Value)>>,
 }
+// r[impl writer.source]
 impl Writer {
+    // r[impl writer.closures]
+    // r[impl writer.identity]
+    // r[impl snapshot.values]
+    // r[impl volatile.snapshot]
+    // r[impl writer.host-symbol]
     fn encode(&mut self, v: &Value) -> Result<Value, String> {
         // Persistent collections may share their first leaf even when later entries differ.
         let first = match v {
@@ -141,23 +150,27 @@ impl Writer {
         Ok(reference)
     }
 }
+// r[impl writer.source]
 pub fn save(root: &Object) -> Result<String, String> {
     let mut w = Writer::default();
     let r = w.encode(&Value::Map(root.clone()))?;
     Ok(print(&tagged("restore-value", [Value::list(w.defs), r])))
 }
+// r[impl writer.source]
 fn list(v: &Value) -> Result<Vec<Value>, String> {
     match v {
         Value::List(xs) => Ok(xs.iter().cloned().collect()),
         _ => Err("expected a list".into()),
     }
 }
+// r[impl writer.source]
 fn string(v: &Value) -> Result<&str, String> {
     match v {
         Value::String(s) => Ok(s),
         _ => Err("expected a string".into()),
     }
 }
+// r[impl writer.source]
 fn integer(v: &Value) -> Result<u64, String> {
     match v {
         Value::Number(n) if n.0 >= 0. && n.0 <= (1u64 << 53) as f64 && n.0.fract() == 0. => {
@@ -167,6 +180,8 @@ fn integer(v: &Value) -> Result<u64, String> {
     }
 }
 
+// r[impl snapshot.values]
+// r[impl writer.host-symbol]
 fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
         Value::Symbol(s) => natives::initial()
@@ -190,6 +205,7 @@ fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
         _ => Ok(v.clone()),
     }
 }
+// r[impl snapshot.values]
 fn map(fields: &[Value], defs: &[Option<Value>]) -> Result<Object, String> {
     if fields.len() % 2 != 0 {
         return Err("incomplete map".into());
@@ -206,6 +222,10 @@ fn map(fields: &[Value], defs: &[Option<Value>]) -> Result<Object, String> {
     }
     Ok(obj)
 }
+// r[impl writer.closures]
+// r[impl writer.identity]
+// r[impl snapshot.values]
+// r[impl volatile.snapshot]
 fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     let fields = list(v)?;
     let [Value::Symbol(tag), args @ ..] = fields.as_slice() else {
@@ -278,6 +298,7 @@ fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
         _ => Err(format!("invalid snapshot definition {tag}")),
     }
 }
+// r[impl writer.source]
 pub fn load(text: &str) -> Result<Object, String> {
     let parsed = read(text)?;
     if let Value::Map(root) = parsed {
@@ -326,6 +347,7 @@ pub fn load(text: &str) -> Result<Object, String> {
     }
 }
 
+// r[impl writer.source]
 fn references(v: &Value, work: &mut Vec<(usize, bool)>) -> Result<(), String> {
     if let Value::List(xs) = v {
         if xs.front() == Some(&Value::sym("quote")) {
@@ -340,4 +362,32 @@ fn references(v: &Value, work: &mut Vec<(usize, bool)>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// r[verify volatile.snapshot]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify volatile.snapshot]
+    // r[verify writer.source]
+    #[test]
+    fn restart_interrupts_pending_work_and_rejects_invalid_graphs() {
+        let (_sender, pending, _) = Call::channel();
+        let mut root = Object::default();
+        root.entries.insert(Value::sym("job"), pending);
+        let restored = load(&save(&root).unwrap()).unwrap();
+        let Value::Volatile(job) = &restored.entries[&Value::sym("job")] else {
+            panic!("expected fault")
+        };
+        assert!(job.finished());
+        assert!(job.sample().unwrap_err().to_string().contains("restart"));
+        for invalid in [
+            "(restore-value ((list (ref 0))) {})",
+            "(restore-value () (ref 9))",
+            "(restore-value () (let a {}))",
+        ] {
+            assert!(load(invalid).is_err(), "{invalid}");
+        }
+    }
 }

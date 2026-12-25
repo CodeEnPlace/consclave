@@ -11,12 +11,18 @@ use tokio::{
     sync::mpsc,
 };
 
+// r[impl server.transport]
 pub const ALPN: &[u8] = b"clave-kernel/3";
+// r[impl blob.transfer]
 pub const BLOB_ALPN: &[u8] = b"clave-kernel/1";
+// r[impl server.transport]
 const INVOCATION: u8 = 0x80;
+// r[impl server.transport]
 const LIMIT: usize = 64 * 1024 * 1024;
+// r[impl server.transport]
 const TOO_LARGE: &str = "control form exceeds 64 MiB";
 
+// r[impl server.transport]
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
@@ -26,13 +32,18 @@ pub enum Op {
     BlobPut = 6,
     Query = 8,
 }
+// r[impl server.transport]
 impl Op {
+    // r[impl blob.transfer]
     fn blob(self) -> bool {
         matches!(self, Self::BlobGet | Self::BlobPut)
     }
 }
+// r[impl server.transport]
 impl TryFrom<u8> for Op {
+    // r[impl server.transport]
     type Error = String;
+    // r[impl server.transport]
     fn try_from(b: u8) -> Result<Self, String> {
         match b {
             0 => Ok(Self::Eval),
@@ -44,23 +55,28 @@ impl TryFrom<u8> for Op {
         }
     }
 }
+// r[impl server.transport]
 pub fn message(e: impl Display) -> String {
     e.to_string()
 }
 
+// r[impl server.transport]
 /// Keeps partial lines when a read is cancelled to handle an advisory ping.
 #[derive(Debug)]
 pub struct Control {
     reader: BufReader<RecvStream>,
     pending: Vec<u8>,
 }
+// r[impl server.transport]
 impl Control {
+    // r[impl server.transport]
     fn new(rx: RecvStream) -> Self {
         Self {
             reader: BufReader::new(rx),
             pending: Vec::new(),
         }
     }
+    // r[impl server.transport]
     async fn line(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
             let chunk = self.reader.fill_buf().await.map_err(message)?;
@@ -83,6 +99,7 @@ impl Control {
         }
     }
 }
+// r[impl external.samples]
 pub async fn ping_control(control: &mut Control) -> Result<bool, String> {
     match control.line().await? {
         None => Ok(false),
@@ -90,12 +107,15 @@ pub async fn ping_control(control: &mut Control) -> Result<bool, String> {
         _ => Err("expected ping".into()),
     }
 }
+// r[impl server.transport]
 fn decode(bytes: &[u8]) -> Result<Value, String> {
     read(std::str::from_utf8(bytes).map_err(message)?).map_err(message)
 }
+// r[impl server.transport]
 async fn line(tx: &mut SendStream, form: &Value) -> Result<(), String> {
     write_line(tx, print(form).as_bytes()).await
 }
+// r[impl server.transport]
 pub(crate) async fn write_line(tx: &mut SendStream, text: &[u8]) -> Result<(), String> {
     if text.len() > LIMIT {
         return Err(TOO_LARGE.into());
@@ -104,13 +124,16 @@ pub(crate) async fn write_line(tx: &mut SendStream, text: &[u8]) -> Result<(), S
     tx.write_all(b"\n").await.map_err(message)
 }
 
+// r[impl wire.reply]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Replies {
     Client,
     External,
     Blob,
 }
+// r[impl wire.reply]
 impl Replies {
+    // r[impl wire.reply]
     async fn finish(
         self,
         tx: &mut SendStream,
@@ -129,6 +152,7 @@ impl Replies {
     }
 }
 
+// r[impl server.transport]
 #[derive(Debug)]
 pub struct Request {
     pub connection: Connection,
@@ -139,39 +163,51 @@ pub struct Request {
     pub upload: Option<RecvStream>,
     pub reply: SendStream,
 }
+// r[impl server.transport]
 impl Request {
+    // r[impl wire.reply]
     pub async fn finish(&mut self, result: Result<Vec<u8>, String>) -> Result<(), String> {
         self.replies.finish(&mut self.reply, result).await
     }
+    // r[impl external.invocation]
     pub(crate) fn is_invocation(&self) -> bool {
         self.replies == Replies::External
     }
 }
+// r[impl server.transport]
 #[derive(Debug, Clone)]
 pub struct Protocol(pub mpsc::Sender<Request>);
+// r[impl server.transport]
 impl ProtocolHandler for Protocol {
+    // r[impl server.transport]
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         serve_streams(conn, self.0.clone(), Service::Kernel).await;
         Ok(())
     }
 }
+// r[impl blob.transfer]
 #[derive(Debug, Clone)]
 pub struct BlobProtocol(pub mpsc::Sender<Request>);
+// r[impl blob.transfer]
 impl ProtocolHandler for BlobProtocol {
+    // r[impl blob.transfer]
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         serve_streams(conn, self.0.clone(), Service::Blobs).await;
         Ok(())
     }
 }
+// r[impl external.invocation]
 pub async fn accept_streams(conn: Connection, queue: mpsc::Sender<Request>) {
     serve_streams(conn, queue, Service::Provider).await;
 }
+// r[impl server.transport]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Service {
     Kernel,
     Provider,
     Blobs,
 }
+// r[impl server.transport]
 async fn serve_streams(conn: Connection, queue: mpsc::Sender<Request>, service: Service) {
     let mut streams = tokio::task::JoinSet::new();
     loop {
@@ -184,6 +220,7 @@ async fn serve_streams(conn: Connection, queue: mpsc::Sender<Request>, service: 
         }
     }
 }
+// r[impl server.transport]
 async fn receive_request(
     connection: Connection,
     queue: mpsc::Sender<Request>,
@@ -249,12 +286,14 @@ async fn receive_request(
         }
     }
 }
+// r[impl server.transport]
 pub async fn connect(
     endpoint: &Endpoint,
     addr: impl Into<EndpointAddr>,
 ) -> Result<Connection, String> {
     endpoint.connect(addr.into(), ALPN).await.map_err(message)
 }
+// r[impl wire.reply]
 pub enum Reply {
     Client {
         op: Op,
@@ -265,6 +304,7 @@ pub enum Reply {
     Blob(RecvStream),
 }
 
+// r[impl server.transport]
 pub async fn request(conn: &Connection, op: Op, body: &[u8]) -> Result<Reply, String> {
     let (mut tx, rx) = conn.open_bi().await.map_err(message)?;
     tx.write_all(&[op as u8]).await.map_err(message)?;
@@ -282,6 +322,7 @@ pub async fn request(conn: &Connection, op: Op, body: &[u8]) -> Result<Reply, St
         })
     }
 }
+// r[impl external.invocation]
 pub(crate) async fn invocation(
     conn: &Connection,
     query: bool,
@@ -295,10 +336,12 @@ pub(crate) async fn invocation(
     line(&mut tx, &decode(body)?).await?;
     Ok((tx, Reply::External(Control::new(rx))))
 }
+// r[impl wire.reply]
 pub enum Frame {
     Sample(Vec<u8>),
     Done(Vec<u8>),
 }
+// r[impl wire.reply]
 pub async fn frame(reply: &mut Reply) -> Result<Frame, String> {
     let control = match reply {
         Reply::Client {
@@ -315,6 +358,7 @@ pub async fn frame(reply: &mut Reply) -> Result<Frame, String> {
         .ok_or("stream closed before a terminal reply")?;
     tagged_frame(&bytes, "final", true)
 }
+// r[impl wire.reply]
 async fn client_frame(
     op: Op,
     control: &mut Control,
@@ -350,12 +394,14 @@ async fn client_frame(
     }
     Ok(Frame::Sample(buffered.take().unwrap()))
 }
+// r[impl wire.reply]
 fn diagnostic(payload: &Value) -> String {
     match payload {
         Value::String(reason) => reason.clone(),
         other => print(other),
     }
 }
+// r[impl wire.reply]
 fn tagged_frame(bytes: &[u8], terminal: &str, allow_sample: bool) -> Result<Frame, String> {
     let Value::List(fields) = decode(bytes)? else {
         return Err("expected a reply list".into());
@@ -375,12 +421,15 @@ fn tagged_frame(bytes: &[u8], terminal: &str, allow_sample: bool) -> Result<Fram
         _ => Err("invalid reply form".into()),
     }
 }
+// r[impl external.samples]
 pub async fn sample(tx: &mut SendStream, data: &[u8]) -> Result<(), String> {
     line(tx, &Value::list([Value::sym("volatile"), decode(data)?])).await
 }
+// r[impl external.samples]
 pub async fn finish(tx: &mut SendStream, result: Result<Vec<u8>, String>) -> Result<(), String> {
     finish_tagged(tx, "final", result).await
 }
+// r[impl wire.reply]
 async fn finish_tagged(
     tx: &mut SendStream,
     terminal: &str,
@@ -402,6 +451,8 @@ async fn finish_tagged(
     }
     tx.finish().map_err(message)
 }
+// r[impl blob.transfer]
+// r[impl blob.frames]
 pub(crate) async fn blob_frame(rx: &mut RecvStream) -> Result<Frame, String> {
     let mut head = [0; 5];
     rx.read_exact(&mut head).await.map_err(message)?;
@@ -418,6 +469,8 @@ pub(crate) async fn blob_frame(rx: &mut RecvStream) -> Result<Frame, String> {
         _ => Err("unknown reply frame".into()),
     }
 }
+// r[impl blob.transfer]
+// r[impl blob.frames]
 async fn write(tx: &mut SendStream, tag: u8, data: &[u8]) -> Result<(), String> {
     if data.len() > LIMIT {
         return Err("reply exceeds frame limit".into());
@@ -428,9 +481,12 @@ async fn write(tx: &mut SendStream, tag: u8, data: &[u8]) -> Result<(), String> 
         .map_err(message)?;
     tx.write_all(data).await.map_err(message)
 }
+// r[impl blob.transfer]
 pub(crate) async fn blob_sample(tx: &mut SendStream, data: &[u8]) -> Result<(), String> {
     write(tx, 0, data).await
 }
+// r[impl blob.transfer]
+// r[impl blob.frames]
 async fn blob_finish(tx: &mut SendStream, result: Result<Vec<u8>, String>) -> Result<(), String> {
     match result {
         Ok(bytes) => write(tx, 1, &bytes).await?,
@@ -438,6 +494,7 @@ async fn blob_finish(tx: &mut SendStream, result: Result<Vec<u8>, String>) -> Re
     }
     tx.finish().map_err(message)
 }
+// r[impl wire.reply]
 pub async fn once(conn: &Connection, op: Op, body: &[u8]) -> Result<Vec<u8>, String> {
     let mut rx = request(conn, op, body).await?;
     let mut chunks = Vec::new();
@@ -456,6 +513,7 @@ pub async fn once(conn: &Connection, op: Op, body: &[u8]) -> Result<Vec<u8>, Str
     }
 }
 
+// r[impl server.identity]
 pub fn address(text: &str) -> Result<EndpointAddr, String> {
     let (id, ip) = text
         .split_once('@')

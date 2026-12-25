@@ -6,12 +6,16 @@ use iroh::endpoint::Connection;
 use std::{os::unix::process::ExitStatusExt, process::Stdio};
 use tokio::{io::AsyncReadExt, process::ChildStderr};
 
+// r[impl hands.blob-error]
 const STDERR_LIMIT: usize = 4096;
 
+// r[impl hands.blob-error]
 // A descendant can retain stdout or stderr after bash exits. Cancel the entire command group on timeout or disconnect.
 struct CommandGroup(Option<libc::pid_t>);
 
+// r[impl hands.blob-error]
 impl Drop for CommandGroup {
+    // r[impl hands.blob-error]
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
             // SAFETY: the child starts its own process group with this positive PID as its group ID.
@@ -20,6 +24,7 @@ impl Drop for CommandGroup {
     }
 }
 
+// r[impl hands.blob-error]
 async fn capture_stderr(mut pipe: ChildStderr, diagnostic: &mut Vec<u8>) -> std::io::Result<()> {
     let mut chunk = [0; 8192];
     loop {
@@ -32,6 +37,9 @@ async fn capture_stderr(mut pipe: ChildStderr, diagnostic: &mut Vec<u8>) -> std:
     }
 }
 
+// r[impl hands.blob]
+// r[impl hands.timeout]
+// r[impl hands.blob-error]
 pub(super) async fn run(
     args: &Value,
     conn: &Connection,

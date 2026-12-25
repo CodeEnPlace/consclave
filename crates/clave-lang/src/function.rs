@@ -8,8 +8,11 @@ use std::{
     collections::HashSet,
     sync::atomic::{AtomicU64, Ordering},
 };
+// r[impl value.callable-order]
 static NEXT_FUNCTION: AtomicU64 = AtomicU64::new(1);
 
+// r[impl function.arguments]
+// r[impl function.capture]
 pub(crate) fn function(
     parameters: Vector<Value>,
     body: Vector<Value>,
@@ -25,6 +28,8 @@ pub(crate) fn function(
     }
 }
 
+// r[impl eval.parameter-validation]
+// r[impl function.parameters]
 pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Error> {
     let mut seen = HashSet::new();
     let mut optional = false;
@@ -55,6 +60,10 @@ pub(crate) fn validate(params: &Vector<Value>) -> Result<(), Error> {
     Ok(())
 }
 
+// r[impl function.partial]
+// r[impl function.defaults]
+// r[impl function.excess]
+// r[impl function.body]
 pub(crate) async fn call(
     scope: &mut Scope,
     callee: Value,
@@ -138,6 +147,7 @@ pub(crate) async fn call(
     scope.globals = local.globals;
     Ok(result)
 }
+// r[impl value.callable-order]
 pub fn restore_function(
     id: u64,
     parameters: Vector<Value>,

@@ -1,14 +1,23 @@
 #![recursion_limit = "256"]
 //! Clave language definition. Start with Value, then evaluate, then function calls.
+// r[impl error.abort]
 mod error;
 pub use error::Error;
+// r[impl eval.transaction]
 mod eval;
+// r[impl function.arguments]
 mod function;
+// r[impl value.predicate-inspection]
 mod inspect;
+// r[impl locks.entries]
 mod object;
+// r[impl reader.form]
 mod reader;
+// r[impl scope.root]
 mod scope;
+// r[impl form.quasiquote]
 mod template;
+// r[impl value.variants]
 mod value;
 
 pub use eval::{evaluate, evaluate_read_only, force};
@@ -18,5 +27,6 @@ pub use reader::{print, read};
 pub use scope::{Bindings, Host, Scope};
 pub use value::*;
 
+// r[impl interpreter.readers]
 mod interpreter;
 pub use interpreter::Interpreter;

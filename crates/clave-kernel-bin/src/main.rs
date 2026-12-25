@@ -9,6 +9,8 @@ use std::{
     path::PathBuf,
 };
 
+// r[impl server.identity]
+// r[impl server.relay]
 #[derive(Parser)]
 struct Cli {
     /// Private identity file. A missing file is created with mode 0600.
@@ -20,6 +22,8 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+// r[impl server.transport]
+// r[impl blob.transfer]
 #[derive(Subcommand)]
 enum Command {
     Serve {
@@ -44,6 +48,9 @@ enum Command {
     },
 }
 
+// r[impl server.session]
+// r[impl server.identity]
+// r[impl blob.transfer]
 async fn run(cli: Cli) -> Result<(), String> {
     let identity = match &cli.command {
         Command::Serve { directory } => {
@@ -111,6 +118,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     endpoint.close().await;
     Ok(())
 }
+// r[impl server.session]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
     match tokio::task::LocalSet::new()

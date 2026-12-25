@@ -1,5 +1,7 @@
 //! A hand serves reverse calls on its authenticated outbound kernel connection.
+// r[impl hands.blob]
 mod blob_command;
+// r[impl hands.bash]
 mod command;
 
 use clave_kernel_lib::{
@@ -14,18 +16,25 @@ use iroh::{
 use std::path::Path;
 use tokio::sync::mpsc;
 
+// r[impl hands.registration]
 const ROUTE: &str = "hand";
+// r[impl hands.registration]
 pub struct Hand {
     endpoint: Endpoint,
     connection: Connection,
     binding: String,
 }
 
+// r[impl hands.registration]
+// r[impl hands.execution]
 impl Hand {
+    // r[impl hands.registration]
     pub async fn attach(peer: &str, identity: Option<&Path>) -> Result<Self, String> {
         Self::attach_with_relay(peer, identity, None).await
     }
 
+    // r[impl hands.registration]
+    // r[impl server.relay]
     pub async fn attach_with_relay(
         peer: &str,
         identity: Option<&Path>,
@@ -52,10 +61,12 @@ impl Hand {
             binding,
         })
     }
+    // r[impl hands.registration]
     pub fn binding(&self) -> &str {
         &self.binding
     }
 
+    // r[impl hands.execution]
     pub async fn serve(self) -> Result<(), String> {
         let (tx, mut incoming) = mpsc::channel(16);
         let accept = tokio::spawn(wire::accept_streams(self.connection, tx));
@@ -77,6 +88,9 @@ impl Hand {
     }
 }
 
+// r[impl hands.metadata]
+// r[impl hands.bash]
+// r[impl hands.blob]
 async fn reply(req: Request, public_key: PublicKey) {
     let mut response = Reply::new(req.reply);
     let result = dispatch(
@@ -91,6 +105,9 @@ async fn reply(req: Request, public_key: PublicKey) {
     let _ = response.finish(result).await;
 }
 
+// r[impl hands.metadata]
+// r[impl hands.bash]
+// r[impl hands.blob]
 async fn dispatch(
     op: Op,
     body: &[u8],
@@ -126,19 +143,30 @@ async fn dispatch(
     }
 }
 
+// r[impl hands.bash]
+// r[impl hands.blob]
 /// A response can publish provisional values before consuming the stream with its terminal result.
 pub struct Reply(SendStream);
+// r[impl hands.bash]
+// r[impl hands.blob]
 impl Reply {
+    // r[impl hands.bash]
+    // r[impl hands.blob]
     pub fn new(stream: SendStream) -> Self {
         Self(stream)
     }
+    // r[impl hands.bash]
     pub async fn sample(&mut self, value: &Value) -> Result<(), String> {
         wire::sample(&mut self.0, &plain(value)?).await
     }
+    // r[impl hands.bash]
+    // r[impl hands.blob]
     pub async fn finish(mut self, result: Result<Value, String>) -> Result<(), String> {
         wire::finish(&mut self.0, result.and_then(|v| plain(&v))).await
     }
 }
+// r[impl hands.bash]
+// r[impl hands.blob]
 fn plain(v: &Value) -> Result<Vec<u8>, String> {
     if !v.is_plain() {
         return Err("hand reply must contain plain data".into());

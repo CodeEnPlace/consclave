@@ -7,10 +7,15 @@ use std::{
     time::Duration,
 };
 
+// r[verify interpreter.readers]
 type Arrival = mpsc::Sender<(thread::ThreadId, mpsc::Sender<()>)>;
+// r[verify interpreter.readers]
 static ARRIVAL: OnceLock<Arrival> = OnceLock::new();
+// r[verify interpreter.readers]
 const DEADLINE: Duration = Duration::from_secs(5);
 
+// r[verify interpreter.readers]
+// r[verify host.native]
 fn identify(scope: Scope, _: Vec<Value>) -> BoxFuture<'static, clave_lang::Outcome> {
     async move {
         let (release, wait) = mpsc::channel();
@@ -26,16 +31,23 @@ fn identify(scope: Scope, _: Vec<Value>) -> BoxFuture<'static, clave_lang::Outco
     .boxed()
 }
 
+// r[verify host.native]
 struct ThreadProbe;
+// r[verify host.native]
 impl Host for ThreadProbe {
+    // r[verify host.native]
     fn pure_native(&self, name: &str) -> bool {
         name == "identify"
     }
+    // r[verify host.native]
     fn call(&self, _: &Value, _: Vec<Value>) -> Result<Value, Error> {
         Err(Error::NoHost)
     }
 }
 
+// r[verify interpreter.readers]
+// r[verify value.persistence]
+// r[verify host.native]
 #[test]
 fn readers_use_distinct_threads_and_keep_their_snapshot_across_publication() {
     let mut scope = Scope {

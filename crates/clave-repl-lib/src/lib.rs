@@ -5,6 +5,7 @@ use clave_kernel_lib::{
 };
 use std::{io::Write, path::Path};
 
+// r[impl repl.mode]
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 pub enum Mode {
     Query,
@@ -12,6 +13,8 @@ pub enum Mode {
     Subscription,
 }
 
+// r[impl cli.form]
+// r[impl repl.mode]
 pub async fn run(
     peer: &str,
     identity: Option<&Path>,
@@ -22,6 +25,10 @@ pub async fn run(
     run_with_relay(peer, identity, None, mode, sexp, output).await
 }
 
+// r[impl cli.form]
+// r[impl repl.mode]
+// r[impl cli.output]
+// r[impl server.relay]
 pub async fn run_with_relay(
     peer: &str,
     identity: Option<&Path>,

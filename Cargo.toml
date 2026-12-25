@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/clave-*"]
+exclude = ["crates/clave_core", "crates/clave_cli"]
 resolver = "3"
 
 [workspace.package]

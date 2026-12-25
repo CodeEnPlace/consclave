@@ -2,25 +2,32 @@
 use crate::{Error, PublicKey, Value};
 use im::OrdMap;
 
+// r[impl locks.entries]
+// r[impl value.persistence]
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Object {
     pub entries: OrdMap<Value, Value>,
     pub owners: OrdMap<Value, PublicKey>,
 }
 
+// r[impl locks.entries]
 #[derive(Clone, Copy, Default)]
 pub struct Authority {
     pub caller: Option<PublicKey>,
     pub is_admin: bool,
 }
 
+// r[impl locks.entries]
 impl Authority {
+    // r[impl locks.entries]
     pub fn permits(self, owner: PublicKey) -> bool {
         self.caller.is_some() && (self.caller == Some(owner) || self.is_admin)
     }
 }
 
+// r[impl locks.entries]
 impl From<OrdMap<Value, Value>> for Object {
+    // r[impl locks.entries]
     fn from(entries: OrdMap<Value, Value>) -> Self {
         Self {
             entries,
@@ -29,7 +36,10 @@ impl From<OrdMap<Value, Value>> for Object {
     }
 }
 
+// r[impl locks.entries]
 impl Object {
+    // r[impl locks.entries]
+    // r[impl locks.owner]
     pub fn owner(&self, path: &[Value]) -> Result<Option<PublicKey>, Error> {
         let (key, rest) = path
             .split_first()
@@ -46,6 +56,7 @@ impl Object {
         child.owner(rest)
     }
 
+    // r[impl locks.entries]
     pub fn set(&mut self, key: Value, mut value: Value, who: Authority) -> Result<(), Error> {
         self.check(&key, who)?;
         if let Some(old) = self.entries.get(&key) {
@@ -55,6 +66,7 @@ impl Object {
         Ok(())
     }
 
+    // r[impl locks.entries]
     fn check(&self, key: &Value, who: Authority) -> Result<(), Error> {
         if let Some(owner) = self.owners.get(key)
             && !who.permits(*owner)
@@ -64,6 +76,7 @@ impl Object {
         Ok(())
     }
 
+    // r[impl locks.entries]
     pub fn lock(&mut self, path: &[Value], who: Authority, lock: bool) -> Result<(), Error> {
         let (key, rest) = path
             .split_first()
@@ -90,6 +103,7 @@ impl Object {
 }
 
 // An ancestor replacement cannot silently drop a descendant's lock.
+// r[impl locks.entries]
 fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
     if old == new {
         return Ok(());
@@ -136,6 +150,7 @@ fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
     }
     Ok(())
 }
+// r[impl locks.entries]
 fn protected(v: &Value, who: Authority) -> bool {
     match v {
         Value::Map(o) => {

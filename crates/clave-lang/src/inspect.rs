@@ -3,6 +3,7 @@ use crate::{Scope, Value};
 use im::Vector;
 use std::collections::HashSet;
 
+// r[impl inspect.effects]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Effect {
     Pure,
@@ -11,6 +12,8 @@ enum Effect {
 }
 use Effect::*;
 
+// r[impl value.predicate-inspection]
+// r[impl value.predicates]
 pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
     let value = match form {
         Value::Symbol(s) if s != "true" && s != "false" => scope.lookup(s),
@@ -49,6 +52,7 @@ pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
     Value::sym(if yes { "true" } else { "false" })
 }
 
+// r[impl value.predicates]
 /// Inspection may look through settled calls. The wire still requires a materialized plain value.
 fn plain_now(value: &Value) -> bool {
     match value {
@@ -64,10 +68,12 @@ fn plain_now(value: &Value) -> bool {
     }
 }
 
+// r[impl inspect.effects]
 pub(crate) fn pure_callable(scope: &Scope, value: &Value) -> bool {
     value_effect(scope, value, &mut HashSet::new()) == Pure
 }
 
+// r[impl inspect.effects]
 fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect {
     match value {
         Value::ExternalMutation(..) => UnknownOrIrreversible,
@@ -97,6 +103,7 @@ fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect
         _ => Pure,
     }
 }
+// r[impl inspect.effects]
 fn body_effect(
     scope: &mut Scope,
     params: &Vector<Value>,
@@ -120,6 +127,7 @@ fn body_effect(
     }
     effect.max(sequence(scope, body.iter(), seen))
 }
+// r[impl inspect.effects]
 fn sequence<'a>(
     scope: &mut Scope,
     forms: impl Iterator<Item = &'a Value>,
@@ -130,6 +138,7 @@ fn sequence<'a>(
         .max()
         .unwrap_or(Pure)
 }
+// r[impl inspect.effects]
 fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effect {
     let Value::List(xs) = form else { return Pure };
     let Some(head) = xs.front() else { return Pure };

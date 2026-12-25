@@ -6,19 +6,24 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+// r[impl external.samples]
 #[derive(Clone)]
 pub enum Sample {
     Waiting,
     Preview(Value),
     Done(Result<Value, Error>),
 }
+// r[impl external.samples]
 pub struct Call {
     id: u64,
     rx: watch::Receiver<Sample>,
     ping: mpsc::Sender<()>,
 }
+// r[impl external.samples]
 impl Call {
+    // r[impl external.samples]
     pub fn channel() -> (watch::Sender<Sample>, Value, mpsc::Receiver<()>) {
+        // r[impl external.samples]
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let (tx, rx) = watch::channel(Sample::Waiting);
         let (ping, requests) = mpsc::channel(1);
@@ -32,16 +37,20 @@ impl Call {
             requests,
         )
     }
+    // r[impl volatile.snapshot]
     pub fn interrupted(reason: String) -> Value {
         let (tx, value, _) = Self::channel();
         tx.send_replace(Sample::Done(Err(Error::Host(reason))));
         value
     }
 }
+// r[impl external.samples]
 impl Pending for Call {
+    // r[impl external.samples]
     fn id(&self) -> u64 {
         self.id
     }
+    // r[impl external.samples]
     fn sample(&self) -> Result<Option<Value>, Error> {
         match &*self.rx.borrow() {
             Sample::Waiting => Ok(None),
@@ -49,9 +58,12 @@ impl Pending for Call {
             Sample::Done(r) => r.clone().map(Some),
         }
     }
+    // r[impl external.samples]
     fn finished(&self) -> bool {
         matches!(*self.rx.borrow(), Sample::Done(_))
     }
+    // r[impl external.samples]
+    // r[impl peek.observation]
     fn read(&self, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
         if preview && !self.finished() {
             let _ = self.ping.try_send(());
@@ -73,11 +85,14 @@ impl Pending for Call {
     }
 }
 
+// r[verify external.samples]
 #[cfg(test)]
 mod tests {
     use super::*;
     use clave_lang::{Scope, evaluate, read};
 
+    // r[verify value.plain]
+    // r[verify external.samples]
     #[tokio::test]
     async fn plain_predicate_tracks_terminals_through_aliases_and_collections() {
         let (updates, value, _) = Call::channel();

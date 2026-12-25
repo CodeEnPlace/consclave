@@ -1,6 +1,7 @@
 use clave_lang::{Error, Scope, evaluate, read};
 use futures::executor::block_on;
 
+// r[verify peek.dependencies]
 #[test]
 fn peek_returns_the_reached_impure_call_with_original_operands() {
     let (scope, _) = block_on(evaluate(
@@ -26,6 +27,7 @@ fn peek_returns_the_reached_impure_call_with_original_operands() {
     ));
 }
 
+// r[verify inspect.effects]
 #[test]
 fn unary_peek_is_pure_even_when_its_operand_is_impure() {
     let (scope, _) = block_on(evaluate(

@@ -10,6 +10,15 @@ use tokio::{
     time::timeout,
 };
 
+// r[verify volatile.publication]
+// r[verify external.samples]
+// r[verify external.handle]
+// r[verify blob.sources]
+// r[verify volatile.alias]
+// r[verify peek.observation]
+// r[verify volatile.binding]
+// r[verify volatile.demand]
+// r[verify value.volatile]
 #[tokio::test(flavor = "current_thread")]
 async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
     LocalSet::new()
@@ -83,6 +92,10 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
                 panic!("expected final sample")
             };
             assert_eq!(v, handle.as_bytes());
+            assert_eq!(
+                wire::once(&conn, Op::Eval, b"(peek x)").await.unwrap(),
+                handle.as_bytes()
+            );
             assert_eq!(
                 wire::once(&conn, Op::Eval, b"(clave/is-volatile y)")
                     .await

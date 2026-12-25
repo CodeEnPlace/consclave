@@ -11,6 +11,10 @@ use tokio::{
     time::timeout,
 };
 
+// r[verify hands.registration]
+// r[verify hands.metadata]
+// r[verify hands.timeout]
+// r[verify server.relay]
 #[tokio::test(flavor = "current_thread")]
 async fn hand_registers_one_callable_and_serves_metadata() {
     LocalSet::new()
@@ -71,12 +75,32 @@ async fn hand_registers_one_callable_and_serves_metadata() {
                     .await
                     .is_err()
             );
+            for invalid in [
+                "'version 1",
+                "'public-key 1",
+                "'bash '(0 \"pwd\")",
+                "'bash-blob '(-1 \"pwd\")",
+                // Fits an f64 duration but overflows the monotonic clock.
+                "'bash '(10000000000000000000 \"pwd\")",
+                // Exceeds the representable duration range itself.
+                "'bash-blob '(100000000000000000000 \"pwd\")",
+            ] {
+                let call = format!("({name} {invalid})");
+                assert!(
+                    wire::once(&conn, Op::Eval, call.as_bytes()).await.is_err(),
+                    "{call}"
+                );
+            }
             hand.kill().await.unwrap();
             kernel.shutdown().await.unwrap();
         })
         .await;
 }
 
+// r[verify hands.bash]
+// r[verify hands.text-output]
+// r[verify hands.timeout]
+// r[verify hands.execution]
 #[tokio::test(flavor = "current_thread")]
 async fn commands_stream_cumulative_output_and_report_exit_status() {
     use clave_lang::{Value, print, read};
@@ -110,6 +134,8 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
                 ("echo 'one;two' '$HOME'", "one;two $HOME\n", 0.),
                 ("cat \"quoted file\"", "file data", 0.),
                 ("ls", "quoted file\n", 0.),
+                // Stdin is closed, so a reader sees EOF instead of blocking until the deadline.
+                ("cat; printf drained", "drained", 0.),
             ] {
                 let args = Value::list([Value::num(3.), Value::String(command.into())]);
                 let source = format!("({name} 'bash '{})", print(&args));
@@ -125,6 +151,19 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
                 );
                 assert_eq!(result.entries[&Value::sym("exit-code")], Value::num(status));
             }
+            let source = format!("({name} 'bash '(0.25 \"(sleep 0.5; printf late) & wait\"))");
+            let inherited = timeout(
+                Duration::from_secs(4),
+                wire::once(&conn, Op::Eval, source.as_bytes()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                read(std::str::from_utf8(&inherited).unwrap()).unwrap(),
+                read("{output \"late\" exit-code 124}").unwrap()
+            );
+
             let fifo = work.path().join("gate");
             assert!(
                 Command::new("mkfifo")
@@ -149,6 +188,15 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
                 read(std::str::from_utf8(&first).unwrap()).unwrap(),
                 read("{output \"\" exit-code ()}").unwrap()
             );
+            let independent = format!("({name} 'bash '(1.5 \"printf independent\"))");
+            let completed = wire::once(&conn, Op::Eval, independent.as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(
+                read(std::str::from_utf8(&completed).unwrap()).unwrap(),
+                read("{output \"independent\" exit-code 0}").unwrap()
+            );
+
             let mut writer = timeout(
                 Duration::from_secs(2),
                 tokio::fs::OpenOptions::new().write(true).open(fifo),
@@ -157,7 +205,7 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
             .unwrap()
             .unwrap();
             use tokio::io::AsyncWriteExt;
-            writer.write_all(b"one").await.unwrap();
+            writer.write_all(b"one\xe2").await.unwrap();
             writer.flush().await.unwrap();
             let wire::Frame::Sample(first) = wire::frame(&mut output).await.unwrap() else {
                 panic!("expected first bytes")
@@ -166,14 +214,14 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
                 read(std::str::from_utf8(&first).unwrap()).unwrap(),
                 read("{output \"one\" exit-code ()}").unwrap()
             );
-            writer.write_all(b"two").await.unwrap();
+            writer.write_all(b"\x82\xac\xfftwo").await.unwrap();
             writer.flush().await.unwrap();
             let wire::Frame::Sample(second) = wire::frame(&mut output).await.unwrap() else {
                 panic!("expected more bytes")
             };
             assert_eq!(
                 read(std::str::from_utf8(&second).unwrap()).unwrap(),
-                read("{output \"onetwo\" exit-code ()}").unwrap()
+                read("{output \"one€�two\" exit-code ()}").unwrap()
             );
             let terminal = timeout(
                 Duration::from_secs(6),
@@ -184,7 +232,7 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
             .unwrap();
             assert_eq!(
                 read(std::str::from_utf8(&terminal).unwrap()).unwrap(),
-                read("{output \"onetwo\" exit-code 124}").unwrap()
+                read("{output \"one€�two\" exit-code 124}").unwrap()
             );
             let write = async {
                 writer.write_all(b"closed").await?;
@@ -213,6 +261,9 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
         .await;
 }
 
+// r[verify hands.blob]
+// r[verify hands.blob-error]
+// r[verify hands.timeout]
 #[tokio::test(flavor = "current_thread")]
 async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics() {
     use clave_kernel_lib::BlobStore;
@@ -223,7 +274,9 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
         let work = tempfile::tempdir().unwrap();
         let payload = b"binary\0\xff\x80\n";
         std::fs::write(work.path().join("payload"), payload).unwrap();
-        std::fs::write(work.path().join("diagnostic"), vec![b'x'; 100_000]).unwrap();
+        let mut diagnostic = vec![b'x'; 4096];
+        diagnostic.extend(vec![b'y'; 100_000]);
+        std::fs::write(work.path().join("diagnostic"), diagnostic).unwrap();
         let reference = BlobStore::open(&work.path().join("expected")).unwrap();
         let expected = reference.put(payload).unwrap();
         let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path())
@@ -312,6 +365,9 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
                 reason.contains(if code == "23" { "xxxxxxxx" } else { "held" }),
                 "{reason}"
             );
+            if code == "23" {
+                assert!(reason.ends_with(&"x".repeat(4096)), "{reason}");
+            }
             assert!(!reason.contains("private-stdout"));
             assert!(
                 reason.len() < 5000,

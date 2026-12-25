@@ -8,6 +8,10 @@ use tokio::{
     time::timeout,
 };
 
+// r[verify cli.form]
+// r[verify repl.mode]
+// r[verify cli.output]
+// r[verify server.relay]
 #[tokio::test(flavor = "current_thread")]
 async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
     LocalSet::new()
@@ -57,6 +61,17 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
                 String::from_utf8_lossy(&explicit_relay.stderr)
             );
             assert_eq!(explicit_relay.stdout, b"42\n");
+
+            // The identity file is the client's persistent key: a second run reuses it rather than rewriting one.
+            let persisted = std::fs::read(&identity).unwrap();
+            assert!(!persisted.is_empty());
+            let reused = client("query", "42").output().await.unwrap();
+            assert!(
+                reused.status.success(),
+                "{}",
+                String::from_utf8_lossy(&reused.stderr)
+            );
+            assert_eq!(std::fs::read(&identity).unwrap(), persisted);
 
             let initial = client("mutation", "(begin (let counter 1) (lock counter) counter)")
                 .output()

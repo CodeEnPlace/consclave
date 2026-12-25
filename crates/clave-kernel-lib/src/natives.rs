@@ -3,6 +3,7 @@ use clave_lang::{Error, NativeFn, Object, Outcome, Scope, Value};
 use futures::{FutureExt, future::BoxFuture};
 use std::cmp::Ordering;
 
+// r[impl kernel.initial]
 macro_rules! native {
     ($name:ident, $prepare:ident, |$s:ident,$args:ident| $body:block) => {
         fn $name(scope: Scope, args: Vec<Value>) -> BoxFuture<'static, Outcome> {
@@ -15,6 +16,7 @@ macro_rules! native {
         }
     };
 }
+// r[impl kernel.initial]
 async fn settled(args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     let mut ready = Vec::with_capacity(args.len());
     for arg in args {
@@ -22,9 +24,11 @@ async fn settled(args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     }
     Ok(ready)
 }
+// r[impl kernel.initial]
 async fn unchanged(args: Vec<Value>, _: bool) -> Result<Vec<Value>, Error> {
     Ok(args)
 }
+// r[impl kernel.initial]
 async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     if let Some(first) = args.first_mut()
         && matches!(first, Value::Volatile(_))
@@ -36,6 +40,7 @@ async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, 
     }
     Ok(args)
 }
+// r[impl primitive.number]
 fn numbers(args: &[Value]) -> Result<Vec<f64>, Error> {
     args.iter()
         .map(|v| match v {
@@ -44,13 +49,17 @@ fn numbers(args: &[Value]) -> Result<Vec<f64>, Error> {
         })
         .collect()
 }
+// r[impl primitive.list]
 native!(list, unchanged, |_scope, args| { Ok(Value::list(args)) });
+// r[impl primitive.number]
 native!(add, settled, |_scope, args| {
     Ok(Value::num(numbers(&args)?.into_iter().sum()))
 });
+// r[impl primitive.number]
 native!(multiply, settled, |_scope, args| {
     Ok(Value::num(numbers(&args)?.into_iter().product()))
 });
+// r[impl primitive.number]
 native!(subtract, settled, |_scope, args| {
     let ns = numbers(&args)?;
     let (n, rest) = ns
@@ -62,12 +71,14 @@ native!(subtract, settled, |_scope, args| {
         rest.iter().fold(*n, |a, b| a - b)
     }))
 });
+// r[impl builtin.logic]
 native!(eq, settled, |_scope, args| {
     let [a, b] = args.as_slice() else {
         return Err(Error::InvalidArguments("= expects two values"));
     };
     Ok(Value::sym(if a == b { "true" } else { "false" }))
 });
+// r[impl builtin.logic]
 native!(less, settled, |_scope, args| {
     let [a, b] = args.as_slice() else {
         return Err(Error::InvalidArguments("< expects two values"));
@@ -78,12 +89,14 @@ native!(less, settled, |_scope, args| {
         "false"
     }))
 });
+// r[impl primitive.collection]
 native!(get, object_args, |_scope, args| {
     let [Value::Map(o), key] = args.as_slice() else {
         return Err(Error::TypeMismatch("get expects an object and key"));
     };
     o.entries.get(key).cloned().ok_or(Error::MissingKey)
 });
+// r[impl primitive.collection]
 native!(assoc, object_args, |scope, args| {
     let [Value::Map(o), key, v] = args.as_slice() else {
         return Err(Error::TypeMismatch(
@@ -94,6 +107,7 @@ native!(assoc, object_args, |scope, args| {
     o.set(key.clone(), v.clone(), scope.effective_authority())?;
     Ok(Value::Map(o))
 });
+// r[impl primitive.list]
 native!(cons, unchanged, |_scope, args| {
     let [v, Value::List(tail)] = args.as_slice() else {
         return Err(Error::InvalidArguments("cons expects a value and a list"));
@@ -102,12 +116,14 @@ native!(cons, unchanged, |_scope, args| {
     xs.push_front(v.clone());
     Ok(Value::List(xs))
 });
+// r[impl primitive.list]
 native!(first, object_args, |_scope, args| {
     let [Value::List(xs)] = args.as_slice() else {
         return Err(Error::TypeMismatch("first expects a list"));
     };
     xs.front().cloned().ok_or(Error::EmptyList)
 });
+// r[impl primitive.list]
 native!(rest, object_args, |_scope, args| {
     let [Value::List(xs)] = args.as_slice() else {
         return Err(Error::TypeMismatch("rest expects a list"));
@@ -116,24 +132,28 @@ native!(rest, object_args, |_scope, args| {
     xs.pop_front();
     Ok(Value::List(xs))
 });
+// r[impl primitive.collection]
 native!(keys, object_args, |_scope, args| {
     let [Value::Map(obj)] = args.as_slice() else {
         return Err(Error::TypeMismatch("keys expects an object"));
     };
     Ok(Value::list(obj.entries.keys().cloned()))
 });
+// r[impl primitive.serialization]
 native!(parse, settled, |_scope, args| {
     let [Value::String(s)] = args.as_slice() else {
         return Err(Error::InvalidArguments("read expects a string"));
     };
     clave_lang::read(s)
 });
+// r[impl primitive.serialization]
 native!(render, settled, |_scope, args| {
     let [v] = args.as_slice() else {
         return Err(Error::InvalidArguments("print expects one value"));
     };
     Ok(Value::String(clave_lang::print(v)))
 });
+// r[impl external.handle]
 fn external(args: &[Value], query: bool) -> Result<Value, Error> {
     let [Value::String(peer), Value::List(parts)] = args else {
         return Err(Error::TypeMismatch("expected peer key and path list"));
@@ -157,12 +177,15 @@ fn external(args: &[Value], query: bool) -> Result<Value, Error> {
         Value::ExternalMutation(peer, path)
     })
 }
+// r[impl external.handle]
 native!(external_query, settled, |_scope, args| {
     external(&args, true)
 });
+// r[impl external.handle]
 native!(external_mutation, settled, |_scope, args| {
     external(&args, false)
 });
+// r[impl kernel.initial]
 pub const NATIVES: &[(&str, NativeFn)] = &[
     ("+", add),
     ("-", subtract),
@@ -181,6 +204,7 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("clave/external-query", external_query),
     ("clave/external-mutation", external_mutation),
 ];
+// r[impl kernel.initial]
 pub fn initial() -> Object {
     NATIVES
         .iter()

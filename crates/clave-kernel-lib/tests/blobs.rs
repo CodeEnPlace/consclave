@@ -1,5 +1,6 @@
 use clave_kernel_lib::BlobStore;
 
+// r[verify blob.store]
 #[test]
 fn blobs_survive_reopen_and_reject_mismatched_transfers() {
     let dir = tempfile::tempdir().unwrap();
@@ -13,6 +14,7 @@ fn blobs_survive_reopen_and_reject_mismatched_transfers() {
     );
 }
 
+// r[verify blob.transfer]
 #[tokio::test(flavor = "current_thread")]
 async fn file_transfer_streams_past_the_expression_frame_limit() {
     use clave_kernel_lib::{Kernel, download, upload, wire};
@@ -47,6 +49,54 @@ async fn file_transfer_streams_past_the_expression_frame_limit() {
                     .finalize()
             };
             assert_eq!(digest(&src), digest(&dst));
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify blob.frames]
+// r[verify blob.transfer]
+#[tokio::test(flavor = "current_thread")]
+async fn binary_clients_exchange_length_prefixed_frames_on_both_alpns() {
+    use clave_kernel_lib::{Kernel, wire};
+    use iroh::{Endpoint, endpoint::presets};
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            for alpn in [wire::ALPN, wire::BLOB_ALPN] {
+                let conn = client.connect(kernel.addr(), alpn).await.unwrap();
+                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+                tx.write_all(&[6, 255]).await.unwrap();
+                tx.finish().unwrap();
+                let reply = rx.read_to_end(13).await.unwrap();
+                assert_eq!(&reply[..5], &[1, 0, 0, 0, 8]);
+                assert_eq!(&reply[5..], &blake3::hash(&[255]).as_bytes()[..8]);
+
+                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+                tx.write_all(&[5]).await.unwrap();
+                tx.write_all(&reply[5..]).await.unwrap();
+                tx.finish().unwrap();
+                assert_eq!(
+                    rx.read_to_end(11).await.unwrap(),
+                    [0, 0, 0, 0, 1, 255, 1, 0, 0, 0, 0]
+                );
+
+                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+                tx.write_all(&[5, 255]).await.unwrap();
+                tx.finish().unwrap();
+                let reply = rx.read_to_end(256).await.unwrap();
+                assert_eq!(reply[0], 2);
+                assert_eq!(
+                    u32::from_be_bytes(reply[1..5].try_into().unwrap()) as usize,
+                    reply.len() - 5
+                );
+                assert_eq!(&reply[5..], b"expected 8-byte blob id");
+            }
             kernel.shutdown().await.unwrap();
         })
         .await;

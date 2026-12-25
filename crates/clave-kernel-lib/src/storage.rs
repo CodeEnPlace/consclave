@@ -8,11 +8,14 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+// r[impl server.session]
 pub struct Storage {
     dir: PathBuf,
     _lock: File,
 }
+// r[impl server.session]
 impl Storage {
+    // r[impl server.retention]
     pub fn hour() -> io::Result<u64> {
         Ok(SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -20,6 +23,8 @@ impl Storage {
             .as_secs()
             / 3600)
     }
+    // r[impl server.recovery]
+    // r[impl kernel.initial]
     pub fn open(dir: &Path) -> Result<(Self, Object), String> {
         fs::create_dir_all(dir).map_err(message)?;
         let lock = File::options()
@@ -43,6 +48,8 @@ impl Storage {
             root,
         ))
     }
+    // r[impl server.durability]
+    // r[impl server.retention]
     pub async fn write(&self, root: &Object) -> Result<(), String> {
         let text = snapshot::save(root)?;
         let dir = self.dir.clone();

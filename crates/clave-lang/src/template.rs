@@ -3,6 +3,7 @@ use crate::{Error, Scope, Value, eval::expression};
 use futures::{FutureExt, future::BoxFuture};
 use im::Vector;
 
+// r[impl form.quasiquote]
 fn operator(v: &Value) -> Option<&str> {
     let Value::List(xs) = v else { return None };
     match xs.front() {
@@ -10,12 +11,15 @@ fn operator(v: &Value) -> Option<&str> {
         _ => None,
     }
 }
+// r[impl eval.quasiquote]
 fn operand(v: &Value) -> Result<&Value, Error> {
     match v {
         Value::List(xs) if xs.len() == 2 => Ok(&xs[1]),
         _ => Err(Error::TypeMismatch("expected one template operand")),
     }
 }
+// r[impl form.quasiquote]
+// r[impl eval.quasiquote]
 pub(crate) fn expand<'a>(
     scope: &'a mut Scope,
     v: &'a Value,

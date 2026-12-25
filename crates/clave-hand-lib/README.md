@@ -16,7 +16,7 @@ Use the printed name in a mutation. Command paths are relative to the hand proce
 
 Query `(peek job)` for the current sample, or subscribe to `job` for changes. The hand merges standard output and standard error into a cumulative string. While running it returns `{output "..." exit-code ()}`. On completion the exit code is numeric; timeout returns 124. A launch failure faults the call before any output is produced.
 
-The command string is passed to `bash -c` unaltered, so pipelines, redirection, substitution, and expansion all behave as they do in an interactive shell. File access uses the hand process's OS permissions. Every client connected to the kernel may invoke the hand; the hand authenticates the kernel on its outbound iroh connection.
+Each call runs the supplied string in a new noninteractive `bash -c` process with stdin connected to the null device. File access uses the hand process's OS permissions. Every client connected to the kernel may invoke the hand; the hand authenticates the kernel on its outbound iroh connection.
 
 ## Binary output
 

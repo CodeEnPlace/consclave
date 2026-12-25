@@ -5,6 +5,9 @@ use clave_kernel_lib::{
 use iroh::{Endpoint, endpoint::presets};
 use tokio::task::LocalSet;
 
+// r[verify server.session]
+// r[verify locks.entries]
+// r[verify locks.owner]
 #[tokio::test(flavor = "current_thread")]
 async fn network_bindings_survive_restart_and_locks_follow_copies() {
     LocalSet::new()
@@ -28,6 +31,23 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
                     .is_err()
             );
             assert_eq!(wire::once(&a, Op::Eval, b"(get n 'b)").await.unwrap(), b"3");
+            assert_eq!(
+                wire::once(&b, Op::Query, b"(clave/locked-by n b)")
+                    .await
+                    .unwrap(),
+                b"false"
+            );
+            assert_eq!(
+                wire::once(&b, Op::Query, b"(clave/locked-by m a deeper)")
+                    .await
+                    .unwrap(),
+                format!(r#""{}""#, alice.id()).as_bytes()
+            );
+            assert!(
+                wire::once(&b, Op::Query, b"(clave/locked-by n b deeper)")
+                    .await
+                    .is_err()
+            );
             kernel.shutdown().await.unwrap();
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
                 .await
@@ -44,6 +64,10 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
         .await;
 }
 
+// r[verify writer.closures]
+// r[verify writer.source]
+// r[verify snapshot.values]
+// r[verify wire.plain]
 #[tokio::test(flavor = "current_thread")]
 async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authority() {
     LocalSet::new()
@@ -92,6 +116,8 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
         .await;
 }
 
+// r[verify locks.admin]
+// r[verify eval.transaction]
 #[tokio::test(flavor = "current_thread")]
 async fn registry_membership_governs_lock_overrides_across_restart() {
     LocalSet::new()
@@ -227,6 +253,7 @@ async fn registry_membership_governs_lock_overrides_across_restart() {
         .await;
 }
 
+// r[verify server.recovery]
 #[tokio::test(flavor = "current_thread")]
 async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
     LocalSet::new()
@@ -247,4 +274,135 @@ async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
             assert_eq!(std::fs::read_to_string(state).unwrap(), old);
         })
         .await;
+}
+
+// r[verify kernel.initial]
+// r[verify primitive.number]
+// r[verify primitive.list]
+// r[verify primitive.collection]
+// r[verify primitive.serialization]
+// r[verify builtin.logic]
+#[tokio::test(flavor = "current_thread")]
+async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            for (source, expected) in [
+                (
+                    "(list (= (+) 0) (*) (- 3) (- 9 2 1) (< 2 3) (= 2 3))",
+                    "(true 1 -3 6 true false)",
+                ),
+                (
+                    "(list (first (cons 7 '())) (rest '(1 2)) (rest '()))",
+                    "(7 (2) ())",
+                ),
+                (
+                    "(list (keys (assoc {b 2} 'a 1)) (get {a 1} 'a))",
+                    "((a b) 1)",
+                ),
+                ("(read (print '(missing 1)))", "(missing 1)"),
+            ] {
+                assert_eq!(
+                    wire::once(&conn, Op::Query, source.as_bytes())
+                        .await
+                        .unwrap(),
+                    expected.as_bytes()
+                );
+            }
+            for invalid in [
+                "(+ 1 'a)",
+                "(get {} 'missing)",
+                "(first '())",
+                "(= 1)",
+                "(< 1)",
+                "(read \"1 2\")",
+            ] {
+                assert!(
+                    wire::once(&conn, Op::Query, invalid.as_bytes())
+                        .await
+                        .is_err(),
+                    "{invalid}"
+                );
+            }
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify server.session]
+// r[verify server.durability]
+// r[verify server.retention]
+// r[verify writer.identity]
+#[tokio::test(flavor = "current_thread")]
+async fn exclusive_writer_flushes_closure_aliases_and_preserves_hourly_copy() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            assert!(
+                Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                    .await
+                    .is_err()
+            );
+            wire::once(
+                &conn,
+                Op::Eval,
+                b"(begin (let f (fn (x) x) a f g (fn (x) x)) true)",
+            )
+            .await
+            .unwrap();
+            kernel.shutdown().await.unwrap();
+            let backup = std::fs::read_dir(dir.path().join("hourly"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap();
+            assert!(backup.path().is_file());
+            let saved = std::fs::read_to_string(backup.path()).unwrap();
+            assert!(saved.starts_with("(restore-value "));
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(list (= f a) (= f g) (< f g))")
+                    .await
+                    .unwrap(),
+                b"(true false true)"
+            );
+            kernel.shutdown().await.unwrap();
+            assert_eq!(std::fs::read_to_string(backup.path()).unwrap(), saved);
+        })
+        .await;
+}
+
+// r[verify server.identity]
+#[test]
+fn endpoint_identity_survives_reopen_and_rejects_malformed_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("identity.key");
+    let id = clave_kernel_lib::key(&path).unwrap().public();
+    assert_eq!(clave_kernel_lib::key(&path).unwrap().public(), id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            clave_kernel_lib::key(&path).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::write(&path, [0; 31]).unwrap();
+    assert!(clave_kernel_lib::key(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), [0; 31]);
 }

@@ -15,6 +15,7 @@ use std::{
 };
 use tokio::sync::{mpsc, watch};
 
+// r[impl external.invocation]
 pub(crate) struct Runtime {
     pub endpoint: Endpoint,
     pub calls: RefCell<tokio::task::JoinSet<()>>,
@@ -25,10 +26,13 @@ pub(crate) struct Runtime {
     pub sources: PathBuf,
 }
 
+// r[impl external.invocation]
 impl Runtime {
+    // r[impl server.query]
     pub fn signal(&self) {
         self.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
     }
+    // r[impl external.handle]
     async fn connection(&self, id: PublicKey, alpn: &[u8]) -> Result<Connection, String> {
         if let Some(c) = self.peers.borrow().get(&id)
             && c.close_reason().is_none()
@@ -40,6 +44,7 @@ impl Runtime {
         }
         self.endpoint.connect(id, alpn).await.map_err(message)
     }
+    // r[impl blob.sources]
     pub fn remember(&self, v: &Value, peer: PublicKey) -> Result<(), String> {
         match v {
             Value::Blob(id) => {
@@ -65,6 +70,7 @@ impl Runtime {
         }
         Ok(())
     }
+    // r[impl blob.sources]
     pub async fn blob(&self, id: [u8; 8], requester: PublicKey) -> Result<fs::File, String> {
         let store = self.blobs.clone();
         match tokio::task::spawn_blocking(move || store.verified(id))
@@ -114,6 +120,7 @@ impl Runtime {
     }
 }
 
+// r[impl external.invocation]
 pub(crate) struct Dispatch {
     peer: PublicKey,
     query: bool,
@@ -123,8 +130,10 @@ pub(crate) struct Dispatch {
     pings: mpsc::Receiver<()>,
 }
 
+// r[impl server.query]
 type QueryCache = Mutex<BTreeMap<(Value, String), Value>>;
 
+// r[impl external.invocation]
 pub struct Calls {
     pub dispatch: mpsc::Sender<Dispatch>,
     pub caller: PublicKey,
@@ -133,10 +142,13 @@ pub struct Calls {
 
 use clave_lang::Error;
 
+// r[impl external.invocation]
 impl Host for Calls {
+    // r[impl kernel.initial]
     fn pure_native(&self, name: &str) -> bool {
         natives::NATIVES.iter().any(|(k, _)| *k == name)
     }
+    // r[impl external.invocation]
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error> {
         let (peer, path) = match external {
             Value::ExternalMutation(k, p) | Value::ExternalQuery(k, p) => (*k, p),
@@ -170,7 +182,9 @@ impl Host for Calls {
         Ok(value)
     }
 }
+// r[impl external.invocation]
 impl Runtime {
+    // r[impl external.invocation]
     pub fn dispatch(self: &Rc<Self>, call: Dispatch) -> Result<(), String> {
         let Dispatch {
             peer,

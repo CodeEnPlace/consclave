@@ -6,6 +6,7 @@ use crate::{
 use futures::{FutureExt, future::BoxFuture};
 use im::{OrdMap, Vector};
 
+// r[impl scope.let-value]
 pub(crate) fn name(form: &Value) -> Result<&str, Error> {
     match form {
         Value::Symbol(s) => Ok(s),
@@ -13,18 +14,22 @@ pub(crate) fn name(form: &Value) -> Result<&str, Error> {
     }
 }
 
+// r[impl limits.evaluation-depth]
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Context {
     nesting: usize,
     peeking: bool,
 }
+// r[impl limits.evaluation-depth]
 impl Context {
+    // r[impl limits.evaluation-depth]
     pub(crate) fn descend(self) -> Self {
         Self {
             nesting: self.nesting + 1,
             ..self
         }
     }
+    // r[impl limits.evaluation-depth]
     pub(crate) fn check_depth(self) -> Result<(), Error> {
         if self.nesting >= 128 {
             Err(Error::NestingLimit)
@@ -34,17 +39,23 @@ impl Context {
     }
 }
 
+// r[impl peek.dependencies]
+// r[impl error.abort]
 pub(crate) enum Stop {
     Fault(Error),
     Impure(Box<Value>),
 }
+// r[impl error.abort]
 impl From<Error> for Stop {
+    // r[impl error.abort]
     fn from(error: Error) -> Self {
         Self::Fault(error)
     }
 }
+// r[impl error.abort]
 pub(crate) type Step<T> = Result<T, Stop>;
 
+// r[impl peek.dependencies]
 fn finish(result: Step<Value>) -> Result<Value, Error> {
     match result {
         Ok(value) => Ok(value),
@@ -53,6 +64,7 @@ fn finish(result: Step<Value>) -> Result<Value, Error> {
     }
 }
 
+// r[impl eval.transaction]
 pub fn evaluate<'a>(mut scope: Scope, form: &'a Value) -> BoxFuture<'a, Outcome> {
     async move {
         let result = finish(expression(&mut scope, form, Context::default()).await)?;
@@ -61,6 +73,7 @@ pub fn evaluate<'a>(mut scope: Scope, form: &'a Value) -> BoxFuture<'a, Outcome>
     .boxed()
 }
 
+// r[impl query.read-only]
 /// Evaluate against a persistent snapshot. Reaching a mutation aborts the read.
 pub async fn evaluate_read_only(scope: &Scope, form: &Value) -> Result<Value, Error> {
     let mut snapshot = scope.clone();
@@ -68,6 +81,7 @@ pub async fn evaluate_read_only(scope: &Scope, form: &Value) -> Result<Value, Er
     finish(expression(&mut snapshot, form, Context::default()).await)
 }
 
+// r[impl eval.namespace]
 pub(crate) fn expression<'a>(
     scope: &'a mut Scope,
     form: &'a Value,
@@ -76,6 +90,7 @@ pub(crate) fn expression<'a>(
     async move {
         ctx.check_depth()?;
         match form {
+            // r[impl value.boolean]
             Value::Symbol(s) if s == "true" || s == "false" => Ok(form.clone()),
             Value::Symbol(s) => scope
                 .lookup(s)
@@ -86,6 +101,7 @@ pub(crate) fn expression<'a>(
                 let args: Vec<_> = xs.iter().skip(1).cloned().collect();
                 if let Value::Symbol(tag) = head {
                     match (tag.as_str(), args.as_slice()) {
+                        // r[impl form.begin]
                         ("begin", forms) => return sequence(scope, forms, ctx.descend()).await,
                         ("lock" | "unlock" | "clave/locked-by", path) => {
                             if tag == "clave/locked-by" {
@@ -105,6 +121,8 @@ pub(crate) fn expression<'a>(
                             scope.lock_global(path, tag == "lock")?;
                             return Ok(Value::sym("true"));
                         }
+                        // r[impl eval.fresh]
+                        // r[impl eval.eval]
                         ("eval", [code]) => {
                             let form =
                                 force(expression(scope, code, ctx.descend()).await?, scope.inspect)
@@ -114,7 +132,10 @@ pub(crate) fn expression<'a>(
                         ("quasiquote", [v]) => {
                             return crate::template::expand(scope, v, 1, ctx.descend()).await;
                         }
+                        // r[impl form.quote]
                         ("quote", [v]) => return Ok(v.clone()),
+                        // r[impl function.arguments]
+                        // r[impl form.bindings]
                         ("fn" | "macro", [Value::List(params), body @ ..]) if !body.is_empty() => {
                             validate(params)?;
                             return Ok(function(
@@ -124,6 +145,8 @@ pub(crate) fn expression<'a>(
                                 tag == "macro",
                             ));
                         }
+                        // r[impl scope.let-value]
+                        // r[impl scope.shadow]
                         ("let", pairs) => {
                             if ctx.peeking {
                                 return Err(Stop::Impure(Box::new(form.clone())));
@@ -155,6 +178,7 @@ pub(crate) fn expression<'a>(
                             }
                             return Ok(Value::Map(bound.into()));
                         }
+                        // r[impl form.if]
                         ("if", [test, yes, no]) => {
                             let cond =
                                 force(expression(scope, test, ctx.descend()).await?, scope.inspect)
@@ -166,6 +190,7 @@ pub(crate) fn expression<'a>(
                             )
                             .await;
                         }
+                        // r[impl form.do]
                         ("do", forms) => {
                             let mut local = scope.clone();
                             local.local_frame = true;
@@ -173,6 +198,7 @@ pub(crate) fn expression<'a>(
                             scope.globals = local.globals;
                             return Ok(result);
                         }
+                        // r[impl peek.dependencies]
                         ("peek", [form]) => {
                             let mut preview = scope.clone();
                             preview.inspect = true;
@@ -186,6 +212,7 @@ pub(crate) fn expression<'a>(
                                 Err(error) => Err(error),
                             };
                         }
+                        // r[impl eval.apply]
                         ("apply", [target, prefix @ .., tail]) => {
                             let callee = expression(scope, target, ctx.descend()).await?;
                             check_call(scope, &callee, form, ctx)?;
@@ -218,12 +245,14 @@ pub(crate) fn expression<'a>(
                     force(expression(scope, head, ctx.descend()).await?, scope.inspect).await?;
                 check_call(scope, &callee, form, ctx)?;
                 let is_macro = matches!(callee, Value::Function { is_macro: true, .. });
+                // r[impl form.macro]
                 let args = if is_macro {
                     args
                 } else {
                     arguments(scope, &args, ctx.descend()).await?
                 };
                 let value = invoke(scope, callee, args, ctx.descend()).await?;
+                // r[impl eval.macro-scope]
                 if is_macro {
                     expression(scope, &value, ctx.descend()).await
                 } else {
@@ -236,6 +265,7 @@ pub(crate) fn expression<'a>(
     .boxed()
 }
 
+// r[impl function.operands]
 async fn arguments(scope: &mut Scope, forms: &[Value], ctx: Context) -> Step<Vec<Value>> {
     let mut values = Vec::new();
     for form in forms {
@@ -244,6 +274,8 @@ async fn arguments(scope: &mut Scope, forms: &[Value], ctx: Context) -> Step<Vec
     Ok(values)
 }
 
+// r[impl function.body]
+// r[impl form.begin]
 pub(crate) async fn sequence(scope: &mut Scope, forms: &[Value], ctx: Context) -> Step<Value> {
     let mut result = Value::list([]);
     for form in forms {
@@ -252,6 +284,8 @@ pub(crate) async fn sequence(scope: &mut Scope, forms: &[Value], ctx: Context) -
     Ok(result)
 }
 
+// r[impl query.read-only]
+// r[impl peek.dependencies]
 fn check_call(scope: &Scope, callee: &Value, form: &Value, ctx: Context) -> Step<()> {
     if ctx.peeking && !crate::inspect::pure_callable(scope, callee) {
         return Err(Stop::Impure(Box::new(form.clone())));
@@ -275,6 +309,8 @@ fn check_call(scope: &Scope, callee: &Value, form: &Value, ctx: Context) -> Step
     Ok(())
 }
 
+// r[impl host.native]
+// r[impl value.plain]
 async fn invoke(scope: &mut Scope, callee: Value, args: Vec<Value>, ctx: Context) -> Step<Value> {
     match &callee {
         Value::Native(_, f) => {
@@ -311,6 +347,7 @@ async fn invoke(scope: &mut Scope, callee: Value, args: Vec<Value>, ctx: Context
     }
 }
 
+// r[impl volatile.demand]
 pub fn force(value: Value, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
     async move {
         match value {

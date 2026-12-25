@@ -54,10 +54,6 @@ run() {
 
 run "$bin/clave-inference-bin"
 run "$bin/clave-tui-bin"
-run "$bin/clave" probe legacy.clave '(let smoke-value 40)'
-run "$bin/clave" probe legacy.clave '(+ smoke-value 2)'
-[[ $(cat result) == 42 ]]
-
 : > kernel.address
 "$bin/clave-kernel-bin" serve kernel > kernel.address &
 kernel_pid=$!

@@ -2,11 +2,15 @@ use super::is_separator;
 use crate::Value;
 use std::fmt::Write;
 
+// r[impl reader.roundtrip]
 enum Part<'a> {
     Form(&'a Value),
     Punctuation(char),
 }
 
+// r[impl reader.roundtrip]
+// r[impl reader.host-repr]
+// r[impl reader.generated-symbol]
 pub fn print(value: &Value) -> String {
     let mut rendered = String::new();
     let mut pending = vec![Part::Form(value)];
@@ -54,6 +58,7 @@ pub fn print(value: &Value) -> String {
     rendered
 }
 
+// r[impl reader.roundtrip]
 fn schedule<'a>(
     pending: &mut Vec<Part<'a>>,
     forms: impl DoubleEndedIterator<Item = &'a Value>,
@@ -69,6 +74,7 @@ fn schedule<'a>(
     }
 }
 
+// r[impl reader.host-repr]
 fn tagged(out: &mut String, tag: &str, name: &str) {
     out.push('(');
     out.push_str(tag);
@@ -77,6 +83,7 @@ fn tagged(out: &mut String, tag: &str, name: &str) {
     out.push(')');
 }
 
+// r[impl reader.escapes]
 fn delimited(out: &mut String, text: &str, delimiter: char) {
     out.push(delimiter);
     for c in text.chars() {

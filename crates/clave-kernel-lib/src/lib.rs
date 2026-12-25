@@ -1,23 +1,34 @@
 //! Authenticated Clave kernel process, external RPC and durable state.
+// r[impl blob.store]
 mod blobs;
+// r[impl server.identity]
 mod identity;
+// r[impl server.session]
 mod kernel;
+// r[impl kernel.initial]
 mod natives;
+// r[impl external.samples]
 mod pending;
+// r[impl external.invocation]
 mod runtime;
+// r[impl writer.source]
 mod snapshot;
+// r[impl server.durability]
 mod storage;
+// r[impl server.transport]
 pub mod wire;
 
 pub use blobs::{BlobStore, download, upload};
 pub use identity::key;
 pub use kernel::Kernel;
 
+// r[impl server.relay]
 /// Bind an endpoint using the deployment's home relay and persisted identity.
 pub async fn bind_endpoint(identity: Option<&std::path::Path>) -> Result<iroh::Endpoint, String> {
     bind_endpoint_with_relay(identity, None).await
 }
 
+// r[impl server.relay]
 /// Bind with an explicit home relay, falling back to CLAVE_RELAY_URL and iroh defaults.
 pub async fn bind_endpoint_with_relay(
     identity: Option<&std::path::Path>,

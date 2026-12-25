@@ -4,6 +4,7 @@ use futures::{FutureExt, future::RemoteHandle};
 use std::{io, marker::PhantomData, num::NonZeroUsize, rc::Rc};
 use tokio::runtime::{Builder, Runtime};
 
+// r[impl interpreter.readers]
 pub struct Interpreter {
     root: Object,
     readers: Option<Runtime>,
@@ -11,7 +12,9 @@ pub struct Interpreter {
     owner: PhantomData<Rc<()>>,
 }
 
+// r[impl interpreter.readers]
 impl Interpreter {
+    // r[impl interpreter.readers]
     pub fn new(root: Object, workers: NonZeroUsize) -> io::Result<Self> {
         let readers = Builder::new_multi_thread()
             .worker_threads(workers.get())
@@ -25,14 +28,17 @@ impl Interpreter {
         })
     }
 
+    // r[impl interpreter.readers]
     pub fn root(&self) -> &Object {
         &self.root
     }
 
+    // r[impl interpreter.readers]
     pub fn publish(&mut self, root: Object) {
         self.root = root;
     }
 
+    // r[impl interpreter.readers]
     /// Dropping the returned handle cancels a suspended read. Only the resulting value leaves the reader.
     pub fn read(
         &self,
@@ -51,7 +57,9 @@ impl Interpreter {
     }
 }
 
+// r[impl interpreter.readers]
 impl Drop for Interpreter {
+    // r[impl interpreter.readers]
     fn drop(&mut self) {
         if let Some(pool) = self.readers.take() {
             pool.shutdown_background();

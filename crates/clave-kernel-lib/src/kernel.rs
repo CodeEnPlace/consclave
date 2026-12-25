@@ -14,12 +14,15 @@ use tokio::{
     task::JoinHandle,
 };
 
+// r[impl server.session]
 pub struct Kernel {
     router: Router,
     stop: oneshot::Sender<()>,
     worker: JoinHandle<Result<(), String>>,
 }
+// r[impl server.session]
 impl Kernel {
+    // r[impl server.session]
     /// Start inside a Tokio LocalSet. Root publication stays on its owning thread; reads use snapshot workers.
     pub async fn start(endpoint: Endpoint, dir: &Path) -> Result<Self, String> {
         let (storage, root) = Storage::open(dir)?;
@@ -48,12 +51,15 @@ impl Kernel {
             worker,
         })
     }
+    // r[impl server.identity]
     pub fn addr(&self) -> EndpointAddr {
         self.router.endpoint().addr()
     }
+    // r[impl server.session]
     pub async fn stopped(&mut self) -> Result<(), String> {
         (&mut self.worker).await.map_err(message)?
     }
+    // r[impl server.durability]
     pub async fn shutdown(self) -> Result<(), String> {
         let _ = self.stop.send(());
         let result = self.worker.await.map_err(message)?;
@@ -62,12 +68,15 @@ impl Kernel {
     }
 }
 
+// r[impl server.session]
 pub(crate) struct State {
     rt: Rc<Runtime>,
     interpreter: RefCell<Interpreter>,
     dispatch: mpsc::Sender<Dispatch>,
 }
+// r[impl server.session]
 impl State {
+    // r[impl server.session]
     fn scope(&self, peer: PublicKey, inspect: bool) -> Scope {
         Scope {
             globals: self.interpreter.borrow().root().clone(),
@@ -84,12 +93,14 @@ impl State {
             ..Scope::default()
         }
     }
+    // r[impl volatile.publication]
     fn publish(&self, root: Object) {
         if self.interpreter.borrow().root() != &root {
             self.interpreter.borrow_mut().publish(root);
             self.rt.signal();
         }
     }
+    // r[impl volatile.publication]
     fn commit(&self, before: &Object, after: Object) -> Result<(), Error> {
         if before != &after {
             if self.interpreter.borrow().root() != before {
@@ -100,6 +111,7 @@ impl State {
         Ok(())
     }
 
+    // r[impl external.invocation]
     pub(crate) async fn call(
         &self,
         peer: PublicKey,
@@ -149,6 +161,9 @@ impl State {
         Ok(result)
     }
 
+    // r[impl server.query]
+    // r[impl volatile.publication]
+    // r[impl wire.plain]
     async fn handle(&self, r: &mut Request) -> Result<Vec<u8>, String> {
         let peer = r.connection.remote_id();
         match r.op {
@@ -231,6 +246,7 @@ impl State {
                         let (next, v) = evaluate(scope, &form).await?;
                         wire_result(&v)?;
                         let registered = registers_peer(&before, &next.globals, peer);
+                        // r[impl volatile.binding]
                         self.commit(&before, next.globals)?;
                         if registered {
                             self.rt
@@ -248,6 +264,7 @@ impl State {
 }
 
 // A plain mutation from another connection using the same key must preserve its live provider route.
+// r[impl external.handle]
 fn registers_peer(before: &Object, after: &Object, peer: PublicKey) -> bool {
     use im::ordmap::DiffItem;
     before
@@ -262,6 +279,7 @@ fn registers_peer(before: &Object, after: &Object, peer: PublicKey) -> bool {
 }
 
 // Pending calls can be published immediately; their provider can deliver only plain samples.
+// r[impl wire.plain]
 fn wire_result(v: &Value) -> Result<(), String> {
     match v {
         Value::Volatile(_) => Ok(()),
@@ -275,6 +293,7 @@ fn wire_result(v: &Value) -> Result<(), String> {
     }
 }
 
+// r[impl wire.plain]
 fn plain(v: Value) -> Result<Vec<u8>, String> {
     if !v.is_plain() {
         return Err("only plain values can cross the wire".into());
@@ -282,6 +301,7 @@ fn plain(v: Value) -> Result<Vec<u8>, String> {
     Ok(print(&v).into_bytes())
 }
 
+// r[impl server.durability]
 async fn serve(
     rt: Rc<Runtime>,
     interpreter: Interpreter,

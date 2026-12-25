@@ -15,6 +15,7 @@ use tokio::{
     time::Instant,
 };
 
+// r[impl hands.bash]
 fn result(output: &str, code: Option<i32>) -> Value {
     let mut map = clave_lang::Object::default();
     map.entries.extend([
@@ -27,6 +28,8 @@ fn result(output: &str, code: Option<i32>) -> Value {
     Value::Map(map)
 }
 
+// r[impl hands.bash]
+// r[impl hands.timeout]
 pub(super) fn parameters(args: &Value) -> Result<(&str, Instant), String> {
     let Value::List(fields) = args else {
         return Err("bash expects (timeout-seconds command-string)".into());
@@ -49,12 +52,15 @@ pub(super) fn parameters(args: &Value) -> Result<(&str, Instant), String> {
     Ok((source, deadline))
 }
 
+// r[impl hands.execution]
 pub(super) fn shell(source: &str) -> Command {
     let mut command = Command::new("bash");
     command.arg("-c").arg(source).stdin(Stdio::null());
     command
 }
 
+// r[impl hands.execution]
+// r[impl hands.bash]
 pub(super) async fn run(
     args: &Value,
     control: Option<Control>,
@@ -82,6 +88,8 @@ pub(super) async fn run(
     outcome
 }
 
+// r[impl hands.timeout]
+// r[impl hands.bash]
 async fn monitor(
     mut child: Child,
     mut reader: UnixStream,
@@ -119,6 +127,7 @@ async fn monitor(
     Ok(result(&tx.borrow(), Some(status?)))
 }
 
+// r[impl hands.text-output]
 async fn capture_output(reader: &mut UnixStream, tx: &watch::Sender<String>) -> Result<(), String> {
     let mut chunk = [0; 8192];
     let mut pending = Vec::new();
@@ -166,6 +175,7 @@ async fn capture_output(reader: &mut UnixStream, tx: &watch::Sender<String>) -> 
     Ok(())
 }
 
+// r[impl hands.bash]
 async fn samples(
     mut rx: watch::Receiver<String>,
     mut control: Option<Control>,
@@ -187,4 +197,29 @@ async fn samples(
             }
         }
     }
+}
+
+// r[verify hands.text-output]
+#[tokio::test]
+async fn capture_limit_counts_decoded_utf8_bytes() {
+    use tokio::io::AsyncWriteExt;
+
+    let limit = 64 * 1024 * 1024;
+    let mut accumulated = "x".repeat(limit - 3);
+    accumulated.reserve_exact(4);
+    let (output, _latest) = watch::channel(accumulated);
+    let (mut reader, mut writer) = UnixStream::pair().unwrap();
+    writer.write_all(&[0xff]).await.unwrap();
+    drop(writer);
+    capture_output(&mut reader, &output).await.unwrap();
+    assert_eq!(output.borrow().len(), limit);
+    assert!(output.borrow().ends_with('�'));
+
+    let (mut reader, mut writer) = UnixStream::pair().unwrap();
+    writer.write_all(b"x").await.unwrap();
+    drop(writer);
+    assert_eq!(
+        capture_output(&mut reader, &output).await.unwrap_err(),
+        "command output exceeds control frame limit"
+    );
 }

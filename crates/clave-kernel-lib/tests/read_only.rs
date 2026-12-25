@@ -5,6 +5,7 @@ use clave_kernel_lib::{
 use iroh::{Endpoint, endpoint::presets};
 use tokio::task::LocalSet;
 
+// r[verify query.read-only]
 #[tokio::test(flavor = "current_thread")]
 async fn read_paths_cancel_local_let_before_its_initializer() {
     LocalSet::new()
@@ -41,6 +42,8 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
         .await;
 }
 
+// r[verify server.query]
+// r[verify query.read-only]
 #[tokio::test(flavor = "current_thread")]
 async fn query_returns_one_result_and_cannot_publish_bindings() {
     LocalSet::new()

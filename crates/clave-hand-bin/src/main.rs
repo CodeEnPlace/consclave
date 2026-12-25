@@ -6,6 +6,8 @@ use std::{
     process::ExitCode,
 };
 
+// r[impl hands.registration]
+// r[impl server.relay]
 /// Register a hand with a Clave kernel and serve its calls.
 #[derive(Parser)]
 struct Cli {
@@ -20,6 +22,7 @@ struct Cli {
     relay_url: Option<String>,
 }
 
+// r[impl hands.registration]
 async fn run(cli: Cli) -> Result<(), String> {
     let hand =
         Hand::attach_with_relay(&cli.peer, cli.identity.as_deref(), cli.relay_url.as_deref())
@@ -32,6 +35,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
     hand.serve().await
 }
+// r[impl hands.registration]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     match run(Cli::parse()).await {

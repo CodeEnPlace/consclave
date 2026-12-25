@@ -2,6 +2,9 @@ use clap::Parser;
 use clave_repl_lib::{Mode, run_with_relay};
 use std::{io, path::PathBuf, process::ExitCode};
 
+// r[impl cli.form]
+// r[impl repl.mode]
+// r[impl server.relay]
 /// Evaluate one Clave form on a kernel.
 #[derive(Parser)]
 struct Cli {
@@ -23,6 +26,8 @@ struct Cli {
     sexp: String,
 }
 
+// r[impl cli.output]
+// r[impl cli.form]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();

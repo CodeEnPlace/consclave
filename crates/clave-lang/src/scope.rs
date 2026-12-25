@@ -3,8 +3,12 @@ use crate::{Authority, Error, Object, PublicKey, Value};
 use im::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
 
+// r[impl locks.admin]
 const ADMIN_KEYS: &str = "clave/admin-keys";
+// r[impl scope.root]
 pub type Bindings = OrdMap<String, Value>;
+// r[impl value.persistence]
+// r[impl scope.root]
 #[derive(Clone, Default)]
 pub struct Scope {
     pub globals: crate::Object,
@@ -15,12 +19,16 @@ pub struct Scope {
     pub host: Option<Arc<dyn Host>>,
 }
 
+// r[impl host.native]
+// r[impl value.plain]
 pub trait Host: Send + Sync {
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
     fn pure_native(&self, name: &str) -> bool;
 }
 
+// r[impl scope.root]
 impl Scope {
+    // r[impl locks.admin]
     pub fn bind_global(&mut self, key: &str, value: Value) -> Result<(), Error> {
         if self.inspect {
             return Err(Error::ReadOnly("global binding in read-only evaluation"));
@@ -40,6 +48,7 @@ impl Scope {
         Ok(())
     }
 
+    // r[impl locks.admin]
     pub fn effective_authority(&self) -> Authority {
         let caller = self.authority.caller;
         Authority {
@@ -48,6 +57,7 @@ impl Scope {
         }
     }
 
+    // r[impl locks.admin]
     pub(crate) fn lock_global(&mut self, path: &[Value], lock: bool) -> Result<(), Error> {
         let who = self.effective_authority();
         if let [Value::Symbol(name)] = path
@@ -66,6 +76,8 @@ impl Scope {
         self.globals.lock(path, who, lock)
     }
 
+    // r[impl function.capture]
+    // r[impl function.late]
     pub fn lookup(&self, name: &str) -> Option<&Value> {
         self.locals
             .get(name)
@@ -73,7 +85,9 @@ impl Scope {
     }
 }
 
+// r[impl locks.admin]
 impl Object {
+    // r[impl locks.admin]
     fn is_admin(&self, caller: PublicKey) -> bool {
         let name = Value::sym(ADMIN_KEYS);
         let Some(Value::List(keys)) = self.entries.get(&name) else {
@@ -87,6 +101,7 @@ impl Object {
             .any(|key| matches!(key, Value::String(text) if text.eq_ignore_ascii_case(&caller)))
     }
 
+    // r[impl locks.admin]
     pub fn validate_admin_keys(&self) -> Result<(), Error> {
         let name = Value::sym(ADMIN_KEYS);
         match (self.entries.get(&name), self.owners.get(&name)) {
@@ -99,6 +114,7 @@ impl Object {
     }
 }
 
+// r[impl locks.admin]
 fn validate_keys(value: &Value) -> Result<(), Error> {
     let Value::List(keys) = value else {
         return Err(Error::InvalidArguments(

@@ -10,6 +10,9 @@ use tokio::{
     time::timeout,
 };
 
+// r[verify wire.reply]
+// r[verify server.transport]
+// r[verify server.query]
 #[tokio::test(flavor = "current_thread")]
 async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin() {
     LocalSet::new()
@@ -121,6 +124,10 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
         .await;
 }
 
+// r[verify external.invocation]
+// r[verify external.samples]
+// r[verify external.handle]
+// r[verify volatile.publication]
 #[tokio::test(flavor = "current_thread")]
 async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
     LocalSet::new()
@@ -184,6 +191,23 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
             assert!(
                 matches!(wire::frame(&mut next).await.unwrap(),wire::Frame::Done(v) if v==b"8")
             );
+            let mut stale = wire::request(&conn, Op::Eval, b"(let late (+ (job 3) 1))")
+                .await
+                .unwrap();
+            let (mut interrupted_reply, mut interrupted_call) = link.accept_bi().await.unwrap();
+            interrupted_call.read_exact(&mut mode).await.unwrap();
+            assert_eq!(mode, [128]);
+            wire::once(&conn, Op::Eval, b"(let late 42)").await.unwrap();
+            interrupted_reply.write_all(b"(final 1)\n").await.unwrap();
+            interrupted_reply.finish().unwrap();
+            assert!(
+                wire::frame(&mut stale)
+                    .await
+                    .err()
+                    .unwrap()
+                    .contains("root changed during evaluation")
+            );
+            assert_eq!(wire::once(&conn, Op::Query, b"late").await.unwrap(), b"42");
             let query = format!(
                 r#"((clave/external-query "{}" '("test")) 3)"#,
                 external.id()
@@ -209,6 +233,9 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
         .await;
 }
 
+// r[verify external.invocation]
+// r[verify blob.sources]
+// r[verify blob.transfer]
 #[tokio::test(flavor = "current_thread")]
 async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
     use iroh::address_lookup::memory::MemoryLookup;
@@ -238,6 +265,14 @@ async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
             wire::once(&remote, Op::Eval, setup.as_bytes())
                 .await
                 .unwrap();
+            wire::once(&remote, Op::Eval,
+                b"(begin (let box {a 1} modify (fn () (get (assoc box 'a 7) 'a))) (lock box a) true)")
+                .await.unwrap();
+            let own_call = format!(r#"((clave/external-mutation "{}" '("modify")))"#, secondary.addr().id);
+            assert_eq!(wire::once(&remote, Op::Eval, own_call.as_bytes()).await.unwrap(), b"7");
+            let stranger = Endpoint::bind(presets::N0).await.unwrap();
+            let other = wire::connect(&stranger, secondary.addr()).await.unwrap();
+            assert!(wire::once(&other, Op::Eval, own_call.as_bytes()).await.unwrap_err().contains("locked"));
             let lookup = MemoryLookup::from_endpoint_info([secondary.addr()]);
             let endpoint = Endpoint::builder(presets::N0)
                 .address_lookup(lookup)

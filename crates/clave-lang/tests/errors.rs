@@ -1,10 +1,13 @@
 use clave_lang::{Error, Scope, evaluate, read};
 
+// r[verify reader.form]
 #[test]
 fn reader_reports_utf8_byte_offsets() {
     assert!(matches!(read("λ )"), Err(Error::Syntax { offset: 3, .. })));
 }
 
+// r[verify error.abort]
+// r[verify eval.namespace]
 #[test]
 fn evaluator_preserves_the_unbound_name() {
     let form = read("missing").unwrap();
@@ -12,6 +15,8 @@ fn evaluator_preserves_the_unbound_name() {
     assert!(matches!(result, Err(Error::UnboundSymbol(name)) if name == "missing"));
 }
 
+// r[verify locks.entries]
+// r[verify error.abort]
 #[test]
 fn protected_bindings_report_the_authority_failure() {
     use clave_lang::{Authority, Object, Value};
@@ -39,4 +44,26 @@ fn protected_bindings_report_the_authority_failure() {
     };
     let result = futures::executor::block_on(evaluate(scope, &read("(let x 1)").unwrap()));
     assert!(matches!(result, Err(Error::ReadOnly(_))));
+}
+
+// r[verify limits.evaluation-depth]
+// r[verify error.abort]
+#[test]
+fn nesting_limit_returns_a_typed_fault() {
+    // Isolate the language limit from the debug evaluator's host stack requirement.
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            let source = format!("{}1{}", "(begin ".repeat(128), ")".repeat(128));
+            let form = read(&source).unwrap();
+            let result = futures::executor::block_on(evaluate(Scope::default(), &form));
+            assert!(matches!(result, Err(Error::NestingLimit)));
+            assert_eq!(
+                String::from(Error::NestingLimit),
+                "evaluation nesting limit exceeded"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

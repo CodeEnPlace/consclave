@@ -1,6 +1,7 @@
 use clave_lang::{Error, Scope, Value, evaluate, evaluate_read_only, read};
 use futures::executor::block_on;
 
+// r[verify query.read-only]
 #[test]
 fn read_only_cancels_reached_writes_before_any_initializer_or_operand() {
     let (scope, _) = block_on(evaluate(
@@ -25,6 +26,7 @@ fn read_only_cancels_reached_writes_before_any_initializer_or_operand() {
     assert_eq!(result, Value::num(9.));
 }
 
+// r[verify query.read-only]
 #[test]
 fn blocked_call_skips_all_arguments_including_apply_tail() {
     let mut scope = Scope::default();
