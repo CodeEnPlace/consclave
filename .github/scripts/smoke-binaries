@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -exuo pipefail
+
+bin=$(cd "${1:?usage: smoke-binaries BINARY_DIRECTORY}" && pwd)
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/clave-smoke.XXXXXXXX")
+kernel_pid=
+hand_pid=
+command_pid=
+cleanup() {
+    local pid
+    for pid in "$command_pid" "$hand_pid" "$kernel_pid"; do
+        if [[ -n "$pid" ]]; then
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    cd /
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+cd "$scratch"
+
+# BSD runners have no timeout(1). Bound startup and commands against one deadline.
+deadline=$((SECONDS + 120))
+pause() {
+    if (( SECONDS >= deadline )); then
+        echo "Binary smoke check timed out" >&2
+        exit 1
+    fi
+    sleep 0.1
+}
+
+ready() {
+    local pid=$1 log=$2 line
+    while ! IFS= read -r line < "$log"; do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            wait "$pid"
+            echo "Process $pid exited before printing its startup line" >&2
+            exit 1
+        fi
+        pause
+    done
+}
+
+run() {
+    "$@" > result &
+    command_pid=$!
+    while kill -0 "$command_pid" 2>/dev/null; do pause; done
+    wait "$command_pid"
+    command_pid=
+}
+
+run "$bin/clave-inference-bin"
+run "$bin/clave-tui-bin"
+run "$bin/clave" probe legacy.clave '(let smoke-value 40)'
+run "$bin/clave" probe legacy.clave '(+ smoke-value 2)'
+[[ $(cat result) == 42 ]]
+
+: > kernel.address
+"$bin/clave-kernel-bin" serve kernel > kernel.address &
+kernel_pid=$!
+ready "$kernel_pid" kernel.address
+IFS= read -r peer < kernel.address
+[[ $peer == *@* ]]
+
+: > hand.binding
+"$bin/clave-hand" --peer "$peer" --identity hand.key > hand.binding &
+hand_pid=$!
+ready "$hand_pid" hand.binding
+IFS= read -r binding < hand.binding
+[[ $binding =~ ^hand/[[:alnum:]]{8}$ ]]
+
+run "$bin/clave-repl" --peer "$peer" --identity client.key query "(clave/is-external $binding)"
+[[ $(cat result) == true ]]
+run "$bin/clave-repl" --peer "$peer" --identity client.key mutation "($binding 'version)"
+[[ $(cat result) == 1 ]]

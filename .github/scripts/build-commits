@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+import { execFileSync, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+function sha(value) {
+  if (typeof value !== "string" || !/^[0-9a-f]{40}$/.test(value)) {
+    throw new Error("Expected a full Git commit SHA");
+  }
+  return value;
+}
+
+function pushedCommits(event) {
+  if (event.deleted) return [];
+  const after = sha(event.after);
+  const before = sha(event.before);
+
+  // A forced push can leave the old tip outside the checkout's fetched history.
+  if (!event.created && spawnSync("git", ["cat-file", "-e", before + "^{commit}"]).status === 0) {
+    const range = execFileSync("git", ["rev-list", "--reverse", before + ".." + after], { encoding: "utf8" }).trim();
+    return range ? range.split("\n") : [after];
+  }
+
+  // A new branch has no previous tip. GitHub supplies commits introduced by the push.
+  const commits = event.commits.map(commit => sha(commit.id));
+  if (commits.length >= 2048) {
+    throw new Error("GitHub caps the push payload at 2048 commits; cannot verify the full commit list without its base");
+  }
+  return commits.length ? commits : [after];
+}
+
+const { GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_SHA } = process.env;
+const commits = GITHUB_EVENT_NAME === "workflow_dispatch"
+  ? [sha(GITHUB_SHA)]
+  : pushedCommits(JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8")));
+console.log(JSON.stringify(commits));

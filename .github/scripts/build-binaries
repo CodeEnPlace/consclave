@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -exuo pipefail
+
+revision=$1
+target=$2
+git checkout --detach "$revision"
+[[ "$(git rev-parse HEAD)" == "$revision" ]]
+if [[ ! -f Cargo.toml ]]; then
+  printf '%s has no Cargo workspace.\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+
+host=$(rustc -vV | sed -n 's/^host: //p')
+[[ "$host" == "$target" ]]
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cargo build --workspace --bins --locked --release --message-format=json-render-diagnostics > "$stage/build.jsonl"
+jq -rs '[.[] | select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("bin"))) | .executable] | unique[]' "$stage/build.jsonl" > "$stage/paths"
+if [[ ! -s "$stage/paths" ]]; then
+  printf '%s has no binary targets.\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+mkdir "$stage/bin"
+while IFS= read -r executable; do
+  install -m 755 "$executable" "$stage/bin/"
+done < "$stage/paths"
+
+if [[ -x .github/scripts/smoke-binaries ]]; then
+  .github/scripts/smoke-binaries "$stage/bin"
+else
+  printf '%s contains no smoke harness.\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
+fi
+
+archive="clave-$revision-$target.tar.gz"
+tar -czf "$stage/$archive" -C "$stage/bin" .
+mv "$stage/$archive" "$RUNNER_TEMP/clave-archives/"

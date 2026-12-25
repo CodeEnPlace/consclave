@@ -1,0 +1,95 @@
+name: Build binaries
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  commits:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    outputs:
+      batches: ${{ steps.select.outputs.batches }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        name: Select pushed commits
+        run: |
+          commits=$(.github/scripts/build-commits)
+          # Two platforms share the 256-job matrix limit.
+          batches=$(jq -c '
+            length as $n | ([1, ($n / 128 | ceil)] | max) as $size |
+            [range(0; $n; $size) as $i | .[$i:$i+$size] |
+             {commits: ., first: .[0], last: .[-1]}]
+          ' <<< "$commits")
+          echo "batches=$batches" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: commits
+    if: ${{ needs.commits.outputs.batches != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: ${{ fromJSON(needs.commits.outputs.batches) }}
+        platform:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.platform.runner }}
+    name: ${{ matrix.platform.target }} / ${{ matrix.batch.first }}
+    env:
+      TARGET: ${{ matrix.platform.target }}
+      FIRST: ${{ matrix.batch.first }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the revision's Rust toolchain
+        run: |
+          mkdir "$RUNNER_TEMP/clave-ci" "$RUNNER_TEMP/clave-archives"
+          cp .github/scripts/build-binaries "$RUNNER_TEMP/clave-ci/"
+          git checkout --detach "$FIRST"
+          rustc -vV
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.platform.target }}
+          cache-bin: false
+      - id: build
+        name: Build and smoke-test binaries
+        env:
+          COMMITS: ${{ toJSON(matrix.batch.commits) }}
+        run: |
+          status=0
+          while IFS= read -r sha; do
+            if ! "$RUNNER_TEMP/clave-ci/build-binaries" "$sha" "$TARGET"; then
+              echo "::error::Failed to build or smoke-test $sha on $TARGET"
+              status=1
+            fi
+          done < <(jq -r '.[]' <<< "$COMMITS")
+          if compgen -G "$RUNNER_TEMP/clave-archives/*.tar.gz" > /dev/null; then
+            echo 'archives=true' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Upload binaries
+        if: ${{ !cancelled() && steps.build.outputs.archives == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clave-${{ matrix.batch.first }}-${{ matrix.batch.last }}-${{ matrix.platform.target }}
+          path: ${{ runner.temp }}/clave-archives/*.tar.gz
+          archive: ${{ matrix.batch.first != matrix.batch.last }}
+          compression-level: 0
+          if-no-files-found: error
