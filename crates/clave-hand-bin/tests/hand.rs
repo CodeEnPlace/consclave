@@ -28,6 +28,8 @@ async fn hand_registers_one_callable_and_serves_metadata() {
             let mut hand = Command::new(env!("CARGO_BIN_EXE_clave-hand"))
                 .env("CLAVE_PEER", peer)
                 .env("CLAVE_IDENTITY", &identity)
+                .env("CLAVE_RELAY_URL", "file:///invalid-environment-relay")
+                .args(["--relay-url", "http://127.0.0.1:9"])
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()

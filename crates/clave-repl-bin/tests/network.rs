@@ -45,6 +45,19 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
                     .contains("CLAVE_RELAY_URL")
             );
 
+            let explicit_relay = client("query", "42")
+                .env("CLAVE_RELAY_URL", "file:///invalid-environment-relay")
+                .args(["--relay-url", "http://127.0.0.1:9"])
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                explicit_relay.status.success(),
+                "{}",
+                String::from_utf8_lossy(&explicit_relay.stderr)
+            );
+            assert_eq!(explicit_relay.stdout, b"42\n");
+
             let initial = client("mutation", "(begin (let counter 1) (lock counter) counter)")
                 .output()
                 .await
