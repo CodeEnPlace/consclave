@@ -210,3 +210,117 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
         })
         .await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics() {
+    use clave_kernel_lib::BlobStore;
+    use clave_lang::{Value, print, read};
+
+    let session = async {
+        let state = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let payload = b"binary\0\xff\x80\n";
+        std::fs::write(work.path().join("payload"), payload).unwrap();
+        std::fs::write(work.path().join("diagnostic"), vec![b'x'; 100_000]).unwrap();
+        let reference = BlobStore::open(&work.path().join("expected")).unwrap();
+        let expected = reference.put(payload).unwrap();
+        let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path())
+            .await
+            .unwrap();
+        let addr = kernel.addr();
+        let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
+        let client = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&client, addr).await.unwrap();
+        let mut hand = Command::new(env!("CARGO_BIN_EXE_clave-hand"))
+            .env("CLAVE_PEER", peer)
+            .env_remove("CLAVE_IDENTITY")
+            .current_dir(work.path())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let name = timeout(
+            Duration::from_secs(15),
+            BufReader::new(hand.stdout.take().unwrap())
+                .lines()
+                .next_line(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+        let command = "cat payload; echo ignored >&2; touch started; while [ ! -e release ]; do sleep 0.05; done";
+        let form = format!("(begin (let job ({name} 'bash-blob '(15 \"{command}\"))) true)");
+        wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap();
+        let mut peek = wire::request(&conn, Op::Query, b"(peek job)")
+            .await
+            .unwrap();
+        let mut first = Box::pin(wire::frame(&mut peek));
+        tokio::select! {
+            result = &mut first => panic!("command replied before release: {:?}", result.err()),
+            () = async {
+                while !work.path().join("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("hand failed to start command"),
+        }
+        assert!(
+            timeout(Duration::from_millis(200), &mut first)
+                .await
+                .is_err(),
+            "unexpected preview"
+        );
+        std::fs::write(work.path().join("release"), []).unwrap();
+        let wire::Frame::Done(bytes) = timeout(Duration::from_secs(5), first)
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("expected terminal blob handle");
+        };
+        assert_eq!(
+            read(std::str::from_utf8(&bytes).unwrap()).unwrap(),
+            Value::Blob(expected)
+        );
+        assert_eq!(
+            wire::once(&conn, Op::BlobGet, &expected).await.unwrap(),
+            payload
+        );
+
+        for (command, code) in [
+            ("printf private-stdout; cat diagnostic >&2; exit 23", "23"),
+            (
+                "printf private-stdout; printf held >&2; sleep 10 & exit 0",
+                "124",
+            ),
+        ] {
+            let arguments = Value::list([Value::num(1.), Value::String(command.into())]);
+            let source = format!("({name} 'bash-blob '{})", print(&arguments));
+            let reason = timeout(
+                Duration::from_secs(4),
+                wire::once(&conn, Op::Eval, source.as_bytes()),
+            )
+            .await
+            .expect("command exceeded deadline with inherited pipes open")
+            .unwrap_err();
+            assert!(reason.contains(code), "{reason}");
+            assert!(
+                reason.contains(if code == "23" { "xxxxxxxx" } else { "held" }),
+                "{reason}"
+            );
+            assert!(!reason.contains("private-stdout"));
+            assert!(
+                reason.len() < 5000,
+                "unbounded diagnostic of {} bytes",
+                reason.len()
+            );
+        }
+        let discarded = reference.put(b"private-stdout").unwrap();
+        assert!(wire::once(&conn, Op::BlobGet, &discarded).await.is_err());
+        hand.kill().await.unwrap();
+        kernel.shutdown().await.unwrap();
+    };
+    LocalSet::new().run_until(session).await;
+}

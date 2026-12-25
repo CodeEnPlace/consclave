@@ -1,4 +1,5 @@
 //! A hand serves reverse calls on its authenticated outbound kernel connection.
+mod blob_command;
 mod command;
 
 use clave_kernel_lib::{
@@ -74,7 +75,15 @@ impl Hand {
 
 async fn reply(req: Request, public_key: PublicKey) {
     let mut response = Reply::new(req.reply);
-    let result = dispatch(req.op, &req.body, public_key, req.control, &mut response).await;
+    let result = dispatch(
+        req.op,
+        &req.body,
+        public_key,
+        &req.connection,
+        req.control,
+        &mut response,
+    )
+    .await;
     let _ = response.finish(result).await;
 }
 
@@ -82,6 +91,7 @@ async fn dispatch(
     op: Op,
     body: &[u8],
     public_key: PublicKey,
+    connection: &Connection,
     control: Option<wire::Control>,
     reply: &mut Reply,
 ) -> Result<Value, String> {
@@ -104,7 +114,10 @@ async fn dispatch(
         ("version", 1) => Ok(Value::num(1.0)),
         ("public-key", 1) => Ok(Value::String(public_key.to_string())),
         ("bash", 2) => command::run(&args[1], control, reply).await,
-        ("version" | "public-key" | "bash", _) => Err(format!("invalid arguments for {selector}")),
+        ("bash-blob", 2) => blob_command::run(&args[1], connection, reply).await,
+        ("version" | "public-key" | "bash" | "bash-blob", _) => {
+            Err(format!("invalid arguments for {selector}"))
+        }
         _ => Err(format!("unknown hand selector {selector}")),
     }
 }

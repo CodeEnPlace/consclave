@@ -412,6 +412,8 @@ dependencies = [
  "clave-lang",
  "fastrand",
  "iroh",
+ "libc",
+ "tempfile",
  "tokio",
 ]
 

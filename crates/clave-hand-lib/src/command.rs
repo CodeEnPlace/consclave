@@ -27,11 +27,7 @@ fn result(output: &str, code: Option<i32>) -> Value {
     Value::Map(map)
 }
 
-pub(super) async fn run(
-    args: &Value,
-    control: Option<Control>,
-    reply: &mut Reply,
-) -> Result<Value, String> {
+pub(super) fn parameters(args: &Value) -> Result<(&str, Instant), String> {
     let Value::List(fields) = args else {
         return Err("bash expects (timeout-seconds command-string)".into());
     };
@@ -47,17 +43,29 @@ pub(super) async fn run(
     if duration.is_zero() {
         return Err("timeout must be positive".into());
     }
+    let deadline = Instant::now()
+        .checked_add(duration)
+        .ok_or("timeout exceeds clock range")?;
+    Ok((source, deadline))
+}
+
+pub(super) fn shell(source: &str) -> Command {
+    let mut command = Command::new("bash");
+    command.arg("-c").arg(source).stdin(Stdio::null());
+    command
+}
+
+pub(super) async fn run(
+    args: &Value,
+    control: Option<Control>,
+    reply: &mut Reply,
+) -> Result<Value, String> {
+    let (source, deadline) = parameters(args)?;
     let (reader, writer) = std::os::unix::net::UnixStream::pair().map_err(message)?;
     reader.set_nonblocking(true).map_err(message)?;
     let reader = UnixStream::from_std(reader).map_err(message)?;
     let writer = OwnedFd::from(writer);
-    let deadline = Instant::now()
-        .checked_add(duration)
-        .ok_or("timeout exceeds clock range")?;
-    let child = Command::new("bash")
-        .arg("-c")
-        .arg(source.as_str())
-        .stdin(Stdio::null())
+    let child = shell(source)
         .stdout(writer.try_clone().map_err(message)?)
         .stderr(writer)
         .kill_on_drop(true)
