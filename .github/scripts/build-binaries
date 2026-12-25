@@ -14,16 +14,23 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 [[ "$host" == "$target" ]]
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-cargo build --workspace --bins --locked --release --message-format=json-render-diagnostics > "$stage/build.jsonl"
-jq -rs '[.[] | select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("bin"))) | .executable] | unique[]' "$stage/build.jsonl" > "$stage/paths"
-if [[ ! -s "$stage/paths" ]]; then
+cargo metadata --locked --no-deps --format-version 1 |
+  jq -r '.packages[].targets[] | select(.kind | index("bin")) | .name' |
+  LC_ALL=C sort -u > "$stage/targets"
+if [[ ! -s "$stage/targets" ]]; then
   printf '%s has no binary targets.\n' "$revision" >> "$GITHUB_STEP_SUMMARY"
   exit 0
 fi
+
+cargo build --workspace --bins --locked --release --message-format=json-render-diagnostics > "$stage/build.jsonl"
+jq -rs '[.[] | select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("bin"))) | .executable] | unique[]' "$stage/build.jsonl" > "$stage/paths"
 mkdir "$stage/bin"
 while IFS= read -r executable; do
   install -m 755 "$executable" "$stage/bin/"
+  basename "$executable" >> "$stage/names"
 done < "$stage/paths"
+LC_ALL=C sort "$stage/names" > "$stage/built"
+diff -u "$stage/targets" "$stage/built"
 
 if [[ -x .github/scripts/smoke-binaries ]]; then
   .github/scripts/smoke-binaries "$stage/bin"

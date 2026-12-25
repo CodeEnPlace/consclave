@@ -31,7 +31,7 @@ jobs:
           batches=$(jq -c '
             length as $n | ([1, ($n / 128 | ceil)] | max) as $size |
             [range(0; $n; $size) as $i | .[$i:$i+$size] |
-             {commits: ., first: .[0], last: .[-1]}]
+             {commits: ., first: .[0]}]
           ' <<< "$commits")
           echo "batches=$batches" >> "$GITHUB_OUTPUT"
 
@@ -57,13 +57,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Select the revision's Rust toolchain
+      - id: prepare
+        name: Select the revision's Rust toolchain
         run: |
           mkdir "$RUNNER_TEMP/clave-ci" "$RUNNER_TEMP/clave-archives"
           cp .github/scripts/build-binaries "$RUNNER_TEMP/clave-ci/"
-          git checkout --detach "$FIRST"
-          rustc -vV
+          if git checkout --detach "$FIRST" && rustc -vV; then
+            echo 'cache=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Cache Cargo dependencies
+        if: steps.prepare.outputs.cache == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.platform.target }}
@@ -88,8 +91,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outputs.archives == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: clave-${{ matrix.batch.first }}-${{ matrix.batch.last }}-${{ matrix.platform.target }}
+          name: clave-${{ matrix.batch.first }}-${{ matrix.platform.target }}
           path: ${{ runner.temp }}/clave-archives/*.tar.gz
-          archive: ${{ matrix.batch.first != matrix.batch.last }}
           compression-level: 0
           if-no-files-found: error

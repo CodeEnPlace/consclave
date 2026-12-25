@@ -9,6 +9,14 @@ function sha(value) {
   return value;
 }
 
+function history(range) {
+  const revisions = execFileSync("git", ["rev-list", "--topo-order", "--reverse", range], {
+    encoding: "utf8",
+    maxBuffer: Infinity,
+  }).trim();
+  return revisions ? revisions.split("\n") : [];
+}
+
 function pushedCommits(event) {
   if (event.deleted) return [];
   const after = sha(event.after);
@@ -16,14 +24,15 @@ function pushedCommits(event) {
 
   // A forced push can leave the old tip outside the checkout's fetched history.
   if (!event.created && spawnSync("git", ["cat-file", "-e", before + "^{commit}"]).status === 0) {
-    const range = execFileSync("git", ["rev-list", "--reverse", before + ".." + after], { encoding: "utf8" }).trim();
-    return range ? range.split("\n") : [after];
+    const commits = history(before + ".." + after);
+    return commits.length ? commits : [after];
   }
 
   // A new branch has no previous tip. GitHub supplies commits introduced by the push.
   const commits = event.commits.map(commit => sha(commit.id));
   if (commits.length >= 2048) {
-    throw new Error("GitHub caps the push payload at 2048 commits; cannot verify the full commit list without its base");
+    // A capped payload and missing base leave the full ancestry as the only guaranteed superset.
+    return history(after);
   }
   return commits.length ? commits : [after];
 }
