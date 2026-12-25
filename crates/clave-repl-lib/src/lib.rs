@@ -1,9 +1,8 @@
 //! Plain S-expression client for an authenticated Clave kernel.
 use clave_kernel_lib::{
-    key,
+    bind_endpoint,
     wire::{self, Frame, Op, message},
 };
-use iroh::{Endpoint, endpoint::presets};
 use std::{io::Write, path::Path};
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -21,11 +20,7 @@ pub async fn run(
     mut output: impl Write,
 ) -> Result<(), String> {
     let address = wire::address(peer)?;
-    let mut builder = Endpoint::builder(presets::N0);
-    if let Some(path) = identity {
-        builder = builder.secret_key(key(path).map_err(message)?);
-    }
-    let endpoint = builder.bind().await.map_err(message)?;
+    let endpoint = bind_endpoint(identity).await?;
     let result = async {
         let connection = wire::connect(&endpoint, address).await?;
         let op = match mode {

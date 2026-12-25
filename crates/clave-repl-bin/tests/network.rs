@@ -33,6 +33,18 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
                 command
             };
 
+            let invalid_relay = client("query", "42")
+                .env("CLAVE_RELAY_URL", "file:///relay")
+                .output()
+                .await
+                .unwrap();
+            assert!(!invalid_relay.status.success());
+            assert!(
+                String::from_utf8(invalid_relay.stderr)
+                    .unwrap()
+                    .contains("CLAVE_RELAY_URL")
+            );
+
             let initial = client("mutation", "(begin (let counter 1) (lock counter) counter)")
                 .output()
                 .await

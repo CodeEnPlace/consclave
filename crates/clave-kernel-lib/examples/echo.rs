@@ -1,10 +1,9 @@
 //! cargo run -p clave-kernel-lib --example echo -- PEER [IDENTITY_FILE]
 use clave_kernel_lib::{
-    key,
+    bind_endpoint,
     wire::{self, Op, message},
 };
 use clave_lang::{Value, print, read};
-use iroh::{Endpoint, endpoint::presets};
 use std::path::Path;
 use tokio::sync::mpsc;
 
@@ -12,11 +11,8 @@ use tokio::sync::mpsc;
 async fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let peer = args.next().ok_or("expected a kernel peer address")?;
-    let mut endpoint = Endpoint::builder(presets::N0);
-    if let Some(path) = args.next() {
-        endpoint = endpoint.secret_key(key(Path::new(&path)).map_err(message)?);
-    }
-    let endpoint = endpoint.bind().await.map_err(message)?;
+    let identity = args.next();
+    let endpoint = bind_endpoint(identity.as_deref().map(Path::new)).await?;
     let conn = wire::connect(&endpoint, wire::address(&peer)?).await?;
     let (tx, mut incoming) = mpsc::channel(16);
     tokio::spawn(wire::accept_streams(conn.clone(), tx));

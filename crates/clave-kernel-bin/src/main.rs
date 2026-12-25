@@ -1,9 +1,8 @@
 use clap::{Parser, Subcommand};
 use clave_kernel_lib::{
-    Kernel, key,
+    Kernel, bind_endpoint,
     wire::{self, Frame, Op, message},
 };
-use iroh::{Endpoint, endpoint::presets};
 use std::{
     fs,
     io::{self, Write},
@@ -53,11 +52,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         }
         _ => cli.identity,
     };
-    let mut builder = Endpoint::builder(presets::N0);
-    if let Some(path) = identity {
-        builder = builder.secret_key(key(&path).map_err(message)?);
-    }
-    let endpoint = builder.bind().await.map_err(message)?;
+    let endpoint = bind_endpoint(identity.as_deref()).await?;
     let (peer, op, body) = match cli.command {
         Command::Serve { directory } => {
             let mut kernel = Kernel::start(endpoint, &directory).await?;

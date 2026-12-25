@@ -3,13 +3,13 @@ mod blob_command;
 mod command;
 
 use clave_kernel_lib::{
-    key,
+    bind_endpoint,
     wire::{self, Op, Request, message},
 };
 use clave_lang::{Value, print, read};
 use iroh::{
     Endpoint, PublicKey,
-    endpoint::{Connection, SendStream, presets},
+    endpoint::{Connection, SendStream},
 };
 use std::path::Path;
 use tokio::sync::mpsc;
@@ -24,11 +24,7 @@ pub struct Hand {
 impl Hand {
     pub async fn attach(peer: &str, identity: Option<&Path>) -> Result<Self, String> {
         let address = wire::address(peer)?;
-        let mut builder = Endpoint::builder(presets::N0);
-        if let Some(path) = identity {
-            builder = builder.secret_key(key(path).map_err(message)?);
-        }
-        let endpoint = builder.bind().await.map_err(message)?;
+        let endpoint = bind_endpoint(identity).await?;
         let connection = wire::connect(&endpoint, address).await?;
         let suffix: String = std::iter::repeat_with(fastrand::alphanumeric)
             .take(8)

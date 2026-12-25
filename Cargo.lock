@@ -431,7 +431,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clave-kernel-lib",
- "iroh",
  "tokio",
 ]
 
@@ -482,7 +481,6 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "clave-kernel-lib",
- "iroh",
 ]
 
 [[package]]
