@@ -53,7 +53,7 @@ r[eval.transaction]
 Successful evaluation returns a value and the resulting scope. On failure the caller receives an error and can continue from the original scope.
 
 r[limits.evaluation-depth]
-With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. In debug builds the default thread stack can overflow before that error is reached.
+With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. Embedded callers supply the stack for direct evaluation. A default-sized host thread can overflow before the debug evaluator reaches the guard.
 
 r[eval.namespace]
 A name resolves to its nearest local binding, then its global binding, including in operator position. Numbers, strings, blobs, maps and the empty list evaluate to themselves.

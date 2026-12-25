@@ -22,6 +22,10 @@ pub struct Kernel {
 }
 // r[impl server.session]
 impl Kernel {
+    // r[impl kernel.evaluation-stack]
+    /// Stack budget for the thread driving the kernel's LocalSet.
+    pub const STACK_BYTES: usize = Interpreter::STACK_BYTES;
+
     // r[impl server.session]
     /// Start inside a Tokio LocalSet. Root publication stays on its owning thread; reads use snapshot workers.
     pub async fn start(endpoint: Endpoint, dir: &Path) -> Result<Self, String> {

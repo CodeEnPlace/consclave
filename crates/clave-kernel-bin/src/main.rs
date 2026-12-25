@@ -120,15 +120,35 @@ async fn run(cli: Cli) -> Result<(), String> {
 }
 // r[impl server.session]
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> std::process::ExitCode {
-    match tokio::task::LocalSet::new()
-        .run_until(run(Cli::parse()))
-        .await
-    {
+async fn run_cli(cli: Cli) -> std::process::ExitCode {
+    match tokio::task::LocalSet::new().run_until(run(cli)).await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+// r[impl kernel.evaluation-stack]
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    if matches!(cli.command, Command::Serve { .. }) {
+        // A current-thread Tokio runtime evaluates mutations on the thread that drives it.
+        match std::thread::Builder::new()
+            .name("clave-kernel".into())
+            .stack_size(Kernel::STACK_BYTES)
+            .spawn(move || run_cli(cli))
+        {
+            Ok(owner) => owner
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            Err(error) => {
+                eprintln!("could not start kernel thread: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        }
+    } else {
+        run_cli(cli)
     }
 }

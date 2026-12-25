@@ -52,7 +52,7 @@ fn protected_bindings_report_the_authority_failure() {
 fn nesting_limit_returns_a_typed_fault() {
     // Isolate the language limit from the debug evaluator's host stack requirement.
     std::thread::Builder::new()
-        .stack_size(32 * 1024 * 1024)
+        .stack_size(clave_lang::Interpreter::STACK_BYTES)
         .spawn(|| {
             let source = format!("{}1{}", "(begin ".repeat(128), ")".repeat(128));
             let form = read(&source).unwrap();

@@ -7,3 +7,7 @@ edition.workspace = true
 clave-kernel-lib = { path = "../clave-kernel-lib" }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt", "macros", "signal", "io-util"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["process", "time"] }

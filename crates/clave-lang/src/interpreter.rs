@@ -14,11 +14,15 @@ pub struct Interpreter {
 
 // r[impl interpreter.readers]
 impl Interpreter {
+    // r[impl kernel.evaluation-stack]
+    pub const STACK_BYTES: usize = 32 * 1024 * 1024;
+
     // r[impl interpreter.readers]
     pub fn new(root: Object, workers: NonZeroUsize) -> io::Result<Self> {
         let readers = Builder::new_multi_thread()
             .worker_threads(workers.get())
             .thread_name("clave-reader")
+            .thread_stack_size(Self::STACK_BYTES)
             .enable_all()
             .build()?;
         Ok(Self {

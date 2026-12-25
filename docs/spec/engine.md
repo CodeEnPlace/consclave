@@ -5,6 +5,9 @@
 r[server.session]
 Clients connected to one kernel share a Lisp root. Each acts under its authenticated iroh endpoint ID. Evaluation and subscriptions work with no inference process connected. While the kernel serves a state directory, a second kernel cannot open it for writing.
 
+r[kernel.evaluation-stack]
+The serving kernel gives mutation evaluation and each reader thread a 32 MiB stack. A request that reaches the language nesting limit returns a fault, and the kernel remains available for subsequent requests.
+
 r[kernel.initial]
 A fresh kernel starts with its native primitives. On restart, clients see the bindings in the saved root, including any library they installed.
 
