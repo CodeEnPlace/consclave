@@ -2,3 +2,18 @@
 name = "clave-inference-lib"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+clave-kernel-lib = { path = "../clave-kernel-lib" }
+clave-lang = { path = "../clave-lang" }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "io-util", "fs", "net"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+serde_json = "1"
+eventsource-stream = "0.2"
+futures = "0.3"
+im = "15"
+fastrand = "2"
+
+[dev-dependencies]
+tempfile = "3"

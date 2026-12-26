@@ -1,1 +1,9 @@
-
+//! Local inference driver and model providers for Clave minds.
+// r[impl minds.model-rank]
+pub mod catalog;
+// r[impl minds.scheduler]
+pub mod driver;
+// r[impl minds.remote]
+pub mod providers;
+// r[impl minds.startup]
+pub mod setup;
