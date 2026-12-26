@@ -568,7 +568,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             value = cache.changed(), if cache.watching()>0 => {
                 if let Some((key,result))=value {match result {
-                    Ok(p)=>{screen.rows.insert(key,messages::Row::new(style::color(&p.color), &p.text));},
+                    Ok(p)=>{screen.rows.insert(key,messages::Row::with_format(style::color(&p.color), &p.text, p.format));},
                     Err(e)=>screen.failed(&e),
                 }}
                 None

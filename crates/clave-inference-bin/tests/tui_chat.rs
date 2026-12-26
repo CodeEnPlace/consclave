@@ -107,7 +107,9 @@ async fn exchange() {
         let Value::List(sample) = read(std::str::from_utf8(&bytes).unwrap()).unwrap() else {
             panic!("expected a rendering")
         };
-        assert_eq!(sample.len(), 3);
+        if sample[0] == Value::sym("live") {
+            assert_eq!(sample.get(3), Some(&Value::sym("markdown")));
+        }
         let Value::String(text) = &sample[2] else {
             panic!("expected display text")
         };

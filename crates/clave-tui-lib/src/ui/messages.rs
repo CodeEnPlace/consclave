@@ -1,5 +1,6 @@
 //! Chat rows: one per event ID, presented entirely by the renderer.
 use super::style;
+use crate::net::TextFormat;
 use clave_lang::Value;
 use pulldown_cmark::{Event, Parser, Tag};
 use ratatui::{
@@ -41,10 +42,27 @@ pub fn event_ids(value: &Value) -> Vec<String> {
 // r[impl tui.color]
 impl Row {
     pub fn new(color: Color, text: &str) -> Self {
+        Self::with_format(color, text, TextFormat::Plain)
+    }
+
+    pub fn with_format(color: Color, text: &str, format: TextFormat) -> Self {
         let text = style::sanitize(text);
+        let highlights = match format {
+            TextFormat::Plain => Vec::new(),
+            TextFormat::Markdown => Self::markdown_highlights(&text),
+        };
+        Self {
+            color,
+            text,
+            highlights,
+            layout: RefCell::default(),
+        }
+    }
+
+    fn markdown_highlights(text: &str) -> Vec<(Range<usize>, Color)> {
         let mut highlights = Vec::new();
         let mut colors = vec![Color::Reset];
-        for (event, range) in Parser::new(&text).into_offset_iter() {
+        for (event, range) in Parser::new(text).into_offset_iter() {
             let inherited = *colors.last().unwrap();
             match event {
                 Event::Start(tag) => colors.push(match tag {
@@ -61,12 +79,7 @@ impl Row {
                 _ => {}
             }
         }
-        Self {
-            color,
-            text,
-            highlights,
-            layout: RefCell::default(),
-        }
+        highlights
     }
 
     // r[impl tui.color]
@@ -162,7 +175,13 @@ mod tests {
     #[test]
     fn entry_color_stays_on_the_bar_and_markdown_survives_wrapping() {
         let text = "# Header\n\nProse **strong** and `code`.\n```\nx | y\n```\n| a | b |";
-        let row = Row::new(Color::Red, text);
+        let plain = Row::new(Color::Red, text);
+        assert!(plain.highlights.is_empty());
+        assert_eq!(
+            lines([&plain], 80)[2].to_string(),
+            "│Prose **strong** and `code`."
+        );
+        let row = Row::with_format(Color::Red, text, TextFormat::Markdown);
         let wide = lines([&row], 80);
         assert_eq!(wide[1].to_string(), "│");
         for (index, content, color) in [

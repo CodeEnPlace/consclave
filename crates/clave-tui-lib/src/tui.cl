@@ -17,7 +17,7 @@
   ; r[impl tui.inference-events]
   (let tui/live-parts (fn (parts)
     ((fn (thinking answer)
-       (if (= thinking "") (list 'live 'blue answer)
+       (if (= thinking "") (list 'live 'blue answer 'markdown)
          (list 'live 'cyan (string-append "Thinking: " thinking (if (= answer "") "" (string-append "\n\n" answer))))))
      (apply string-append (map (fn (key) (if (= (first key) 'thinking) (get parts key) "")) (keys parts)))
      (tui/parts-text parts))))
@@ -45,7 +45,10 @@
   ; r[impl tui.tool-renderer]
   (let tui/row (fn (mind entry kind)
     (if (= kind 'statement)
-        (list 'final (if (= (tui/field entry 'role 'system) 'user) 'magenta 'blue) (tui/field entry 'text ""))
+        ((fn (role)
+           (list 'final (if (= role 'user) 'magenta 'blue) (tui/field entry 'text "")
+             (if (find (fn (r) (= role r)) '(user assistant) false) 'markdown 'plain)))
+         (tui/field entry 'role 'system))
     (if (= kind 'stream) (tui/stream entry)
     (if (= kind 'tool_call) (tui/tool entry (tui/result-for mind (first entry)))
     (if (= kind 'model_change) (list 'final 'yellow (string-append "Model: " (print (tui/field entry 'model '()))))

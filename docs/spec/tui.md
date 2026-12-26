@@ -10,7 +10,7 @@ r[tui.messages]
 An open conversation follows (tui/event-ids mind) in transcript order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row.
 
 r[tui.tool-renderer]
-Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live color "text") or (final color "text"). The client receives only that presentation.
+Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live|final color "text" format). Format is plain or markdown and defaults to plain when omitted. The stock renderer selects Markdown for user and assistant messages, including answer-only streams.
 
 r[tui.event-cache]
 A visible entry is watched until its first final rendering. Redrawing, reordering, scrolling and switching chats reuse the settled rendering for the same mind and event ID. Live samples update the existing row.

@@ -167,6 +167,13 @@ impl Subscription {
     pub fn cancel(self) {}
 }
 
+// r[impl tui.tool-renderer]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextFormat {
+    Plain,
+    Markdown,
+}
+
 /// How a renderer presented one entry.
 ///
 /// r[tui.tool-renderer]: the client receives only this, never the entry itself, so the screen cannot
@@ -176,22 +183,33 @@ impl Subscription {
 pub struct Presentation {
     /// False while the entry is still being produced; true once this rendering is the settled one.
     pub settled: bool,
+    pub format: TextFormat,
     pub color: String,
     pub text: String,
 }
 
 // r[impl tui.tool-renderer]
 impl Presentation {
-    /// Read a renderer sample: `(live|final color text)`.
+    /// Read a renderer sample: `(live|final color text [format])`.
     // r[impl tui.tool-renderer]
     fn parse(sample: &Value) -> Result<Self, String> {
         let Value::List(parts) = sample else {
-            return Err("expected (live|final color text)".into());
+            return Err("expected (live|final color text [format])".into());
         };
-        let (Some(Value::Symbol(marker)), Some(Value::Symbol(color)), Some(Value::String(text)), 3) =
-            (parts.front(), parts.get(1), parts.get(2), parts.len())
+        let (
+            Some(Value::Symbol(marker)),
+            Some(Value::Symbol(color)),
+            Some(Value::String(text)),
+            3 | 4,
+        ) = (parts.front(), parts.get(1), parts.get(2), parts.len())
         else {
-            return Err("expected (live|final color text)".into());
+            return Err("expected (live|final color text [format])".into());
+        };
+        let format = match parts.get(3) {
+            None => TextFormat::Plain,
+            Some(Value::Symbol(s)) if s == "plain" => TextFormat::Plain,
+            Some(Value::Symbol(s)) if s == "markdown" => TextFormat::Markdown,
+            _ => return Err("expected plain or markdown rendering format".into()),
         };
         let settled = match marker.as_str() {
             "final" => true,
@@ -200,6 +218,7 @@ impl Presentation {
         };
         Ok(Self {
             settled,
+            format,
             color: color.clone(),
             text: text.clone(),
         })
@@ -556,6 +575,7 @@ mod tests {
                     events.get("aaaaaaaa", "e1").unwrap(),
                     &Presentation {
                         settled: false,
+                        format: TextFormat::Plain,
                         color: "blue".into(),
                         text: "think".into()
                     }
@@ -636,6 +656,7 @@ mod tests {
                     Presentation::parse(&read("(live yellow \"running\")").unwrap()).unwrap(),
                     Presentation {
                         settled: false,
+                        format: TextFormat::Plain,
                         color: "yellow".into(),
                         text: "running".into()
                     }

@@ -94,10 +94,10 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
                 br#"("entry001" "entry002" "entry003" "entry004" "entry005" "entry007" "entry008" "config01" "entry009")"#
             );
             for (id, expected) in [
-                ("entry002", r#"(final magenta "add two numbers")"#),
+                ("entry002", r#"(final magenta "add two numbers" markdown)"#),
                 ("entry003", r#"(final cyan "Thinking: arithmetic")"#),
                 ("config01", r#"(final yellow "Model: (anthropic claude-sonnet-4-6 high)")"#),
-                ("entry004", r#"(final blue "calling out")"#),
+                ("entry004", r#"(final blue "calling out" markdown)"#),
                 ("entry005", r#"(live yellow "(+ 1 2)")"#),
                 ("entry008", r#"(final blue "")"#),
                 ("entry009", r#"(final red "provider_error: connection reset")"#),
@@ -192,7 +192,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
                 panic!("expected provisional content")
             };
             // Only the text channel is prose; tool arguments are not part of the answer.
-            assert_eq!(streaming, br#"(live blue "Hello")"#);
+            assert_eq!(streaming, br#"(live blue "Hello" markdown)"#);
             wire::finish(&mut request.reply, Ok(br#"{(text 0) "Hello"}"#.to_vec()))
                 .await
                 .unwrap();
@@ -236,7 +236,7 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
             let form = format!("(tui/render-event \"aaaaaaaa\" \"{id}\")");
             assert_eq!(
                 wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(),
-                br#"(final magenta "hello")"#
+                br#"(final magenta "hello" markdown)"#
             );
             // A composer cannot invent a mind, send a non-string, or send through a read-only subscription.
             for form in [
