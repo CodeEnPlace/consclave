@@ -16,7 +16,7 @@ r[tui.event-cache]
 A visible entry is watched until its first final rendering. Redrawing, reordering, scrolling and switching chats reuse the settled rendering for the same mind and event ID. Live samples update the existing row.
 
 r[tui.color]
-Each chat entry uses the color returned by its renderer. Text wraps inside the chat pane. Control characters in labels or rendered text cannot issue terminal commands.
+A one-column bar marks each wrapped entry line in its renderer’s color. Prose uses the terminal foreground. Markdown headings, emphasis and code have distinct colors. Markup stays visible. Control characters in labels or text cannot issue terminal commands.
 
 r[tui.composer]
 Sending calls (tui/send mind text) as the connected caller. Success appends an ordinary user statement directly to the selected transcript and returns its event ID. The composer clears on success and retains the draft on failure.
@@ -35,3 +35,6 @@ The composer grows upward for wrapped or pasted lines and shrinks as text is rem
 
 r[tui.modes]
 Chat starts in edit mode. Esc focuses the sidebar and dismisses completion. There j/k select the next/previous row, h folds a group or selects its parent, and l opens a group or selects its first child. Pressing i resumes chat. Each conversation keeps its draft.
+
+r[tui.word-edit]
+In chat, Alt-Left and Alt-Right move by word. Alt-Backspace deletes back to the previous word boundary. Alt-Up and Alt-Down move to the start and end of the draft.

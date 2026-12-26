@@ -84,13 +84,10 @@ impl Screen {
             if distance >= self.scroll.saturating_add(height) {
                 break;
             }
-            let lines = self.rows.get(&(mind.clone(), id.clone())).map_or(1, |row| {
-                if row.text.is_empty() {
-                    0
-                } else {
-                    style::wrap(&row.text, width).len()
-                }
-            });
+            let lines = self
+                .rows
+                .get(&(mind.clone(), id.clone()))
+                .map_or(1, |row| row.height(width));
             distance += lines;
             if distance > self.scroll || (lines == 0 && distance == self.scroll) {
                 visible.push(id.clone());
@@ -514,13 +511,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                         .chat
                         .as_ref()
                         .and_then(|mind| screen.rows.get(&(mind.clone(), id.clone())))
-                        .map_or(1, |row| {
-                            if row.text.is_empty() {
-                                0
-                            } else {
-                                style::wrap(&row.text, width).len()
-                            }
-                        })
+                        .map_or(1, |row| row.height(width))
                 })
                 .sum();
             screen.scroll = screen.scroll.min(available.saturating_sub(height));
@@ -551,7 +542,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             value = cache.changed(), if cache.watching()>0 => {
                 if let Some((key,result))=value {match result {
-                    Ok(p)=>{screen.rows.insert(key,messages::Row {settled:p.settled,color:style::color(&p.color),text:style::sanitize(&p.text)});},
+                    Ok(p)=>{screen.rows.insert(key,messages::Row::new(style::color(&p.color), &p.text));},
                     Err(e)=>screen.failed(&e),
                 }}
                 None
@@ -637,11 +628,7 @@ mod tests {
         screen.sidebar(&tree);
         assert_eq!(screen.chat.as_deref(), Some("b"));
         screen.order = (0..30).map(|n| n.to_string()).collect();
-        let row = messages::Row {
-            settled: false,
-            color: style::color("cyan"),
-            text: String::new(),
-        };
+        let row = messages::Row::new(style::color("cyan"), "");
         screen.rows.insert(("b".into(), "29".into()), row);
         assert_eq!(screen.visible_ids(20, 2), ["29", "28", "27"]);
         assert_eq!(
@@ -651,11 +638,7 @@ mod tests {
         assert_eq!(style::color("cyan"), ratatui::style::Color::Cyan);
         screen.rows.insert(
             ("b".into(), "28".into()),
-            messages::Row {
-                settled: true,
-                color: style::color("cyan"),
-                text: "wrapped words fit".into(),
-            },
+            messages::Row::new(style::color("cyan"), "wrapped words fit"),
         );
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 12)).unwrap();
@@ -665,8 +648,25 @@ mod tests {
             buffer
                 .content
                 .iter()
-                .any(|cell| cell.symbol() == "w" && cell.fg == ratatui::style::Color::Cyan)
+                .any(|cell| cell.symbol() == "│" && cell.fg == ratatui::style::Color::Cyan)
         );
+    }
+
+    // r[verify tui.word-edit]
+    #[test]
+    fn alt_keys_edit_words_and_cross_draft_lines() {
+        let mut screen = Screen::default();
+        screen.draft.paste("one\nβeta three");
+        for (key, suffix) in [
+            (KeyCode::Left, "three"),
+            (KeyCode::Backspace, "three"),
+            (KeyCode::Up, "one\nthree"),
+            (KeyCode::Right, "\nthree"),
+            (KeyCode::Down, ""),
+        ] {
+            screen.key(KeyEvent::new(key, KeyModifiers::ALT));
+            assert_eq!(&screen.draft.text[screen.draft.cursor..], suffix);
+        }
     }
 
     // r[verify tui.inline-editor]

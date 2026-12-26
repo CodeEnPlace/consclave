@@ -92,6 +92,7 @@ impl Draft {
 
     /// r[tui.composer]: ordinary editing, plus the conventional line and word movement.
     // r[impl tui.composer]
+    // r[impl tui.word-edit]
     pub fn key(&mut self, key: KeyEvent) -> Edit {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
@@ -103,8 +104,15 @@ impl Draft {
             KeyCode::Enter => return Edit::Submit,
             KeyCode::Char('a') if control => self.cursor = 0,
             KeyCode::Char('e') if control => self.cursor = self.text.len(),
-            KeyCode::Char('b') if alt => self.cursor = self.word_left(),
-            KeyCode::Char('f') if alt => self.cursor = self.word_right(),
+            KeyCode::Left | KeyCode::Char('b') if alt => self.cursor = self.word_left(),
+            KeyCode::Right | KeyCode::Char('f') if alt => self.cursor = self.word_right(),
+            KeyCode::Up if alt => self.cursor = 0,
+            KeyCode::Down if alt => self.cursor = self.text.len(),
+            KeyCode::Backspace if alt => {
+                let start = self.word_left();
+                self.text.replace_range(start..self.cursor, "");
+                self.cursor = start;
+            }
             KeyCode::Char(c) if !control => {
                 self.text.insert(self.cursor, c);
                 self.cursor += c.len_utf8();
