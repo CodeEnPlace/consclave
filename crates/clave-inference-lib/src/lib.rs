@@ -3,6 +3,8 @@
 pub mod catalog;
 // r[impl minds.scheduler]
 pub mod driver;
+// r[impl minds.provider]
+mod mind;
 // r[impl minds.remote]
 pub mod providers;
 // r[impl minds.startup]

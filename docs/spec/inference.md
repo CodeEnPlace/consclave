@@ -1,7 +1,7 @@
 # Inference
 
 r[minds.provider]
-A local inference driver serves minds through ordinary kernel connections. Each mind has a persistent endpoint key. Its public key identifies its transcript, and its Lisp calls act with that key's authority.
+A local inference driver serves minds through ordinary kernel connections. Each mind has a persistent endpoint key. Only one local driver can use the same identity file at a time. Its public key identifies its transcript, and its Lisp calls act with that key's authority.
 
 r[minds.history-authority]
 A mind owns the lock on its transcript. Other minds can read it. Only its owner or a kernel admin can change it.
@@ -16,7 +16,7 @@ r[minds.startup]
 The driver supplies minds/SYSTEM.md and minds/AGENTS.md when absent and leaves them editable. At mind startup both take the mind ID and return strings. The transcript retains the first as the system prompt and the second as the initial user prompt.
 
 r[minds.scheduler]
-Each mind checks its transcript on attachment and whenever its last entry ID changes. User input and completed tool results can start inference. An active request, an empty transcript or a completed assistant answer starts no further request.
+A mind checks for work on attachment and whenever its last transcript entry ID changes. User input or a completed tool batch can start a request. A mind finishes its current request before acting on new input. An empty transcript or a completed assistant answer leaves it idle.
 
 r[minds.stream-volatile]
 A streaming response occupies one transcript entry with a stable ID. Its external invocation publishes cumulative provisional content. Completion leaves a plain final entry. An interrupted response faults without replaying the request.

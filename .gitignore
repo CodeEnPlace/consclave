@@ -1,4 +1,5 @@
 /target/
+.clave-inference/
 /state.clave.lock
 /state.clave.key
 /state.clave.snapshots/

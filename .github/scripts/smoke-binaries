@@ -5,10 +5,11 @@ bin=$(cd "${1:?usage: smoke-binaries BINARY_DIRECTORY}" && pwd)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/clave-smoke.XXXXXXXX")
 kernel_pid=
 hand_pid=
+inference_pid=
 command_pid=
 cleanup() {
     local pid
-    for pid in "$command_pid" "$hand_pid" "$kernel_pid"; do
+    for pid in "$command_pid" "$inference_pid" "$hand_pid" "$kernel_pid"; do
         if [[ -n "$pid" ]]; then
             kill -KILL "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
@@ -52,7 +53,6 @@ run() {
     command_pid=
 }
 
-run "$bin/clave-inference-bin"
 run "$bin/clave-tui-bin"
 : > kernel.address
 "$bin/clave-kernel-bin" serve kernel > kernel.address &
@@ -72,3 +72,18 @@ run "$bin/clave-repl" --peer "$peer" --identity client.key query "(clave/is-exte
 [[ $(cat result) == true ]]
 run "$bin/clave-repl" --peer "$peer" --identity client.key mutation "($binding 'version)"
 [[ $(cat result) == 1 ]]
+
+run "$bin/clave-repl" --peer "$peer" mutation '(begin (let minds/AGENTS.md (fn (id) "hello from smoke")) true)'
+: > inference.ready
+"$bin/clave-inference" --peer "$peer" --identity mind.key > inference.ready &
+inference_pid=$!
+ready "$inference_pid" inference.ready
+read -r mind binding < inference.ready
+[[ $mind =~ ^[0-9a-f]{64}$ ]]
+run "$bin/clave-repl" --peer "$peer" query "(get minds/ceilings \"$mind\")"
+[[ $(cat result) == '(test echo none)' ]]
+while true; do
+    run "$bin/clave-repl" --peer "$peer" query "(get (get minds \"$mind\") 'transcript)"
+    if [[ $(cat result) == *'role assistant text "hello from smoke"'* ]]; then break; fi
+    pause
+done
