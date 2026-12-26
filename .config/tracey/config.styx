@@ -1,7 +1,7 @@
 specs (
     {
         name clave
-        include (docs/spec/lang.md docs/spec/engine.md docs/spec/hands.md docs/spec/iroh.md docs/spec/inference.md)
+        include (docs/spec/lang.md docs/spec/engine.md docs/spec/hands.md docs/spec/iroh.md docs/spec/inference.md docs/spec/tui.md)
         impls (
             {
                 name rust
@@ -15,6 +15,9 @@ specs (
                     crates/clave-kernel-lib/**/*.rs
                     crates/clave-lang/**/*.rs
                     crates/clave-network/**/*.rs
+                    crates/clave-tui-bin/**/*.rs
+                    crates/clave-tui-lib/**/*.rs
+                    crates/clave-tui-lib/**/*.cl
                     crates/clave-repl-bin/**/*.rs
                     crates/clave-repl-lib/**/*.rs
                 )
