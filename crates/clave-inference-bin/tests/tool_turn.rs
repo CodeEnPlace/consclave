@@ -16,10 +16,13 @@ use tokio::{
 // r[verify minds.tool]
 // r[verify minds.startup]
 // r[verify minds.model-rank]
+// r[verify minds.discovery]
+// r[verify minds.provider]
 #[tokio::test(flavor = "current_thread")]
 async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_model() {
     LocalSet::new().run_until(async {
         let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
         let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path()).await.unwrap();
         let address = kernel.addr();
         let peer = format!("{}@{}", address.id, address.ip_addrs().next().unwrap());
@@ -32,23 +35,33 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
                  minds/AGENTS.md (fn (id) "(begin (let inference/proof 41) (lock inference/proof) (+ inference/proof 1))"))
             (lock minds/default-model) true)"#).await.unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_clave-inference"))
-            .arg("--peer").arg(peer).arg("--state").arg(dir.path()).arg("--identity").arg("mind.key")
+            .arg("--peer").arg(peer).arg("--state").arg(state.path())
             .env_remove("ANTHROPIC_API_KEY")
             .stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let ready = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
-        let id = ready.split_whitespace().next().unwrap();
+        assert_eq!(ready, "ready");
+        // r[minds.discovery]: an empty registry starts no minds, so nothing may be announced before one is added.
+        assert!(timeout(Duration::from_secs(1), lines.next_line()).await.is_err(), "a mind started without a record");
+        let id = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
+        let register = format!(r#"(begin (let minds (assoc minds "{id}" {{}})) true)"#);
+        wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
+        let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
+        assert_eq!(attached, format!("{id} minds/{id}/invocation"));
+        assert!(state.path().join(format!("{id}.key")).is_file(), "the registry ID does not own a key file");
+        let record = format!(r#"(get minds "{id}")"#);
+        let key = wire::once(&conn, Op::Query, format!("(get {record} 'endpoint)").as_bytes()).await.unwrap();
         let mut proof = wire::request(&conn, Op::Watch, b"(clave/locked-by inference/proof)").await.unwrap();
         timeout(Duration::from_secs(10), async {
             while let wire::Frame::Sample(bytes) = wire::frame(&mut proof).await.unwrap() {
                 if bytes != b"false" {
-                    assert_eq!(bytes, format!(r#""{id}""#).into_bytes());
+                    assert_eq!(bytes, key, "the tool did not run with the record's endpoint authority");
                     return;
                 }
             }
             panic!("proof subscription closed");
         }).await.expect("initial prompt did not run its tool");
-        let form = format!(r#"(get (get minds "{id}") 'transcript)"#);
+        let form = format!("(get {record} 'transcript)");
         let mut history = wire::request(&conn, Op::Watch, form.as_bytes()).await.unwrap();
         timeout(Duration::from_secs(10), async {
             while let wire::Frame::Sample(bytes) = wire::frame(&mut history).await.unwrap() {
@@ -62,8 +75,8 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
         let update = format!(r#"(begin
             (let minds/ceilings (assoc minds/ceilings "{id}" '(test echo none)))
             (let minds (assoc minds "{id}" (assoc
-                (assoc (get minds "{id}") 'model '(anthropic claude-opus-4-7 max))
-                'transcript (append (get (get minds "{id}") 'transcript)
+                (assoc {record} 'model '(anthropic claude-opus-4-7 max))
+                'transcript (append {form}
                     '("nextuser" 2 statement {{role user text "(+ 50 7)"}})))))
             true)"#);
         wire::once(&conn, Op::Eval, update.as_bytes()).await.unwrap();
@@ -77,7 +90,7 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
         }).await.expect("the running mind did not use the admin's new echo ceiling");
         let unavailable = format!(r#"(begin
             (let minds/ceilings (assoc minds/ceilings "{id}" '(anthropic claude-opus-4-7 max)))
-            (let minds (assoc minds "{id}" (assoc (get minds "{id}") 'transcript
+            (let minds (assoc minds "{id}" (assoc {record} 'transcript
                 (append {form} '("lastuser" 3 statement {{role user text "try again"}})))))
             true)"#);
         wire::once(&conn, Op::Eval, unavailable.as_bytes()).await.unwrap();
@@ -111,11 +124,16 @@ async fn input_during_streaming_preserves_both_answers() {
         let init = format!(r#"(begin (let clave/admin-keys '("{}") minds/default-model '(test stream none)
             minds/AGENTS.md (fn (id) "one two three four five six seven eight nine ten")) true)"#, client.id());
         wire::once(&conn, Op::Eval, init.as_bytes()).await.unwrap();
+        let identities = tempfile::tempdir().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_clave-inference")).arg("--peer").arg(peer)
-            .arg("--state").arg(state.path()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        let mut ready = BufReader::new(child.stdout.take().unwrap()).lines();
-        let ready = timeout(Duration::from_secs(15), ready.next_line()).await.unwrap().unwrap().unwrap();
-        let mind = ready.split_whitespace().next().unwrap();
+            .arg("--state").arg(identities.path()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), "ready");
+        let mind = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
+        let register = format!(r#"(begin (let minds (assoc minds "{mind}" {{}})) true)"#);
+        wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
+        let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
+        assert_eq!(attached, format!("{mind} minds/{mind}/invocation"));
         let record = format!(r#"(get minds "{mind}")"#);
         let transcript = format!("(get {record} 'transcript)");
         let mut live = wire::request(&conn, Op::Watch, b"(clave/is-volatile minds)").await.unwrap();
@@ -160,6 +178,7 @@ async fn input_during_streaming_preserves_both_answers() {
 }
 
 // r[verify minds.stream-volatile]
+// r[verify minds.discovery]
 #[tokio::test(flavor = "current_thread")]
 async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_replay() {
     LocalSet::new().run_until(async {
@@ -174,17 +193,23 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
             minds/AGENTS.md (fn (id) "one two three four five six seven eight nine ten eleven twelve")) true)"#).await.unwrap();
         let mut first = Command::new(env!("CARGO_BIN_EXE_clave-inference")).arg("--peer").arg(peer)
             .arg("--state").arg(state.path()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        let mut ready = BufReader::new(first.stdout.take().unwrap()).lines();
-        let ready = timeout(Duration::from_secs(15), ready.next_line()).await.unwrap().unwrap().unwrap();
-        let mind = ready.split_whitespace().next().unwrap();
-        let transcript = format!(r#"(get (get minds "{mind}") 'transcript)"#);
+        let mut lines = BufReader::new(first.stdout.take().unwrap()).lines();
+        assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), "ready");
+        let mind = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
+        let register = format!(r#"(begin (let minds (assoc minds "{mind}" {{}})) true)"#);
+        wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
+        let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
+        assert_eq!(attached, format!("{mind} minds/{mind}/invocation"));
+        let record = format!(r#"(get minds "{mind}")"#);
+        let transcript = format!("(get {record} 'transcript)");
+        let key = wire::once(&conn, Op::Query, format!("(get {record} 'endpoint)").as_bytes()).await.unwrap();
         let mut live = wire::request(&conn, Op::Watch, b"(clave/is-volatile minds)").await.unwrap();
         timeout(Duration::from_secs(6), async {
             loop {
                 match wire::frame(&mut live).await.unwrap() {
                     wire::Frame::Sample(sample) if sample == b"true" => break,
                     wire::Frame::Sample(_) => (),
-                    wire::Frame::Done(_) => panic!("liveness subscription closed"),
+                    wire::Frame::Done(_) => panic!("response never became live"),
                 }
             }
         }).await.expect("response never became live");
@@ -198,7 +223,13 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
         let mut again = Command::new(env!("CARGO_BIN_EXE_clave-inference")).arg("--peer").arg(peer)
             .arg("--state").arg(state.path()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let mut lines = BufReader::new(again.stdout.take().unwrap()).lines();
-        assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), ready);
+        // r[minds.discovery]: the record survives, so a restart resumes it without being registered again.
+        assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), "ready");
+        assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), attached);
+        assert_eq!(
+            wire::once(&conn, Op::Query, format!("(get {record} 'endpoint)").as_bytes()).await.unwrap(), key,
+            "the resumed mind did not keep its original key"
+        );
         let status = format!("(get (get (get {transcript} 1) 3) 'status)");
         let mut watch = wire::request(&conn, Op::Watch, status.as_bytes()).await.unwrap();
         timeout(Duration::from_secs(8), async {

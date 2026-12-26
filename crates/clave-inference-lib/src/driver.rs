@@ -33,15 +33,16 @@ use crate::setup::MindSetup;
 pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
     let MindSetup {
         identity_lock: _identity_lock,
+        route,
         endpoint,
         connection,
         mind,
         ..
     } = setup;
-    let active = stream::Active::default();
+    let active = stream::Active::new(route);
     let (tx, incoming) = tokio::sync::mpsc::channel(16);
     let result = tokio::select! {
-        result = drive(&connection, &mind, &active) => result,
+        result = drive(&connection, &mind, endpoint.id(), &active) => result,
         () = wire::accept_streams(connection.clone(), tx) => Ok(()),
         () = stream::serve(incoming, active.clone()) => Ok(()),
     };
@@ -54,7 +55,8 @@ pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
 // r[impl minds.scheduler]
 async fn drive(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
+    owner: PublicKey,
     active: &stream::Active,
 ) -> Result<(), String> {
     recover(connection, mind).await?;
@@ -62,7 +64,7 @@ async fn drive(
     loop {
         // Each step either changes the transcript or decides there is nothing to do. Changing it produces a
         // watch sample of our own, which the next wait absorbs.
-        while step(connection, mind, active).await? {}
+        while step(connection, mind, owner, active).await? {}
         match wire::frame(&mut watch).await? {
             Frame::Sample(_) => continue,
             Frame::Done(_) => return Ok(()),
@@ -74,7 +76,8 @@ async fn drive(
 // r[impl minds.scheduler]
 async fn step(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
+    owner: PublicKey,
     active: &stream::Active,
 ) -> Result<bool, String> {
     let entries = state::transcript(connection, mind).await?;
@@ -94,7 +97,7 @@ async fn step(
     if !turn.needs_inference() {
         return Ok(false);
     }
-    dispatch(connection, mind, active, tail, turn, entries.len()).await
+    dispatch(connection, mind, owner, active, tail, turn, entries.len()).await
 }
 
 /// Run one queued Lisp call as the mind and record its outcome.
@@ -105,7 +108,7 @@ async fn step(
 // r[impl minds.tool]
 async fn run_tool(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
     entries: &Vector<Value>,
     call: crate::providers::Call<'_>,
     mut turn: Turn<'_>,
@@ -160,7 +163,7 @@ async fn run_tool(
 }
 
 // r[impl minds.stream-volatile]
-async fn recover(connection: &Connection, mind: &PublicKey) -> Result<(), String> {
+async fn recover(connection: &Connection, mind: &str) -> Result<(), String> {
     let field = format!("(get {} 'active-index)", mind::record(mind));
     let index = match mind::query(connection, &field).await {
         Err(reason) if reason == "missing key" => return Ok(()),
@@ -202,7 +205,8 @@ async fn recover(connection: &Connection, mind: &PublicKey) -> Result<(), String
 // r[impl minds.remote]
 async fn dispatch(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
+    owner: PublicKey,
     active: &stream::Active,
     tail: &str,
     mut turn: Turn<'_>,
@@ -258,7 +262,7 @@ async fn dispatch(
         mind,
         tail,
         index,
-        &stream::entry_form(&stream_id, now(), mind, &request),
+        &stream::entry_form(&stream_id, now(), &owner, &active.route, &request),
     )
     .await?;
     if !opened {
@@ -297,10 +301,7 @@ async fn dispatch(
 /// `Err(detail)` is a fault to record rather than a driver failure: an unlisted or over-ceiling tuple is a
 /// state problem the mind's owner can fix, and r[minds.model-rank] requires it to fault before dispatch.
 // r[impl minds.model-rank]
-async fn clamp(
-    connection: &Connection,
-    mind: &PublicKey,
-) -> Result<Result<ModelConfig, String>, String> {
+async fn clamp(connection: &Connection, mind: &str) -> Result<Result<ModelConfig, String>, String> {
     let tuples = format!(
         "(list (get {} 'model) (get minds/ceilings \"{mind}\"))",
         mind::record(mind)

@@ -19,9 +19,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, watch};
 
-/// The route setup registered for the driver's reverse calls, shared by agreement with setup.
-use crate::setup::ROUTE;
-
 // r[impl minds.stream-volatile]
 type Key = (String, usize);
 
@@ -103,26 +100,37 @@ impl Parts {
 /// One attachment runs one turn at a time, so one accept loop serves whichever request is live. A call
 /// naming any other request — an entry left behind by an interrupted run, or a restarted process — is
 /// answered with a fault rather than with this request's content.
-#[derive(Clone, Default)]
-pub(crate) struct Active(Arc<Mutex<Option<(String, Parts)>>>);
+#[derive(Clone)]
+pub(crate) struct Active {
+    pub route: String,
+    current: Arc<Mutex<Option<(String, Parts)>>>,
+}
 
 // r[impl minds.stream-volatile]
 impl Active {
     // r[impl minds.stream-volatile]
+    pub fn new(route: String) -> Self {
+        Self {
+            route,
+            current: Default::default(),
+        }
+    }
+
+    // r[impl minds.stream-volatile]
     pub fn begin(&self, request: &str) -> Parts {
         let parts = Parts::new();
-        *self.0.lock().expect("active stream") = Some((request.to_owned(), parts.clone()));
+        *self.current.lock().expect("active stream") = Some((request.to_owned(), parts.clone()));
         parts
     }
 
     // r[impl minds.stream-volatile]
     pub fn end(&self) {
-        *self.0.lock().expect("active stream") = None;
+        *self.current.lock().expect("active stream") = None;
     }
 
     // r[impl minds.stream-volatile]
     fn get(&self, request: &str) -> Option<Parts> {
-        match &*self.0.lock().expect("active stream") {
+        match &*self.current.lock().expect("active stream") {
             Some((active, parts)) if active == request => Some(parts.clone()),
             _ => None,
         }
@@ -136,9 +144,15 @@ impl Active {
 /// invocation and stores the resulting Volatile under this entry's stable ID. The path carries only the
 /// agreed route and the request ID, so a caller cannot address anything else in the driver and nothing in it
 /// ever becomes a filesystem path.
-pub(crate) fn entry_form(id: &str, at: u128, mind: &iroh::PublicKey, request: &str) -> String {
+pub(crate) fn entry_form(
+    id: &str,
+    at: u128,
+    mind: &iroh::PublicKey,
+    route: &str,
+    request: &str,
+) -> String {
     format!(
-        "(list \"{id}\" {at} 'stream (assoc (assoc (assoc {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"{ROUTE}\" \"{request}\")))))"
+        "(list \"{id}\" {at} 'stream (assoc (assoc (assoc {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"{route}\" \"{request}\")))))"
     )
 }
 
@@ -148,7 +162,7 @@ pub(crate) fn entry_form(id: &str, at: u128, mind: &iroh::PublicKey, request: &s
 /// The driver's invocation takes no arguments. Anything else — a different route, wrong arity, or any
 /// argument at all — yields `None`, so this binding can never be used to feed the driver provider or tool
 /// input from another caller.
-fn addressed(body: &[u8]) -> Option<String> {
+fn addressed(body: &[u8], route: &str) -> Option<String> {
     let Ok(Value::List(call)) = std::str::from_utf8(body)
         .map_err(drop)
         .and_then(|s| read(s).map_err(drop))
@@ -163,7 +177,7 @@ fn addressed(body: &[u8]) -> Option<String> {
         Some(Value::String(s)) => Some(s.as_str()),
         _ => None,
     };
-    (call.len() == 2 && path.len() == 2 && arguments.is_empty() && component(0)? == ROUTE)
+    (call.len() == 2 && path.len() == 2 && arguments.is_empty() && component(0)? == route)
         .then(|| component(1).map(str::to_owned))?
 }
 
@@ -185,7 +199,7 @@ pub(crate) async fn serve(mut incoming: mpsc::Receiver<Request>, active: Active)
 
 // r[impl minds.stream-volatile]
 async fn publish(mut req: Request, active: Active) -> Result<(), String> {
-    let parts = match addressed(&req.body).filter(|_| req.op == Op::Eval) {
+    let parts = match addressed(&req.body, &active.route).filter(|_| req.op == Op::Eval) {
         Some(request) => active.get(&request),
         None => None,
     };
@@ -241,7 +255,7 @@ mod tests {
     #[test]
     fn the_streaming_entry_calls_its_invocation_rather_than_quoting_or_naming_it() {
         let mind = iroh::SecretKey::generate().public();
-        let form = entry_form("aaaaaaaa", 1700000000000, &mind, "req00001");
+        let form = entry_form("aaaaaaaa", 1700000000000, &mind, "mind", "req00001");
         assert_eq!(
             form,
             format!(
@@ -256,7 +270,7 @@ mod tests {
     #[test]
     fn only_an_argument_free_call_on_the_agreed_route_addresses_a_request() {
         assert_eq!(
-            addressed(br#"(("mind" "req00001") ())"#),
+            addressed(br#"(("mind" "req00001") ())"#, "mind"),
             Some("req00001".to_owned())
         );
         for rejected in [
@@ -267,14 +281,18 @@ mod tests {
             r#"(("mind" "req00001") ("injected"))"#,
             r#"(("mind" "req00001"))"#,
         ] {
-            assert_eq!(addressed(rejected.as_bytes()), None, "accepted {rejected}");
+            assert_eq!(
+                addressed(rejected.as_bytes(), "mind"),
+                None,
+                "accepted {rejected}"
+            );
         }
     }
 
     // r[verify minds.stream-volatile]
     #[test]
     fn only_the_live_request_resolves_to_its_parts() {
-        let active = Active::default();
+        let active = Active::new("mind".into());
         assert!(active.get("req00001").is_none(), "nothing is live yet");
         let parts = active.begin("req00001");
         parts.push("text", 0, "hello");

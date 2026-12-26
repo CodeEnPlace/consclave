@@ -99,6 +99,7 @@ For ongoing work the provider sends an initial observation and may push more at 
 ## 8. Move inference out
 
 - Each inference engine is its own process, and just another client
+- The engine watches the keys of `minds`. An empty record under a new random ID starts a mind.
 - Tokens in progress: served by the engine as an external
 - Finished results: written into kernel state
 - Engines can change freely without touching the kernel
@@ -118,9 +119,8 @@ For ongoing work the provider sends an initial observation and may push more at 
 ## 10. Give each mind its own key
 
 - One key and one connection per mind, run by its engine
-- The public key is the mind’s identity, written as a hex string
-  - Names, tasks and so on are maps keyed by it
-  - No special key type needed
+- The random registry ID stays with the mind. Names, tasks and ceilings use that ID.
+- The record stores the endpoint’s hex public key. That key owns the transcript and authenticates calls.
 - A mind’s code runs as that mind
   - “Only edit your own history” falls out of the lock rule
   - Work left running keeps the key that started it

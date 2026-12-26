@@ -2,11 +2,11 @@
 use crate::mind::{mutate, query, record};
 use clave_lang::{Value, print, read};
 use im::Vector;
-use iroh::{PublicKey, endpoint::Connection};
+use iroh::endpoint::Connection;
 
 // r[impl minds.history-authority]
 /// The mind's transcript, as a form.
-pub(crate) fn entries(mind: &PublicKey) -> String {
+pub(crate) fn entries(mind: &str) -> String {
     format!("(get {} 'transcript)", record(mind))
 }
 
@@ -17,7 +17,7 @@ pub(crate) fn entries(mind: &PublicKey) -> String {
 /// settle only a volatile first argument, never nested values. The fallback keeps an empty transcript
 /// watchable rather than faulting the subscription.
 // r[impl minds.scheduler]
-pub(crate) fn tail_form(mind: &PublicKey) -> String {
+pub(crate) fn tail_form(mind: &str) -> String {
     format!("(get (last {} '(\"\")) 0)", entries(mind))
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn tail_form(mind: &PublicKey) -> String {
 // r[impl minds.scheduler]
 pub(crate) async fn transcript(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
 ) -> Result<Vector<Value>, String> {
     match query(connection, &entries(mind)).await? {
         Value::List(entries) => Ok(entries),
@@ -46,7 +46,7 @@ pub(crate) async fn transcript(
 // r[impl minds.history-authority]
 pub(crate) async fn commit(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
     tail: &str,
     replacement: Option<&str>,
     appends: &[String],
@@ -61,7 +61,7 @@ pub(crate) async fn commit(
 // r[impl minds.tool]
 pub(crate) async fn claim_tool(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
     index: usize,
     id: &str,
 ) -> Result<bool, String> {
@@ -82,7 +82,7 @@ pub(crate) async fn claim_tool(
 // r[impl minds.stream-volatile]
 pub(crate) async fn open(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
     tail: &str,
     index: usize,
     entry: &str,
@@ -103,7 +103,7 @@ pub(crate) async fn open(
 // r[impl minds.scheduler]
 pub(crate) async fn complete(
     connection: &Connection,
-    mind: &PublicKey,
+    mind: &str,
     index: usize,
     stream_id: &str,
     settled: &str,
@@ -151,12 +151,7 @@ pub(crate) async fn complete(
 }
 
 // r[impl minds.history-authority]
-fn commit_form(
-    mind: &PublicKey,
-    tail: &str,
-    replacement: Option<&str>,
-    appends: &[String],
-) -> String {
+fn commit_form(mind: &str, tail: &str, replacement: Option<&str>, appends: &[String]) -> String {
     // Index -1 addresses the last element, so an active streaming entry is rewritten without touching,
     // or forcing, anything before it.
     let mut transcript = match replacement {
@@ -199,8 +194,8 @@ mod tests {
     use super::*;
 
     // r[verify minds.history-authority]
-    fn mind() -> PublicKey {
-        iroh::SecretKey::generate().public()
+    fn mind() -> String {
+        crate::mind::random_id()
     }
 
     // r[verify minds.scheduler]

@@ -4,7 +4,7 @@ r[minds.provider]
 A mind keeps its random registry ID for life. Its record stores its iroh public key in endpoint. Each mind has its own authenticated connection and transcript subscription. Its Lisp calls act with its endpoint key's authority.
 
 r[minds.discovery]
-The local inferer starts minds only from the minds map. An empty map starts none. Adding an empty record under a random ID starts one mind, captures its prompts using that ID, and starts inference. Restarting resumes registered minds with their original keys and histories.
+The inferer starts minds only from the minds map. An empty record under a random eight-character lowercase alphanumeric ID starts one mind. It calls both prompts with that ID and begins inference. An empty map stays idle. On restart, registered minds resume with their original keys and histories.
 
 r[minds.history-authority]
 A mind owns the lock on its transcript. Other minds can read it. Only its owner or a kernel admin can change it.

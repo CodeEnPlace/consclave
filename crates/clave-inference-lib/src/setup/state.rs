@@ -1,10 +1,13 @@
-//! Seeded mind state: the default model tuple, the editable prompt functions, the shared ceiling map and each
-//! mind's own record inside the shared `minds` map.
+//! Seeded mind state: the registry, the default model tuple, the editable prompt hooks, the shared ceiling map
+//! and each mind's own record inside the registry.
+//!
+//! Records are keyed by the mind's stable registry ID, not by its key, so a mind keeps its place in the registry
+//! for life while its `endpoint` field carries the hex public key its calls act with.
 //!
 //! Two authorities write here. A mind writes its own record, because r[minds.history-authority] gives it the lock
 //! on its transcript. The default tuple and the ceiling entries are written and locked by a throwaway endpoint
 //! whose key is discarded immediately and never persisted, so afterwards neither the mind nor this process can
-//! change a ceiling: only a kernel admin can.
+//! change a ceiling: only a kernel admin can. Nothing here claims admin rights.
 use crate::mind::{mutate, query, record};
 use clave_kernel_lib::{
     bind_endpoint_with_relay,
@@ -13,10 +16,10 @@ use clave_kernel_lib::{
 use clave_lang::{Value, print};
 use iroh::{PublicKey, endpoint::Connection};
 
-/// Shared map of mind records, keyed by hex public key.
-// r[impl minds.history-authority]
+/// The registry: mind records keyed by stable registry ID.
+// r[impl minds.discovery]
 pub(super) const MINDS: &str = "minds";
-/// Shared map of ceilings, keyed by hex public key.
+/// Shared map of ceilings, keyed by registry ID.
 // r[impl minds.model-change]
 pub(super) const CEILINGS: &str = "minds/ceilings";
 /// Deployment-wide default tuple. Its value comes from the catalog, which owns the serialised tuple form.
@@ -33,8 +36,8 @@ const AGENTS_PROMPT: &str = "Read your transcript and continue the work it descr
 /// Whether a read-only form resolves. Only a genuinely absent name or key answers `false`; every other failure,
 /// a dropped connection included, propagates rather than being read as absence.
 ///
-/// The probe discards the value it reached, because a prompt function or any other non-plain value cannot cross
-/// the wire and its presence would otherwise be reported as a transport failure.
+/// The probe discards the value it reached, because a prompt hook or any other non-plain value cannot cross the
+/// wire and its presence would otherwise be reported as a transport failure.
 // r[impl minds.provider]
 async fn present(connection: &Connection, form: &str) -> Result<bool, String> {
     let probe = format!("(begin {form} 'ok)");
@@ -47,24 +50,16 @@ async fn present(connection: &Connection, form: &str) -> Result<bool, String> {
     }
 }
 
-/// A hex public key as a quoted string key.
-// r[impl minds.provider]
-fn hex(mind: &PublicKey) -> String {
-    print(&Value::String(mind.to_string()))
+/// A registry ID as a quoted string key.
+// r[impl minds.discovery]
+fn key(mind: &str) -> String {
+    print(&Value::String(mind.to_owned()))
 }
 
-// r[impl minds.model-change]
-/// Seed the shared globals a deployment needs before any mind can run, under a throwaway authority.
-///
-/// The endpoint is bound without an identity path, so its key exists only for these writes. Locking each ceiling
-/// entry to a key that is then discarded leaves kernel admins as the only parties able to change it.
-async fn seed_shared(peer: &str, relay_url: Option<&str>, mind: &PublicKey) -> Result<(), String> {
-    let address = wire::address(peer)?;
-    let endpoint = bind_endpoint_with_relay(None, relay_url).await?;
-    let connection = wire::connect(&endpoint, address).await?;
-    let result = seed_shared_on(&connection, mind).await;
-    endpoint.close().await;
-    result
+/// The lock path protecting one mind's record.
+// r[impl minds.history-authority]
+fn record_path(mind: &str) -> String {
+    format!("{MINDS} {}", key(mind))
 }
 
 /// The hex owner protecting a path, or `None` when nothing on it is locked.
@@ -101,12 +96,9 @@ async fn protect(connection: &Connection, path: &str) -> Result<(), String> {
 }
 
 // r[impl minds.model-change]
-/// The throwaway authority's writes. Each binding and its lock share one evaluation, so a fault never leaves a
-/// seeded value writable, and an already-present value is protected rather than replaced.
-async fn seed_shared_on(connection: &Connection, mind: &PublicKey) -> Result<(), String> {
-    if present(connection, DEFAULT_MODEL).await? {
-        protect(connection, DEFAULT_MODEL).await?;
-    } else {
+/// Seed the deployment-wide default tuple and protect it, keeping any value already configured.
+async fn seed_default(connection: &Connection) -> Result<(), String> {
+    if !present(connection, DEFAULT_MODEL).await? {
         let tuple = print(&crate::catalog::default_config().to_value());
         concede(
             mutate(
@@ -117,24 +109,107 @@ async fn seed_shared_on(connection: &Connection, mind: &PublicKey) -> Result<(),
             )
             .await,
         )?;
-        protect(connection, DEFAULT_MODEL).await?;
     }
-    // The ceiling map itself stays unlocked: a later mind's entry is added by a later throwaway key, which a
-    // locked map would reject. Each entry carries its own lock instead.
-    if !present(connection, CEILINGS).await? {
-        concede(
-            mutate(
-                connection,
-                &format!("(begin (let {CEILINGS} (quote {{}})) 'ok)"),
-            )
-            .await,
-        )?;
+    protect(connection, DEFAULT_MODEL).await
+}
+
+// r[impl minds.discovery]
+/// Seed the registry and the ceiling map as empty maps. Both stay unlocked: records and ceiling entries are
+/// added one at a time by different authorities, and a locked map would reject every later writer.
+async fn seed_maps(connection: &Connection) -> Result<(), String> {
+    for name in [MINDS, CEILINGS] {
+        if !present(connection, name).await? {
+            concede(
+                mutate(
+                    connection,
+                    &format!("(if (clave/is-pure {name}) 'ok (begin (let {name} {{}}) 'ok))"),
+                )
+                .await,
+            )?;
+        }
     }
-    let key = hex(mind);
+    Ok(())
+}
+
+// r[impl minds.startup]
+/// Seed the prompt hooks when absent. They stay unlocked so a deployment can edit them, and each takes the mind
+/// ID and returns a string.
+async fn seed_prompts(connection: &Connection) -> Result<(), String> {
+    for (name, text) in [
+        ("minds/SYSTEM.md", SYSTEM_PROMPT),
+        ("minds/AGENTS.md", AGENTS_PROMPT),
+    ] {
+        if !present(connection, name).await? {
+            concede(
+                mutate(
+                    connection,
+                    &format!(
+                        "(begin (let {name} (fn (mind) {})) 'ok)",
+                        print(&Value::String(text.into()))
+                    ),
+                )
+                .await,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+// r[impl minds.discovery]
+// r[impl minds.model-change]
+// r[impl minds.startup]
+/// Everything a deployment needs before its first mind: an empty registry, the ceiling map, the unlocked prompt
+/// hooks, and a default tuple owned by a key that no longer exists.
+///
+/// The maps and the hooks are seeded on the management connection, which owns nothing it seeds because both maps
+/// stay unlocked and both hooks stay editable. The default is seeded through a throwaway endpoint so the
+/// management client cannot change it afterwards either.
+pub(super) async fn initialize(
+    connection: &Connection,
+    peer: &str,
+    relay_url: Option<&str>,
+) -> Result<(), String> {
+    seed_maps(connection).await?;
+    throwaway(peer, relay_url, async |connection| {
+        seed_default(connection).await
+    })
+    .await?;
+    seed_prompts(connection).await
+}
+
+// r[impl minds.model-change]
+/// Run one body on a connection whose key exists only for that body.
+///
+/// The endpoint is bound without an identity path, so nothing it locks can be changed by this process again: a
+/// kernel admin becomes the only party who can.
+async fn throwaway<F>(peer: &str, relay_url: Option<&str>, body: F) -> Result<(), String>
+where
+    F: AsyncFnOnce(&Connection) -> Result<(), String>,
+{
+    let address = wire::address(peer)?;
+    let endpoint = bind_endpoint_with_relay(None, relay_url).await?;
+    let connection = wire::connect(&endpoint, address).await?;
+    let result = body(&connection).await;
+    endpoint.close().await;
+    result
+}
+
+// r[impl minds.model-change]
+/// Give one mind a ceiling, under a throwaway authority, so the mind cannot raise it.
+async fn seed_ceiling(peer: &str, relay_url: Option<&str>, mind: &str) -> Result<(), String> {
+    throwaway(peer, relay_url, async |connection| {
+        seed_ceiling_on(connection, mind).await
+    })
+    .await
+}
+
+// r[impl minds.model-change]
+/// The throwaway authority's writes. A binding and its lock share one evaluation, so a fault never leaves a
+/// seeded value writable, and an already-present ceiling is protected rather than replaced.
+async fn seed_ceiling_on(connection: &Connection, mind: &str) -> Result<(), String> {
+    let key = key(mind);
     let entry = format!("{CEILINGS} {key}");
-    if present(connection, &format!("(get {CEILINGS} {key})")).await? {
-        protect(connection, &entry).await?;
-    } else {
+    if !present(connection, &format!("(get {CEILINGS} {key})")).await? {
         concede(
             mutate(
                 connection,
@@ -144,75 +219,114 @@ async fn seed_shared_on(connection: &Connection, mind: &PublicKey) -> Result<(),
             )
             .await,
         )?;
-        protect(connection, &entry).await?;
     }
-    Ok(())
-}
-
-// r[impl minds.startup]
-/// Seed the prompt functions when absent. They stay unlocked so a deployment can edit them, and each takes the
-/// mind ID and returns a string.
-async fn seed_prompts(connection: &Connection) -> Result<(), String> {
-    for (name, text) in [
-        ("minds/SYSTEM.md", SYSTEM_PROMPT),
-        ("minds/AGENTS.md", AGENTS_PROMPT),
-    ] {
-        if !present(connection, name).await? {
-            mutate(
-                connection,
-                &format!(
-                    "(begin (let {name} (fn (mind) {})) 'ok)",
-                    print(&Value::String(text.into()))
-                ),
-            )
-            .await?;
-        }
-    }
-    Ok(())
+    protect(connection, &entry).await
 }
 
 // r[impl minds.provider]
+// r[impl minds.discovery]
+/// What the registry already says about one ID, read before any key is bound.
+pub(super) enum Registration {
+    New,
+    Owned { key: String, legacy: bool },
+}
+
+// r[impl minds.discovery]
 // r[impl minds.history-authority]
-// r[impl minds.model-change]
-/// Bring one mind's state into being: shared globals, prompt functions, and the mind's own locked record holding
-/// its captured startup entry and the model tuple it inherited.
+pub(super) async fn registration(
+    connection: &Connection,
+    id: &str,
+) -> Result<Registration, String> {
+    let record = record(id);
+    let keys = query(connection, &format!("(keys {record})")).await?;
+    let Some(owner) = owner(connection, &record_path(id)).await? else {
+        return if crate::mind::valid_id(id) && keys == Value::list([]) {
+            Ok(Registration::New)
+        } else {
+            Err(format!(
+                "mind {id} needs an empty record or an existing owner"
+            ))
+        };
+    };
+    let legacy =
+        super::legacy(id) && id == owner && !present(connection, &endpoint_field(id)).await?;
+    if !legacy && query(connection, &endpoint_field(id)).await? != Value::String(owner.clone()) {
+        return Err(format!("mind {id} endpoint differs from its owner"));
+    }
+    Ok(Registration::Owned { key: owner, legacy })
+}
+
+/// The record's stored endpoint key.
+// r[impl minds.provider]
+fn endpoint_field(mind: &str) -> String {
+    format!("(get {} 'endpoint)", record(mind))
+}
+
+// r[impl minds.provider]
+// r[impl minds.discovery]
+// r[impl minds.history-authority]
+/// Claim or confirm this mind's record, leaving it owned by this mind's key with that key stored in `endpoint`.
 ///
-/// An existing record is left exactly as it is. Its transcript is never read back, because forcing a transcript
-/// that holds an interrupted pending value would fault.
+/// An empty registration gets its prompts captured and a lock, all
+/// in one evaluation. A record that already names a key is confirmed rather than
+/// rewritten, and a registry from before stable IDs, whose record is locked by its key but carries no `endpoint`,
+/// has that one field added with its transcript untouched.
+///
+/// The transcript itself is never read back, because forcing one that holds an interrupted pending value faults.
 pub(super) async fn ensure(
     connection: &Connection,
     peer: &str,
     relay_url: Option<&str>,
-    mind: &PublicKey,
+    mind: &str,
+    key_of: &PublicKey,
+    registration: &Registration,
 ) -> Result<(), String> {
-    seed_shared(peer, relay_url, mind).await?;
-    seed_prompts(connection).await?;
-    if !present(connection, MINDS).await? {
-        mutate(
-            connection,
-            &format!("(begin (let {MINDS} (quote {{}})) 'ok)"),
-        )
-        .await?;
+    let expected = key_of.to_string();
+    if let Registration::Owned { key: owner, legacy } = registration {
+        if owner != &expected {
+            return Err(format!("mind {mind} requires its original key"));
+        }
+        if *legacy {
+            mutate(
+                connection,
+                &format!(
+                    "(begin (let {MINDS} (assoc {MINDS} {} (assoc {} 'endpoint {}))) 'ok)",
+                    key(mind),
+                    record(mind),
+                    print(&Value::String(expected.clone()))
+                ),
+            )
+            .await?;
+        }
+    } else {
+        seed_ceiling(peer, relay_url, mind).await?;
+        let entry = super::transcript::startup_entry(connection, mind).await?;
+        let key = key(mind);
+        let record = record(mind);
+        let form = format!(
+            "(if (= (keys {record}) '()) (begin (let {MINDS} (assoc {MINDS} {key}
+             (assoc (assoc (assoc {record} 'transcript '({entry})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
+             (lock {MINDS} {key}) true) false)"
+        );
+        if mutate(connection, &form).await? != Value::sym("true") {
+            return Err(format!("mind {mind} record changed before initialization"));
+        }
     }
-    let key = hex(mind);
-    if present(connection, &record(mind)).await? {
-        // A retained record must still belong to this mind, or its transcript is not ours to append to.
-        return match owner(connection, &format!("{MINDS} {key}")).await? {
-            Some(holder) if holder == mind.to_string() => Ok(()),
-            Some(holder) => Err(format!("mind record {key} is locked by {holder}")),
-            None => Err(format!("mind record {key} is unlocked")),
-        };
+    confirm(connection, mind, &expected).await
+}
+
+// r[impl minds.provider]
+// r[impl minds.history-authority]
+/// A mind's record must be locked to its own key and must name that key in `endpoint`.
+async fn confirm(connection: &Connection, mind: &str, expected: &str) -> Result<(), String> {
+    match owner(connection, &record_path(mind)).await? {
+        Some(holder) if holder == expected => {}
+        Some(holder) => return Err(format!("mind {mind} is locked by {holder}")),
+        None => return Err(format!("mind {mind} is unlocked")),
     }
-    let entry = super::transcript::startup_entry(connection, mind).await?;
-    // One evaluation creates the record, its transcript, its requested model and its lock.
-    mutate(
-        connection,
-        &format!(
-            "(begin (let {MINDS} (assoc {MINDS} {key} \
-             (assoc (assoc (quote {{}}) (quote transcript) (quote ({entry}))) \
-             (quote model) (get {CEILINGS} {key})))) (lock {MINDS} {key}) 'ok)"
-        ),
-    )
-    .await
-    .map(|_| ())
+    match query(connection, &endpoint_field(mind)).await? {
+        Value::String(stored) if stored == expected => Ok(()),
+        Value::String(stored) => Err(format!("mind {mind} resumed with key {stored}")),
+        other => Err(format!("mind {mind} endpoint is {}", print(&other))),
+    }
 }

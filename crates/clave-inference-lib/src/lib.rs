@@ -9,3 +9,5 @@ mod mind;
 pub mod providers;
 // r[impl minds.startup]
 pub mod setup;
+// r[impl minds.discovery]
+pub mod registry;

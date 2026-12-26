@@ -1,7 +1,7 @@
 //! Kernel access and transcript identifiers shared by setup and scheduling.
 use clave_kernel_lib::wire::{self, Op};
 use clave_lang::{Value, read};
-use iroh::{PublicKey, endpoint::Connection};
+use iroh::endpoint::Connection;
 
 // r[impl minds.history-authority]
 async fn evaluate(connection: &Connection, op: Op, form: &str) -> Result<Value, String> {
@@ -23,7 +23,7 @@ pub(crate) async fn mutate(connection: &Connection, form: &str) -> Result<Value,
 
 // r[impl minds.history-authority]
 /// The mind's record inside the shared `minds` map. Shared with setup so neither of us writes its own string.
-pub(crate) fn record(mind: &PublicKey) -> String {
+pub(crate) fn record(mind: &str) -> String {
     format!("(get minds \"{mind}\")")
 }
 
@@ -42,4 +42,11 @@ pub(crate) fn random_id() -> String {
     (0..8)
         .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
         .collect()
+}
+
+// r[impl minds.discovery]
+pub(crate) fn valid_id(s: &str) -> bool {
+    s.len() == 8
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }

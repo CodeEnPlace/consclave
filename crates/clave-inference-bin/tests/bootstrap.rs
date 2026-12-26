@@ -1,8 +1,4 @@
-//! The mind bootstrap exercised against a real kernel and the real binary: no stubs, no helper wrappers.
-//!
-//! Assertions never assume a quiet transcript. Once the driver's scheduler is hooked up it may append after the
-//! startup entry at any moment, so these tests locate the startup entry and check it rather than pinning the
-//! transcript's length or its exact text.
+//! Registry discovery and startup through the inferer executable.
 use clave_kernel_lib::{
     Kernel, bind_endpoint_with_relay, key,
     wire::{self, Op},
@@ -11,75 +7,109 @@ use clave_lang::{Value, read};
 use iroh::{Endpoint, endpoint::Connection, endpoint::presets};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::{Child, Command},
+    io::{AsyncBufReadExt, BufReader, Lines},
+    process::{Child, ChildStdout, Command},
     task::LocalSet,
     time::timeout,
 };
 
-/// Read one value back from the kernel as the test's own client.
-// r[verify minds.provider]
-async fn query(conn: &Connection, form: &str) -> String {
-    String::from_utf8(wire::once(conn, Op::Query, form.as_bytes()).await.unwrap()).unwrap()
+// r[verify minds.discovery]
+fn registry_id() -> String {
+    iroh::SecretKey::generate().public().to_string()[..8].to_owned()
 }
 
-/// Evaluate one mutating form as the test's own client.
-// r[verify minds.provider]
+/// Read one value back from the kernel as the test's own client.
+// r[verify minds.discovery]
+async fn query(conn: &Connection, form: &str) -> String {
+    String::from_utf8(
+        wire::once(conn, Op::Query, form.as_bytes())
+            .await
+            .unwrap_or_else(|e| panic!("query {form}: {e}")),
+    )
+    .unwrap()
+}
+
+/// Evaluate one mutating form as the given client.
+// r[verify minds.history-authority]
 async fn eval(conn: &Connection, form: &str) -> Result<String, String> {
     wire::once(conn, Op::Eval, form.as_bytes())
         .await
         .map(|bytes| String::from_utf8(bytes).unwrap())
 }
 
-/// Spawn the binary on the given identity files without waiting for readiness.
-// r[verify minds.provider]
-fn spawn(peer: &str, state: &Path, identities: &[&str]) -> Child {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_clave-inference"));
-    command
-        .env("CLAVE_PEER", peer)
-        .env("CLAVE_RELAY_URL", "file:///invalid-environment-relay")
-        .args(["--relay-url", "http://127.0.0.1:9"])
-        .arg("--state")
-        .arg(state);
-    for identity in identities {
-        command.args(["--identity", identity]);
+/// Put an empty record under a registry ID, creating the map when the deployment has none yet.
+// r[verify minds.discovery]
+async fn add_record(conn: &Connection, id: &str) {
+    if eval(conn, "(begin minds 'ok)").await.is_err() {
+        eval(conn, "(begin (let minds (quote {})) 'ok)")
+            .await
+            .unwrap();
     }
-    command
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
+    eval(
+        conn,
+        &format!("(begin (let minds (assoc minds \"{id}\" (quote {{}}))) 'ok)"),
+    )
+    .await
+    .unwrap();
 }
 
-/// Read one readiness line per identity from a spawned process.
-// r[verify minds.provider]
-async fn readiness(process: &mut Child, minds: usize) -> Vec<String> {
-    let mut lines = BufReader::new(process.stdout.take().unwrap()).lines();
-    let mut seen = Vec::new();
-    for _ in 0..minds {
-        seen.push(
-            timeout(Duration::from_secs(20), lines.next_line())
-                .await
-                .expect("readiness line timed out")
-                .unwrap()
-                .expect("process exited before reporting readiness"),
-        );
+// r[verify minds.discovery]
+/// The binary under test, with its stdout kept so later attachments can be read as they happen.
+struct Inferer {
+    process: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+// r[verify minds.discovery]
+impl Inferer {
+    /// Spawn the binary against one kernel and state directory. No identity arguments exist any more.
+    // r[verify minds.discovery]
+    fn spawn(peer: &str, state: &Path) -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_clave-inference"))
+            .env("CLAVE_PEER", peer)
+            .env("CLAVE_RELAY_URL", "file:///invalid-environment-relay")
+            .args(["--relay-url", "http://127.0.0.1:9"])
+            .arg("--state")
+            .arg(state)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(process.stdout.take().unwrap()).lines();
+        Self { process, lines }
     }
-    seen
-}
 
-/// Start the binary and read its readiness lines.
-// r[verify minds.provider]
-async fn start(peer: &str, state: &Path, identities: &[&str]) -> (Child, Vec<String>) {
-    let mut process = spawn(peer, state, identities);
-    let lines = readiness(&mut process, identities.len().max(1)).await;
-    (process, lines)
-}
+    /// The next line of output, or a panic naming what was being waited for.
+    // r[verify minds.discovery]
+    async fn line(&mut self, expecting: &str) -> String {
+        timeout(Duration::from_secs(20), self.lines.next_line())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {expecting}"))
+            .unwrap()
+            .unwrap_or_else(|| panic!("process exited before {expecting}"))
+    }
 
-/// The hex mind ID an identity file produces.
-// r[verify minds.provider]
-fn id(state: &Path, slot: &str) -> String {
-    key(&state.join(slot)).unwrap().public().to_string()
+    /// Spawn and consume the readiness line, which the binary prints once it is subscribed and initialized.
+    // r[verify minds.discovery]
+    async fn started(peer: &str, state: &Path) -> Self {
+        let mut inferer = Self::spawn(peer, state);
+        assert_eq!(inferer.line("readiness").await, "ready");
+        inferer
+    }
+
+    /// The attachment line for one mind: its registry ID and the invocation binding it registered.
+    // r[verify minds.provider]
+    async fn attachment(&mut self) -> String {
+        self.line("an attachment").await
+    }
+
+    /// Fail if anything is attached within a grace period. Used where the registry must start nothing.
+    // r[verify minds.discovery]
+    async fn attaches_nothing(&mut self) {
+        if let Ok(line) = timeout(Duration::from_secs(2), self.lines.next_line()).await {
+            panic!("expected no attachment, got {line:?}");
+        }
+    }
 }
 
 /// The transcript's single startup entry, as (id, data), with everything the scheduler may have appended ignored.
@@ -130,94 +160,266 @@ fn field(data: &clave_lang::Object, name: &str) -> String {
     }
 }
 
+/// The hex endpoint key a record advertises, checked for shape and for not being the registry ID.
+// r[verify minds.provider]
+async fn endpoint_of(conn: &Connection, id: &str) -> String {
+    let stored = query(conn, &format!("(get (get minds \"{id}\") 'endpoint)")).await;
+    let Value::String(endpoint) = read(&stored).unwrap() else {
+        panic!("endpoint is not a string: {stored}");
+    };
+    assert_eq!(endpoint.len(), 64, "{endpoint} is not a hex public key");
+    assert!(
+        endpoint.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{endpoint} is not hex"
+    );
+    assert_ne!(endpoint, id, "the endpoint key must not be the registry ID");
+    endpoint
+}
+
+// r[verify minds.discovery]
+/// A running kernel plus the test's own client connection to it.
+struct Fixture {
+    kernel: Kernel,
+    client: Endpoint,
+    conn: Connection,
+    peer: String,
+    store: tempfile::TempDir,
+    state: tempfile::TempDir,
+}
+
+// r[verify minds.discovery]
+impl Fixture {
+    // r[verify minds.discovery]
+    async fn start() -> Self {
+        let store = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), store.path())
+            .await
+            .unwrap();
+        let addr = kernel.addr();
+        let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
+        let client = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&client, addr).await.unwrap();
+        Self {
+            kernel,
+            client,
+            conn,
+            peer,
+            store,
+            state,
+        }
+    }
+
+    // r[verify minds.discovery]
+    fn state(&self) -> &Path {
+        self.state.path()
+    }
+
+    // r[verify minds.discovery]
+    async fn shutdown(self) {
+        self.kernel.shutdown().await.unwrap();
+        drop(self.store);
+        drop(self.state);
+    }
+}
+
+// r[verify minds.discovery]
 // r[verify minds.provider]
 // r[verify minds.startup]
-// r[verify minds.model-change]
-// r[verify minds.history-authority]
 #[tokio::test(flavor = "current_thread")]
-async fn two_minds_share_one_process_and_each_owns_its_record() {
+async fn an_empty_registry_starts_nothing_and_a_new_record_starts_one_mind() {
     LocalSet::new()
         .run_until(async {
-            let store = tempfile::tempdir().unwrap();
-            let state = tempfile::tempdir().unwrap();
-            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), store.path())
-                .await
-                .unwrap();
-            let addr = kernel.addr();
-            let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
-            let client = Endpoint::bind(presets::N0).await.unwrap();
-            let conn = wire::connect(&client, addr).await.unwrap();
+            let fixture = Fixture::start().await;
+            let mut inferer = Inferer::started(&fixture.peer, fixture.state()).await;
 
-            let (mut process, lines) =
-                start(&peer, state.path(), &["first.key", "second.key"]).await;
-            let first = id(state.path(), "first.key");
-            let second = id(state.path(), "second.key");
-            assert_ne!(first, second);
-            // r[verify minds.provider] the readiness line is the mind ID and its invocation binding.
-            assert_eq!(lines[0], format!("{first} minds/{first}/invocation"));
-            assert_eq!(lines[1], format!("{second} minds/{second}/invocation"));
+            // r[verify minds.discovery] an empty map starts no minds, and readiness does not wait for one.
+            inferer.attaches_nothing().await;
+            assert_eq!(query(&fixture.conn, "minds").await, "{}");
 
-            for mind in [&first, &second] {
-                // r[verify minds.history-authority] each record in the shared map is locked to its own mind.
-                assert_eq!(
-                    query(&conn, &format!("(clave/locked-by minds \"{mind}\")")).await,
-                    format!("\"{mind}\"")
-                );
-                // r[verify minds.model-change] the inherited ceiling and the editable requested model.
-                assert_eq!(
-                    query(&conn, &format!("(get minds/ceilings \"{mind}\")")).await,
-                    "(test echo none)"
-                );
-                assert_eq!(
-                    query(&conn, &format!("(get (get minds \"{mind}\") 'model)")).await,
-                    "(test echo none)"
-                );
-            }
+            // r[verify minds.discovery] an empty record under a fresh ID starts exactly one mind.
+            let id = registry_id();
+            add_record(&fixture.conn, &id).await;
             assert_eq!(
-                query(&conn, "minds/default-model").await,
-                "(test echo none)"
+                inferer.attachment().await,
+                format!("{id} minds/{id}/invocation")
+            );
+            inferer.attaches_nothing().await;
+
+            // r[verify minds.provider] the mind's key is persisted under its registry ID and advertised in the
+            // record, and the two identifiers are not the same thing.
+            let endpoint = endpoint_of(&fixture.conn, &id).await;
+            let stored = key(&fixture.state().join(format!("{id}.key")))
+                .unwrap()
+                .public()
+                .to_string();
+            assert_eq!(stored, endpoint);
+
+            // r[verify minds.history-authority] the record is locked to the key that owns the transcript.
+            assert_eq!(
+                query(&fixture.conn, &format!("(clave/locked-by minds \"{id}\")")).await,
+                format!("\"{endpoint}\"")
             );
 
-            // r[verify minds.startup] both prompts captured as non-empty strings.
-            let (entry_id, data) = startup_entry(&conn, &first).await;
+            // r[verify minds.startup] prompts were captured once, using the registry ID.
+            let (_, data) = startup_entry(&fixture.conn, &id).await;
             assert!(!field(&data, "system").is_empty());
             assert!(!field(&data, "context").is_empty());
 
-            // r[verify minds.startup] a restart on the same identities re-attaches and re-prompts nobody: the
-            // same single startup entry, same ID, same captured text.
-            let duplicate = Command::new(env!("CARGO_BIN_EXE_clave-inference"))
-                .args(["--peer", &peer, "--identity", "first.key", "--state"])
-                .arg(state.path())
-                .kill_on_drop(true)
-                .output();
-            let duplicate = timeout(Duration::from_secs(5), duplicate)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(!duplicate.status.success());
-            assert!(String::from_utf8_lossy(&duplicate.stderr).contains("identity file"));
-            process.kill().await.unwrap();
-            let (mut again, second_run) =
-                start(&peer, state.path(), &["first.key", "second.key"]).await;
-            assert_eq!(second_run, lines);
-            let (restarted_id, restarted) = startup_entry(&conn, &first).await;
-            assert_eq!(restarted_id, entry_id);
-            assert_eq!(field(&restarted, "system"), field(&data, "system"));
-            assert_eq!(field(&restarted, "context"), field(&data, "context"));
-            // r[verify minds.model-change] the default and both ceilings survive the restart.
+            // r[verify minds.model-change] the mind inherited the seeded default as its ceiling.
             assert_eq!(
-                query(&conn, "minds/default-model").await,
+                query(&fixture.conn, "minds/default-model").await,
                 "(test echo none)"
             );
-            for mind in [&first, &second] {
+            assert_eq!(
+                query(&fixture.conn, &format!("(get minds/ceilings \"{id}\")")).await,
+                "(test echo none)"
+            );
+
+            let mut rival = Command::new(env!("CARGO_BIN_EXE_clave-inference"))
+                .arg("--peer")
+                .arg(&fixture.peer)
+                .arg("--state")
+                .arg(fixture.state())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let mut errors = BufReader::new(rival.stderr.take().unwrap()).lines();
+            timeout(Duration::from_secs(15), async {
+                while let Some(line) = errors.next_line().await.unwrap() {
+                    if line.contains(&id) && line.contains("lock identity file") {
+                        return;
+                    }
+                }
+                panic!("competing inferer exited before checking the identity file");
+            })
+            .await
+            .unwrap();
+            rival.kill().await.unwrap();
+            inferer.process.kill().await.unwrap();
+            fixture.shutdown().await;
+        })
+        .await;
+}
+
+// r[verify minds.discovery]
+// r[verify minds.startup]
+// r[verify minds.model-change]
+#[tokio::test(flavor = "current_thread")]
+async fn a_registered_mind_resumes_on_restart_without_a_second_prompt() {
+    LocalSet::new()
+        .run_until(async {
+            let fixture = Fixture::start().await;
+            let id = registry_id();
+            add_record(&fixture.conn, &id).await;
+
+            // r[verify minds.discovery] a record that predates the process is started at boot.
+            let mut inferer = Inferer::started(&fixture.peer, fixture.state()).await;
+            assert_eq!(
+                inferer.attachment().await,
+                format!("{id} minds/{id}/invocation")
+            );
+            let endpoint = endpoint_of(&fixture.conn, &id).await;
+            let (entry_id, data) = startup_entry(&fixture.conn, &id).await;
+            inferer.process.kill().await.unwrap();
+
+            // r[verify minds.discovery] a restart resumes the registered mind with its original key, and
+            // r[verify minds.startup] captures no second prompt: same entry, same ID, same text.
+            let mut again = Inferer::started(&fixture.peer, fixture.state()).await;
+            assert_eq!(
+                again.attachment().await,
+                format!("{id} minds/{id}/invocation")
+            );
+            again.attaches_nothing().await;
+            assert_eq!(endpoint_of(&fixture.conn, &id).await, endpoint);
+            let (resumed_id, resumed) = startup_entry(&fixture.conn, &id).await;
+            assert_eq!(resumed_id, entry_id);
+            assert_eq!(field(&resumed, "system"), field(&data, "system"));
+            assert_eq!(field(&resumed, "context"), field(&data, "context"));
+
+            // r[verify minds.model-change] the default and the ceiling survive the restart.
+            assert_eq!(
+                query(&fixture.conn, "minds/default-model").await,
+                "(test echo none)"
+            );
+            assert_eq!(
+                query(&fixture.conn, &format!("(get minds/ceilings \"{id}\")")).await,
+                "(test echo none)"
+            );
+
+            again.process.kill().await.unwrap();
+            fixture.shutdown().await;
+        })
+        .await;
+}
+
+// r[verify minds.history-authority]
+// r[verify minds.provider]
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_mind_reads_the_first_transcript_but_cannot_write_it() {
+    LocalSet::new()
+        .run_until(async {
+            let fixture = Fixture::start().await;
+            let first = registry_id();
+            add_record(&fixture.conn, &first).await;
+            let mut inferer = Inferer::started(&fixture.peer, fixture.state()).await;
+            assert_eq!(
+                inferer.attachment().await,
+                format!("{first} minds/{first}/invocation")
+            );
+
+            // A second record in the same process: one inferer, two minds, two keys.
+            let second = loop {
+                let candidate = registry_id();
+                if candidate != first {
+                    break candidate;
+                }
+            };
+            add_record(&fixture.conn, &second).await;
+            assert_eq!(
+                inferer.attachment().await,
+                format!("{second} minds/{second}/invocation")
+            );
+            let first_key = endpoint_of(&fixture.conn, &first).await;
+            let second_key = endpoint_of(&fixture.conn, &second).await;
+            assert_ne!(first_key, second_key, "each mind has its own endpoint");
+
+            // r[verify minds.history-authority] each record is locked to its own mind's key.
+            for (id, endpoint) in [(&first, &first_key), (&second, &second_key)] {
                 assert_eq!(
-                    query(&conn, &format!("(get minds/ceilings \"{mind}\")")).await,
-                    "(test echo none)"
+                    query(&fixture.conn, &format!("(clave/locked-by minds \"{id}\")")).await,
+                    format!("\"{endpoint}\"")
                 );
             }
 
-            again.kill().await.unwrap();
-            kernel.shutdown().await.unwrap();
+            // r[verify minds.history-authority] the second mind, acting with its own key, can read the first
+            // mind's transcript and is refused when it tries to change it.
+            let as_second = bind_endpoint_with_relay(
+                Some(&fixture.state().join(format!("{second}.key"))),
+                Some("http://127.0.0.1:9"),
+            )
+            .await
+            .unwrap();
+            assert_eq!(as_second.id().to_string(), second_key);
+            let mind_conn = wire::connect(&as_second, fixture.kernel.addr())
+                .await
+                .unwrap();
+            let (entry_id, _) = startup_entry(&mind_conn, &first).await;
+            assert_eq!(entry_id.len(), 8);
+            let cross_write =
+                format!("(begin (let minds (assoc minds \"{first}\" (quote {{}}))) 'ok)");
+            let refusal = eval(&mind_conn, &cross_write)
+                .await
+                .expect_err("one mind must not overwrite another's record");
+            assert!(refusal.contains("key locked by"), "{refusal}");
+            // The first mind's own transcript is untouched by the attempt.
+            assert_eq!(startup_entry(&fixture.conn, &first).await.0, entry_id);
+            as_second.close().await;
+
+            inferer.process.kill().await.unwrap();
+            fixture.shutdown().await;
         })
         .await;
 }
@@ -227,28 +429,28 @@ async fn two_minds_share_one_process_and_each_owns_its_record() {
 async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
     LocalSet::new()
         .run_until(async {
-            let store = tempfile::tempdir().unwrap();
-            let state = tempfile::tempdir().unwrap();
-            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), store.path())
-                .await
-                .unwrap();
-            let addr = kernel.addr();
-            let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
-
-            let (mut process, _) = start(&peer, state.path(), &["mind.key"]).await;
-            let mind = id(state.path(), "mind.key");
+            let fixture = Fixture::start().await;
+            let id = registry_id();
+            add_record(&fixture.conn, &id).await;
+            let mut inferer = Inferer::started(&fixture.peer, fixture.state()).await;
+            assert_eq!(
+                inferer.attachment().await,
+                format!("{id} minds/{id}/invocation")
+            );
+            let endpoint = endpoint_of(&fixture.conn, &id).await;
             let raise = format!(
-                "(begin (let minds/ceilings (assoc minds/ceilings \"{mind}\" (quote (test echo low)))) 'ok)"
+                "(begin (let minds/ceilings (assoc minds/ceilings \"{id}\" (quote (test echo low)))) 'ok)"
             );
 
             // The ceiling entry was written and locked by a throwaway key, so the mind itself is refused.
             let as_mind = bind_endpoint_with_relay(
-                Some(&state.path().join("mind.key")),
+                Some(&fixture.state().join(format!("{id}.key"))),
                 Some("http://127.0.0.1:9"),
             )
             .await
             .unwrap();
-            let mind_conn = wire::connect(&as_mind, kernel.addr()).await.unwrap();
+            assert_eq!(as_mind.id().to_string(), endpoint);
+            let mind_conn = wire::connect(&as_mind, fixture.kernel.addr()).await.unwrap();
             let refusal = eval(&mind_conn, &raise)
                 .await
                 .expect_err("a mind must not change its own ceiling");
@@ -257,7 +459,7 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
 
             // A kernel admin is allowed. r[locks.admin] lets any authenticated writer create the registry.
             let admin = Endpoint::bind(presets::N0).await.unwrap();
-            let admin_conn = wire::connect(&admin, kernel.addr()).await.unwrap();
+            let admin_conn = wire::connect(&admin, fixture.kernel.addr()).await.unwrap();
             eval(
                 &admin_conn,
                 &format!(
@@ -269,12 +471,12 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
             .unwrap();
             eval(&admin_conn, &raise).await.unwrap();
             assert_eq!(
-                query(&admin_conn, &format!("(get minds/ceilings \"{mind}\")")).await,
+                query(&admin_conn, &format!("(get minds/ceilings \"{id}\")")).await,
                 "(test echo low)"
             );
 
-            process.kill().await.unwrap();
-            kernel.shutdown().await.unwrap();
+            inferer.process.kill().await.unwrap();
+            fixture.shutdown().await;
         })
         .await;
 }
@@ -285,63 +487,53 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
 async fn preconfigured_defaults_and_prompts_are_kept_and_protected() {
     LocalSet::new()
         .run_until(async {
-            let store = tempfile::tempdir().unwrap();
-            let state = tempfile::tempdir().unwrap();
-            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), store.path())
-                .await
-                .unwrap();
-            let addr = kernel.addr();
-            let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
-            let client = Endpoint::bind(presets::N0).await.unwrap();
-            let conn = wire::connect(&client, addr).await.unwrap();
+            let fixture = Fixture::start().await;
 
             // A deployment configures its own default and its own prompt functions, all unlocked.
-            eval(
-                &conn,
+            for form in [
                 "(begin (let minds/default-model (quote (test echo low))) 'ok)",
-            )
-            .await
-            .unwrap();
-            eval(
-                &conn,
                 "(begin (let minds/SYSTEM.md (fn (mind) (print (list (quote system) mind)))) 'ok)",
-            )
-            .await
-            .unwrap();
-            eval(
-                &conn,
                 "(begin (let minds/AGENTS.md (fn (mind) (print (list (quote context) mind)))) 'ok)",
-            )
-            .await
-            .unwrap();
+            ] {
+                eval(&fixture.conn, form).await.unwrap();
+            }
             assert_eq!(
-                query(&conn, "(clave/locked-by minds/default-model)").await,
+                query(&fixture.conn, "(clave/locked-by minds/default-model)").await,
                 "false"
             );
 
-            let (mut process, _) = start(&peer, state.path(), &["mind.key"]).await;
-            let mind = id(state.path(), "mind.key");
+            let id = registry_id();
+            add_record(&fixture.conn, &id).await;
+            let mut inferer = Inferer::started(&fixture.peer, fixture.state()).await;
+            assert_eq!(
+                inferer.attachment().await,
+                format!("{id} minds/{id}/invocation")
+            );
+            let endpoint = endpoint_of(&fixture.conn, &id).await;
 
             // The configured value stands, and the bootstrap has protected it rather than leaving it editable.
-            assert_eq!(query(&conn, "minds/default-model").await, "(test echo low)");
-            let holder = query(&conn, "(clave/locked-by minds/default-model)").await;
+            assert_eq!(
+                query(&fixture.conn, "minds/default-model").await,
+                "(test echo low)"
+            );
+            let holder = query(&fixture.conn, "(clave/locked-by minds/default-model)").await;
             assert_ne!(
                 holder, "false",
                 "a preconfigured default must not stay unlocked"
             );
             assert_ne!(
                 holder,
-                format!("\"{mind}\""),
+                format!("\"{endpoint}\""),
                 "the mind must not own the default"
             );
             assert_ne!(
                 holder,
-                format!("\"{}\"", client.id()),
+                format!("\"{}\"", fixture.client.id()),
                 "nor the configuring client"
             );
             assert_eq!(
                 eval(
-                    &conn,
+                    &fixture.conn,
                     "(begin (let minds/default-model (quote (test echo none))) 'ok)"
                 )
                 .await
@@ -351,78 +543,24 @@ async fn preconfigured_defaults_and_prompts_are_kept_and_protected() {
 
             // r[verify minds.model-change] the new mind inherits the configured default, not the catalog's.
             assert_eq!(
-                query(&conn, &format!("(get minds/ceilings \"{mind}\")")).await,
+                query(&fixture.conn, &format!("(get minds/ceilings \"{id}\")")).await,
                 "(test echo low)"
             );
 
-            // r[verify minds.startup] the prompt functions were called with this mind's ID and stay unlocked.
-            let (_, data) = startup_entry(&conn, &mind).await;
-            assert_eq!(field(&data, "system"), format!("(system \"{mind}\")"));
-            assert_eq!(field(&data, "context"), format!("(context \"{mind}\")"));
-            assert_eq!(
-                query(&conn, "(clave/locked-by minds/SYSTEM.md)").await,
-                "false"
-            );
-            assert_eq!(
-                query(&conn, "(clave/locked-by minds/AGENTS.md)").await,
-                "false"
-            );
-
-            process.kill().await.unwrap();
-            kernel.shutdown().await.unwrap();
-        })
-        .await;
-}
-
-// r[verify minds.model-change]
-#[tokio::test(flavor = "current_thread")]
-async fn concurrent_first_boot_agrees_on_one_default() {
-    LocalSet::new()
-        .run_until(async {
-            let store = tempfile::tempdir().unwrap();
-            let state = tempfile::tempdir().unwrap();
-            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), store.path())
-                .await
-                .unwrap();
-            let addr = kernel.addr();
-            let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
-            let client = Endpoint::bind(presets::N0).await.unwrap();
-            let conn = wire::connect(&client, addr).await.unwrap();
-
-            // Two processes race to initialize the same fresh kernel. Neither may fail.
-            let mut one = spawn(&peer, state.path(), &["one.key"]);
-            let mut two = spawn(&peer, state.path(), &["two.key"]);
-            let first = readiness(&mut one, 1).await;
-            let second = readiness(&mut two, 1).await;
-
-            let one_id = id(state.path(), "one.key");
-            let two_id = id(state.path(), "two.key");
-            assert_eq!(first[0], format!("{one_id} minds/{one_id}/invocation"));
-            assert_eq!(second[0], format!("{two_id} minds/{two_id}/invocation"));
-
-            // One default, locked once, and a ceiling and locked record for each mind.
-            assert_eq!(
-                query(&conn, "minds/default-model").await,
-                "(test echo none)"
-            );
-            assert_ne!(
-                query(&conn, "(clave/locked-by minds/default-model)").await,
-                "false"
-            );
-            for mind in [&one_id, &two_id] {
+            // r[verify minds.startup] the prompt functions were called with the registry ID, not the key, and
+            // they stay unlocked so a deployment can keep editing them.
+            let (_, data) = startup_entry(&fixture.conn, &id).await;
+            assert_eq!(field(&data, "system"), format!("(system \"{id}\")"));
+            assert_eq!(field(&data, "context"), format!("(context \"{id}\")"));
+            for name in ["minds/SYSTEM.md", "minds/AGENTS.md"] {
                 assert_eq!(
-                    query(&conn, &format!("(get minds/ceilings \"{mind}\")")).await,
-                    "(test echo none)"
-                );
-                assert_eq!(
-                    query(&conn, &format!("(clave/locked-by minds \"{mind}\")")).await,
-                    format!("\"{mind}\"")
+                    query(&fixture.conn, &format!("(clave/locked-by {name})")).await,
+                    "false"
                 );
             }
 
-            one.kill().await.unwrap();
-            two.kill().await.unwrap();
-            kernel.shutdown().await.unwrap();
+            inferer.process.kill().await.unwrap();
+            fixture.shutdown().await;
         })
         .await;
 }

@@ -33,12 +33,13 @@ pause() {
     sleep 0.1
 }
 
+# The inferer announces readiness and each attached mind on its own line, so waiting means counting lines.
 ready() {
-    local pid=$1 log=$2 line
-    while ! IFS= read -r line < "$log"; do
+    local pid=$1 log=$2 want=${3:-1}
+    while (( $(wc -l < "$log") < want )); do
         if ! kill -0 "$pid" 2>/dev/null; then
             wait "$pid"
-            echo "Process $pid exited before printing its startup line" >&2
+            echo "Process $pid exited before printing line $want" >&2
             exit 1
         fi
         pause
@@ -75,11 +76,24 @@ run "$bin/clave-repl" --peer "$peer" --identity client.key mutation "($binding '
 
 run "$bin/clave-repl" --peer "$peer" mutation '(begin (let minds/AGENTS.md (fn (id) "hello from smoke")) true)'
 : > inference.ready
-"$bin/clave-inference" --peer "$peer" --identity mind.key > inference.ready &
+"$bin/clave-inference" --peer "$peer" --state state > inference.ready &
 inference_pid=$!
 ready "$inference_pid" inference.ready
-read -r mind binding < inference.ready
-[[ $mind =~ ^[0-9a-f]{64}$ ]]
+IFS= read -r line < inference.ready
+[[ $line == ready ]]
+
+# Registering an empty record under a random ID is what starts a mind; the inferer then announces it.
+mind=$(openssl rand -hex 4)
+[[ $mind =~ ^[a-z0-9]{8}$ ]]
+run "$bin/clave-repl" --peer "$peer" mutation "(begin (let minds (assoc minds \"$mind\" {})) true)"
+ready "$inference_pid" inference.ready 2
+IFS=' ' read -r id invocation < <(sed -n 2p inference.ready)
+[[ $id == "$mind" ]]
+[[ $invocation == "minds/$mind/invocation" ]]
+[[ -f state/$mind.key ]]
+
+run "$bin/clave-repl" --peer "$peer" query "(get (get minds \"$mind\") 'endpoint)"
+[[ $(cat result) =~ ^\"[0-9a-f]{64}\"$ ]]
 run "$bin/clave-repl" --peer "$peer" query "(get minds/ceilings \"$mind\")"
 [[ $(cat result) == '(test echo none)' ]]
 while true; do

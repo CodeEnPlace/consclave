@@ -8,6 +8,6 @@ Clave runs a persistent Lisp kernel. The REPL, hands and local inference driver 
 - [System requirements](docs/spec/)
 - [Architecture](<Clave the path to a kernel.md>)
 
-Start a local driver with `clave-inference --peer <kernel-address> --state ./mind-keys`. It prints each mind’s public key and invocation binding. Repeat `--identity <filename>` to serve several minds in the same process. Reusing the state directory and filenames reattaches the same minds.
+Start the local inferer with `clave-inference --peer <kernel-address> --state ./mind-keys`. After it prints `ready`, insert an empty record in `minds` under a freshly generated eight-character lowercase alphanumeric ID, for example `(begin (let minds (assoc minds "u4j8p2cx" {})) true)`. The inferer prints the ID and invocation binding. The record’s `endpoint` field identifies the key that owns its transcript. Reuse the state directory across restarts.
 
 Cargo builds the crates named `clave-*`. The retired `clave_core` and `clave_cli` sources remain under `crates/`.

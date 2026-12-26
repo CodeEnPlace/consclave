@@ -1,5 +1,5 @@
 //! Interpret ordered transcript entries as provider messages and pending tool calls.
-use crate::mind::random_id;
+use crate::mind::{random_id, valid_id};
 use crate::providers::{Call, Message};
 use clave_lang::Value;
 use im::Vector;
@@ -35,15 +35,6 @@ pub(crate) fn symbol(v: &Value) -> Option<&str> {
         Value::Symbol(s) => Some(s),
         _ => None,
     }
-}
-
-// r[impl minds.scheduler]
-/// Mind-local entry identifiers. The mind's own ID is its hex endpoint public key; this is the much shorter
-/// identifier an entry carries so that later entries can refer to it.
-pub(crate) fn valid_id(s: &str) -> bool {
-    s.len() == 8
-        && s.bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 // r[impl minds.scheduler]
