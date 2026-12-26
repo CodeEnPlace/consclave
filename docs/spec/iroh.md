@@ -23,6 +23,9 @@ Only recursively plain Lisp data crosses the connection. Returning a callable fr
 r[external.handle]
 `clave/external-query` and `clave/external-mutation` identify a callable by peer key and a nonempty path of strings. A provider can publish the handle with an ordinary binding. Calls can use its existing connection or a new connection to its key.
 
+r[external.connect-timeout]
+When an external call needs a new connection to its provider, it fails with a timeout error if the connection is still pending after five seconds.
+
 r[external.invocation]
 Each remote call sends `(path arguments)` on a new stream. A call to the kernel itself resolves the path from the root and runs with the initiating caller’s authority. An external query on the kernel is read-only.
 

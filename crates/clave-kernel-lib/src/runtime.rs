@@ -209,7 +209,14 @@ impl Runtime {
                         .ok_or_else(|| Error::Host("kernel stopped".into()))?;
                     return state.call(caller, query, &read(&request)?).await;
                 }
-                let conn = rt.connection(peer, wire::ALPN).await.map_err(Error::Host)?;
+                // r[impl external.connect-timeout]
+                let conn = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    rt.connection(peer, wire::ALPN),
+                )
+                .await
+                .map_err(|_| Error::Host("provider connection timeout".into()))?
+                .map_err(Error::Host)?;
                 let (mut control, mut recv) = wire::invocation(&conn, query, request.as_bytes())
                     .await
                     .map_err(Error::Host)?;

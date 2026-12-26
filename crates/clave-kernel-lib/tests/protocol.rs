@@ -233,6 +233,47 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
         .await;
 }
 
+// r[verify external.connect-timeout]
+#[tokio::test(flavor = "current_thread")]
+async fn fresh_call_to_disconnected_provider_times_out() {
+    use iroh::{EndpointAddr, address_lookup::memory::MemoryLookup};
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Endpoint::bind(presets::N0).await.unwrap();
+            // A silent UDP address keeps the reconnect pending independently of public discovery.
+            let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let addr = EndpointAddr::new(provider.id()).with_ip_addr(silent.local_addr().unwrap());
+            let endpoint = Endpoint::builder(presets::N0)
+                .clear_address_lookup()
+                .address_lookup(MemoryLookup::from_endpoint_info([addr]))
+                .bind()
+                .await
+                .unwrap();
+            let kernel = Kernel::start(endpoint, dir.path()).await.unwrap();
+            let link = wire::connect(&provider, kernel.addr()).await.unwrap();
+            let bind = format!(
+                r#"(begin (let job (clave/external-mutation "{}" '("test"))) true)"#,
+                provider.id()
+            );
+            wire::once(&link, Op::Eval, bind.as_bytes()).await.unwrap();
+            provider.close().await;
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            let start = tokio::time::Instant::now();
+            let result = timeout(
+                Duration::from_secs(7),
+                wire::once(&conn, Op::Eval, b"(job)"),
+            )
+            .await
+            .expect("client still waiting for the provider");
+            assert_eq!(result.unwrap_err(), "provider connection timeout");
+            assert!(start.elapsed() >= Duration::from_secs(5));
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
 // r[verify external.invocation]
 // r[verify blob.sources]
 // r[verify blob.transfer]
