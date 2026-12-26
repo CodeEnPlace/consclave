@@ -113,6 +113,7 @@ fn list_index(key: &Value, len: usize) -> Result<usize, Error> {
 native!(get, object_args, |_scope, args| {
     match args.as_slice() {
         [Value::Map(o), key] => o.entries.get(key).cloned().ok_or(Error::MissingKey),
+        [Value::Map(o), key, fallback] => Ok(o.entries.get(key).unwrap_or(fallback).clone()),
         [Value::List(xs), key] => Ok(xs[list_index(key, xs.len())?].clone()),
         _ => Err(Error::TypeMismatch("get expects a collection and key")),
     }
@@ -233,6 +234,39 @@ native!(external_query, settled, |_scope, args| {
 native!(external_mutation, settled, |_scope, args| {
     external(&args, false)
 });
+// r[impl primitive.fresh-id]
+pub fn random_id() -> String {
+    // r[impl primitive.fresh-id]
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    (0..8)
+        .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
+        .collect()
+}
+
+// r[impl primitive.fresh-id]
+native!(fresh_id, unchanged, |_scope, args| {
+    if !args.is_empty() {
+        return Err(Error::InvalidArguments("fresh-id expects no arguments"));
+    }
+    Ok(Value::String(random_id()))
+});
+
+// r[impl primitive.clock]
+pub fn now() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default()
+}
+
+// r[impl primitive.clock]
+native!(now_ms, unchanged, |_scope, args| {
+    if !args.is_empty() {
+        return Err(Error::InvalidArguments("now-ms expects no arguments"));
+    }
+    Ok(Value::num(now() as f64))
+});
+
 // r[impl kernel.initial]
 pub const NATIVES: &[(&str, NativeFn)] = &[
     ("+", add),
@@ -249,6 +283,8 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("append", append),
     ("rest", rest),
     ("keys", keys),
+    ("fresh-id", fresh_id),
+    ("now-ms", now_ms),
     ("read", parse),
     ("print", render),
     ("clave/external-query", external_query),

@@ -187,6 +187,8 @@ mod tests {
     async fn a_tool_result_comes_back_as_the_next_answer() {
         let mut emit = |_: &str, _: usize, _: &str| Ok(());
         let call = Call {
+            synthetic: false,
+            retry_safe: false,
             started: true,
             id: "12345678",
             wire_id: "",

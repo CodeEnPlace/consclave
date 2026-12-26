@@ -39,7 +39,7 @@ const AGENTS_PROMPT: &str = "Read your transcript and continue the work it descr
 /// The probe discards the value it reached, because a prompt hook or any other non-plain value cannot cross the
 /// wire and its presence would otherwise be reported as a transport failure.
 // r[impl minds.provider]
-async fn present(connection: &Connection, form: &str) -> Result<bool, String> {
+pub(super) async fn present(connection: &Connection, form: &str) -> Result<bool, String> {
     let probe = format!("(begin {form} 'ok)");
     match wire::once(connection, Op::Query, probe.as_bytes()).await {
         Ok(_) => Ok(true),
@@ -75,7 +75,7 @@ async fn owner(connection: &Connection, path: &str) -> Result<Option<String>, St
 /// Accept losing a race to another initializer. Between a probe and a write a concurrent first boot may have
 /// seeded and locked the same name; its value stands and ours is not forced over it.
 // r[impl minds.model-change]
-fn concede(result: Result<Value, String>) -> Result<(), String> {
+pub(super) fn concede(result: Result<Value, String>) -> Result<(), String> {
     match result {
         Ok(_) => Ok(()),
         Err(reason) if reason.contains("key locked by") => Ok(()),
@@ -88,7 +88,7 @@ fn concede(result: Result<Value, String>) -> Result<(), String> {
 ///
 /// A preconfigured default or ceiling is kept as configured; only its protection is added, so an unlocked value
 /// does not stay editable by every caller.
-async fn protect(connection: &Connection, path: &str) -> Result<(), String> {
+pub(super) async fn protect(connection: &Connection, path: &str) -> Result<(), String> {
     if owner(connection, path).await?.is_none() {
         concede(mutate(connection, &format!("(lock {path})")).await)?;
     }
@@ -171,7 +171,8 @@ pub(super) async fn initialize(
 ) -> Result<(), String> {
     seed_maps(connection).await?;
     throwaway(peer, relay_url, async |connection| {
-        seed_default(connection).await
+        seed_default(connection).await?;
+        super::mail::seed(connection).await
     })
     .await?;
     seed_prompts(connection).await

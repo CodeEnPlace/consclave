@@ -759,6 +759,8 @@ mod tests {
         assert_eq!(response.usage.input_tokens, Some(20));
         assert_eq!(response.usage.output_tokens, Some(4));
         let call = Call {
+            synthetic: false,
+            retry_safe: false,
             started: false,
             id: "12345678",
             request_id: "abcdefgh",

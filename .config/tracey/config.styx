@@ -10,6 +10,7 @@ specs (
                     crates/clave-hand-lib/**/*.rs
                     crates/clave-inference-bin/**/*.rs
                     crates/clave-inference-lib/**/*.rs
+                    crates/clave-inference-lib/**/*.cl
                     crates/clave-kernel-bin/**/*.rs
                     crates/clave-kernel-lib/**/*.rs
                     crates/clave-lang/**/*.rs

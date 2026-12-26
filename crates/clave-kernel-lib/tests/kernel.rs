@@ -277,6 +277,7 @@ async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
 }
 
 // r[verify kernel.initial]
+// r[verify primitive.fresh-id]
 // r[verify primitive.number]
 // r[verify primitive.list]
 // r[verify primitive.list-access]
@@ -306,6 +307,7 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
                     "(list (keys (assoc {b 2} 'a 1)) (get {a 1} 'a))",
                     "((a b) 1)",
                 ),
+                ("(list (get {a false} 'a 17) (get {} 'a 17))", "(false 17)"),
                 ("(read (print '(missing 1)))", "(missing 1)"),
                 ("(list (get '(a b) 0) (get '(a b) -2) (last (append '(a) 'b)) (last '() false) (assoc '(a b) -1 'c))", "(a a b false (a c))"),
             ] {
@@ -316,6 +318,11 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
                     expected.as_bytes()
                 );
             }
+            let bytes = wire::once(&conn, Op::Eval, b"(fresh-id)").await.unwrap();
+            let id = std::str::from_utf8(&bytes).unwrap().trim_matches('"');
+            assert_eq!(id.len(), 8);
+            assert!(id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+            assert!(wire::once(&conn, Op::Query, b"(fresh-id)").await.is_err());
             for invalid in [
                 "(+ 1 'a)",
                 "(get {} 'missing)",

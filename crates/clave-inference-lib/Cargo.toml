@@ -13,7 +13,6 @@ serde_json = "1"
 eventsource-stream = "0.2"
 futures = "0.3"
 im = "15"
-fastrand = "2"
 
 [dev-dependencies]
 tempfile = "3"

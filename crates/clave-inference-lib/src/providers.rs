@@ -24,14 +24,19 @@ pub const CLAVE: ToolDefinition = ToolDefinition {
 
 /// One tool invocation as the transcript already records it. `wire_id` is the provider's own
 /// call identifier, which a continuation request must echo back verbatim.
+///
+/// A terminal hook can mark its own idempotent call safe to retry after an interrupted claim.
 // r[impl minds.tool]
+// r[impl minds.synthetic-tool]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Call<'a> {
     pub started: bool,
+    pub synthetic: bool,
     pub id: &'a str,
     pub wire_id: &'a str,
     pub request_id: &'a str,
     pub source: &'a str,
+    pub retry_safe: bool,
 }
 
 /// The neutral conversation. `Replay` carries one vendor's opaque blocks — reasoning signatures,

@@ -51,7 +51,7 @@ pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
     result
 }
 
-/// Subscribe to the last entry's identifier and act whenever it changes, starting with what is already there.
+/// Watch the transcript tail and the deployment's wake value without forcing transcript contents.
 // r[impl minds.scheduler]
 async fn drive(
     connection: &Connection,
@@ -60,11 +60,14 @@ async fn drive(
     active: &stream::Active,
 ) -> Result<(), String> {
     recover(connection, mind).await?;
-    let mut watch = wire::request(connection, Op::Watch, state::tail_form(mind).as_bytes()).await?;
+    let wake = format!("(minds/wake \"{mind}\")");
+    let watched = format!("(list {} {wake})", state::tail_form(mind));
+    let mut watch = wire::request(connection, Op::Watch, watched.as_bytes()).await?;
+    let mut observed = None;
     loop {
         // Each step either changes the transcript or decides there is nothing to do. Changing it produces a
         // watch sample of our own, which the next wait absorbs.
-        while step(connection, mind, owner, active).await? {}
+        while step(connection, mind, owner, active, &mut observed).await? {}
         match wire::frame(&mut watch).await? {
             Frame::Sample(_) => continue,
             Frame::Done(_) => return Ok(()),
@@ -79,6 +82,7 @@ async fn step(
     mind: &str,
     owner: PublicKey,
     active: &stream::Active,
+    observed: &mut Option<Value>,
 ) -> Result<bool, String> {
     let entries = state::transcript(connection, mind).await?;
     let Some(last) = entries.back() else {
@@ -92,12 +96,43 @@ async fn step(
     // A queued call runs before anything else: the model cannot be asked to continue until it has its
     // result, and r[minds.scheduler] only counts a completed result as input.
     if let Some(call) = turn.calls.front().copied() {
+        *observed = None;
         return run_tool(connection, mind, &entries, call, turn).await;
     }
     if !turn.needs_inference() {
+        if turn.active || turn.pending || turn.startup.is_none() {
+            return Ok(false);
+        }
+        return on_terminal(connection, mind, tail, observed).await;
+    }
+    *observed = None;
+    dispatch(connection, mind, owner, active, tail, turn, entries.len()).await
+}
+
+// r[impl minds.terminal]
+async fn on_terminal(
+    connection: &Connection,
+    mind: &str,
+    tail: &str,
+    observed: &mut Option<Value>,
+) -> Result<bool, String> {
+    // Watch samples can queue while the provider is streaming. Act on the current value, once per idle period.
+    let wake = mind::query(connection, &format!("(minds/wake \"{mind}\")")).await?;
+    if observed.as_ref() == Some(&wake) {
         return Ok(false);
     }
-    dispatch(connection, mind, owner, active, tail, turn, entries.len()).await
+    let form = format!(
+        "(if (= {} {}) (begin (minds/on-terminal \"{mind}\") true) false)",
+        state::tail_form(mind),
+        print(&Value::String(tail.to_owned()))
+    );
+    match mind::mutate(connection, &form).await {
+        Ok(Value::Symbol(result)) if result == "false" => return Ok(true),
+        Err(reason) => eprintln!("mind {mind} terminal hook: {reason}"),
+        _ => {}
+    }
+    *observed = Some(wake);
+    Ok(true)
 }
 
 /// Run one queued Lisp call as the mind and record its outcome.
@@ -117,13 +152,14 @@ async fn run_tool(
         .iter()
         .position(|e| turn::Entry::read(e).is_some_and(|e| e.id == call.id))
         .ok_or("missing queued tool call")?;
-    let (status, output) = if call.started {
+    // r[impl minds.tool-recovery]
+    let (status, output) = if call.started && !call.retry_safe {
         (
             "error",
             "tool execution interrupted; outcome unknown".into(),
         )
     } else {
-        if !state::claim_tool(connection, mind, index, call.id).await? {
+        if !call.started && !state::claim_tool(connection, mind, index, call.id).await? {
             return Ok(true);
         }
         match mind::mutate(connection, call.source).await {

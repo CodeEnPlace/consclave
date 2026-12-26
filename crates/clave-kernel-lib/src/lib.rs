@@ -21,6 +21,7 @@ pub mod wire;
 pub use blobs::{BlobStore, download, upload};
 pub use identity::key;
 pub use kernel::Kernel;
+pub use natives::{now, random_id};
 
 // r[impl server.relay]
 /// Bind an endpoint using the deployment's home relay and persisted identity.

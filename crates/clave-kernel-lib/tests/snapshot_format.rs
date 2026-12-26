@@ -8,6 +8,7 @@ use tokio::task::LocalSet;
 
 // r[verify writer.source]
 // r[verify kernel.list-upgrade]
+// r[verify primitive.clock]
 #[tokio::test(flavor = "current_thread")]
 async fn restored_list_root_acquires_missing_operations_and_preserves_overrides() {
     LocalSet::new()
@@ -29,6 +30,12 @@ async fn restored_list_root_acquires_missing_operations_and_preserves_overrides(
                     .unwrap(),
                 b"(17 23)"
             );
+            let before = clave_kernel_lib::now();
+            let result = wire::once(&conn, Op::Eval, b"(now-ms)").await.unwrap();
+            let timestamp: u128 = std::str::from_utf8(&result).unwrap().parse().unwrap();
+            assert!((before..=clave_kernel_lib::now()).contains(&timestamp));
+            assert!(wire::once(&conn, Op::Query, b"(now-ms)").await.is_err());
+            assert!(wire::once(&conn, Op::Eval, b"(fresh-id)").await.is_ok());
             kernel.shutdown().await.unwrap();
         })
         .await;

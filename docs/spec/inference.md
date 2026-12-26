@@ -31,10 +31,16 @@ r[minds.tool]
 When a model requests a Lisp tool call, its form runs as that mind. The transcript retains the call and its result or fault. The model receives the tool outcome on its next turn.
 
 r[minds.terminal]
-At a terminal point the inferer runs minds/on-terminal with the mind ID and its key. A change to the read-only minds/wake value wakes an idle mind. Busy minds finish pending work first. The hook may mutate state; its return value is ignored. A no-op leaves the mind idle.
+At a terminal point the inferer calls minds/on-terminal(id) under the mind’s key. A change to the read-only minds/wake value wakes an idle mind. Busy minds finish pending work first. The hook may mutate state. Its return value is ignored. A no-op leaves the mind idle.
 
 r[minds.synthetic-tool]
 A terminal hook can append a synthetic Lisp tool call to its mind’s transcript. The ordinary tool runner claims it, records its result or fault, and continues inference. Provider history includes the call and its matching result.
 
 r[minds.mailbox]
 Sending mail appends data to the recipient’s FIFO mailbox. At a terminal point the default hooks schedule a call to take the head message. Taking a message records its receipt, so recovering the result cannot consume the next message. The message body is data.
+
+r[minds.tool-recovery]
+After interruption, a claimed tool call reports an unknown outcome. A synthetic call explicitly marked retry-safe may run again to recover its result.
+
+r[minds.hook-authority]
+The deployment can configure the terminal hooks and mailbox operations before startup. After initialization their bindings are protected from ordinary writers. Admins can replace them. Startup preserves existing definitions.

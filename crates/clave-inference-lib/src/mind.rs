@@ -27,22 +27,7 @@ pub(crate) fn record(mind: &str) -> String {
     format!("(get minds \"{mind}\")")
 }
 
-// r[impl minds.scheduler]
-pub(crate) fn now() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or_default()
-}
-
-// r[impl minds.scheduler]
-pub(crate) fn random_id() -> String {
-    // r[impl minds.scheduler]
-    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-    (0..8)
-        .map(|_| ALPHABET[fastrand::usize(..ALPHABET.len())] as char)
-        .collect()
-}
+pub(crate) use clave_kernel_lib::{now, random_id};
 
 // r[impl minds.discovery]
 pub(crate) fn valid_id(s: &str) -> bool {

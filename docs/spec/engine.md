@@ -12,7 +12,7 @@ r[kernel.initial]
 A fresh kernel starts with its native primitives. On restart, clients see the bindings in the saved root, including any library they installed.
 
 r[kernel.list-upgrade]
-When a saved root contains the native `list` binding, restart supplies `last` and `append` if absent. Existing bindings keep their values and owners.
+When a saved root contains the native `list` binding, restart supplies `last`, `append`, `fresh-id` and `now-ms` if absent. Existing bindings keep their values and owners.
 
 r[server.durability]
 The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. A clean shutdown saves the latest root. After a crash, changes since the last save can be lost.
@@ -38,7 +38,7 @@ r[primitive.list]
 `list` returns its arguments in order. `cons` prepends an element. `first` returns the head and faults on an empty list. `rest` returns the tail, including an empty list for empty input.
 
 r[primitive.collection]
-`get` returns the value at an object key. A missing key faults. `assoc` returns a new object with the requested binding when the caller has authority to change that entry. `keys` returns the object’s keys in ascending order.
+`get` returns the value at an object key. A missing key returns the optional fallback or faults when none is supplied. `assoc` returns a new object with the requested binding when the caller has authority to change that entry. `keys` returns the object’s keys in ascending order.
 
 r[primitive.list-access]
 On lists, `get` reads and `assoc` replaces an element by integer index. Zero selects the first and −1 the last. Invalid indices fault. `append` adds one element at the end. `last` reads the tail element or, on an empty list, returns its optional fallback or faults. Other elements stay undemanded.
@@ -73,3 +73,9 @@ A blob’s ID is the first eight bytes of its BLAKE3 digest. Equal content has t
 
 r[blob.sources]
 A kernel missing a blob can fetch it from a known authenticated source other than itself or the requester. Once a verified fetch completes, the blob remains available after the source disconnects.
+
+r[primitive.fresh-id]
+A mutation can call (fresh-id) to generate a random eight-character lowercase alphanumeric string. Read-only evaluation cannot generate IDs.
+
+r[primitive.clock]
+A mutation can read the current Unix timestamp in milliseconds with (now-ms). Read-only evaluation cannot sample the clock.

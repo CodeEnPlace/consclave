@@ -124,7 +124,9 @@ impl<'a> Turn<'a> {
             if !turn.calls.is_empty()
                 && !matches!(entry.kind, "tool_result" | "usage" | "finish" | "tool_call")
             {
-                if handed_off && entry.kind == "statement" {
+                if (handed_off || turn.calls.front().is_some_and(|call| call.synthetic))
+                    && entry.kind == "statement"
+                {
                     break;
                 }
                 return None;
@@ -167,18 +169,40 @@ impl<'a> Turn<'a> {
                     turn.paused = false;
                 }
                 // r[impl minds.tool]
+                // r[impl minds.synthetic-tool]
                 "tool_call" => {
                     let request = request?;
-                    // Only a model that actually asked, in a request that has not already finished, may
-                    // queue work. Everything else is a forged or replayed call.
-                    if (!turn.pending && assistant_request != Some(request))
+                    let synthetic = match entry.field("origin") {
+                        Some(origin) => match symbol(origin)? {
+                            "terminal" => true,
+                            "model" => false,
+                            _ => return None,
+                        },
+                        None => false,
+                    };
+                    // A model's call is legitimate only inside a request it actually asked in. A terminal
+                    // hook has no such request, so its call stands alone: it is its own request, and only
+                    // one of them may be outstanding. Everything else is a forged or replayed call.
+                    let legitimate = if synthetic {
+                        request == entry.id
+                            && !turn.active
+                            && !turn.pending
+                            && turn.startup.is_some()
+                            && turn.calls.is_empty()
+                    } else {
+                        turn.pending || assistant_request == Some(request)
+                    };
+                    let status = symbol(entry.field("status")?)?;
+                    if !legitimate
+                        || !matches!(status, "queued" | "running")
                         || finished.contains(request)
                         || text(entry.field("tool")?)? != crate::providers::CLAVE.name
                     {
                         return None;
                     }
                     let call = Call {
-                        started: symbol(entry.field("status")?)? == "running",
+                        started: status == "running",
+                        synthetic,
                         id: entry.id,
                         wire_id: entry
                             .field("provider_call_id")
@@ -186,6 +210,8 @@ impl<'a> Turn<'a> {
                             .unwrap_or(entry.id),
                         request_id: request,
                         source: text(entry.field("source")?)?,
+                        retry_safe: synthetic
+                            && entry.field("retry-safe") == Some(&Value::sym("true")),
                     };
                     turn.calls.push_back(call);
                     turn.messages.push(Message::Call(call));
@@ -209,6 +235,13 @@ impl<'a> Turn<'a> {
                     });
                     if turn.calls.is_empty() {
                         handed_off = false;
+                    }
+                    // r[impl minds.synthetic-tool]
+                    // A terminal hook's call is input in its own right, like a completed tool result: the
+                    // model has never seen it, so its outcome opens a turn rather than continuing one.
+                    if call.synthetic {
+                        turn.pending = true;
+                        turn.paused = false;
                     }
                 }
                 // r[impl minds.stream-volatile]
@@ -256,7 +289,11 @@ impl<'a> Turn<'a> {
                 _ => return None,
             }
         }
-        (turn.calls.is_empty() || handed_off).then_some(turn)
+        // r[impl minds.synthetic-tool]
+        // A model's call is only executable once its request handed off; a terminal hook's call needs no
+        // such authorisation, since nothing is still generating it.
+        (turn.calls.is_empty() || handed_off || turn.calls.iter().all(|call| call.synthetic))
+            .then_some(turn)
     }
 
     /// r[minds.scheduler]: user input or a completed tool result starts inference; an active request, an

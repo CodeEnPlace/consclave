@@ -1,4 +1,6 @@
 //! Mind identity files and authenticated attachment to registry records.
+// r[impl minds.mailbox]
+mod mail;
 // r[impl minds.model-change]
 mod state;
 // r[impl minds.startup]
