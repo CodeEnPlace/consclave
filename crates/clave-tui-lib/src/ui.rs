@@ -47,9 +47,19 @@ pub enum Action {
     Quit,
 }
 
+// r[impl tui.modes]
+#[derive(Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Chat,
+    Sidebar,
+}
+
 // r[impl tui.messages]
 #[derive(Default)]
 pub struct Screen {
+    mode: Mode,
+    drafts: HashMap<String, composer::Draft>,
     pub tree: sidebar::Tree,
     pub chat: Option<String>,
     pub draft: composer::Draft,
@@ -115,6 +125,14 @@ impl Screen {
         if self.chat.as_deref() == Some(mind) {
             return;
         }
+        if let Some(previous) = self.chat.take()
+            && !self.draft.text.is_empty()
+        {
+            self.drafts
+                .insert(previous, std::mem::take(&mut self.draft));
+        }
+        self.draft = self.drafts.remove(mind).unwrap_or_default();
+        self.candidates = None;
         self.chat = Some(mind.to_owned());
         self.order.clear();
         self.scroll = 0;
@@ -207,11 +225,28 @@ impl Screen {
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
             return Some(Action::Quit);
         }
-        match key.code {
-            KeyCode::Esc => {
-                self.candidates = None;
-                return None;
+        if key.code == KeyCode::Esc {
+            self.mode = Mode::Sidebar;
+            self.candidates = None;
+            return None;
+        }
+        if self.mode == Mode::Sidebar {
+            if key.modifiers.is_empty() {
+                match key.code {
+                    KeyCode::Char('i') => self.mode = Mode::Chat,
+                    KeyCode::Char('j') | KeyCode::Down => self.tree.step(1),
+                    KeyCode::Char('k') | KeyCode::Up => self.tree.step(-1),
+                    KeyCode::Char('h') | KeyCode::Left => self.tree.horizontal(false),
+                    KeyCode::Char('l') | KeyCode::Right => self.tree.horizontal(true),
+                    _ => return None,
+                }
+                if let Some(mind) = self.tree.chat().map(str::to_owned) {
+                    self.open(&mind);
+                }
             }
+            return None;
+        }
+        match key.code {
             KeyCode::Tab | KeyCode::BackTab if self.candidates.is_some() => {
                 let candidates = self.candidates.as_mut().expect("just checked");
                 let count = candidates.items.len();
@@ -221,19 +256,8 @@ impl Screen {
                 };
                 return None;
             }
-            KeyCode::Tab | KeyCode::BackTab => {
-                self.tree.toggle();
-                return None;
-            }
             KeyCode::Enter if key.modifiers.is_empty() && self.candidates.is_some() => {
                 self.accept();
-                return None;
-            }
-            KeyCode::Up | KeyCode::Down => {
-                self.tree.step(if key.code == KeyCode::Up { -1 } else { 1 });
-                if let Some(mind) = self.tree.chat().map(str::to_owned) {
-                    self.open(&mind);
-                }
                 return None;
             }
             KeyCode::PageUp => {
@@ -304,10 +328,15 @@ impl Screen {
     // r[impl tui.sidebar]
     fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
         let selected = self.tree.selected();
-        let lines: Vec<Line> = self
-            .tree
-            .rows()
+        let rows = self.tree.rows();
+        let index = rows
             .iter()
+            .position(|row| Some(&row.selection) == selected)
+            .unwrap_or(0);
+        let skip = (index + 1).saturating_sub(usize::from(area.height));
+        let lines: Vec<Line> = rows
+            .iter()
+            .skip(skip)
             .map(|row| {
                 let marker = match (row.expandable, row.expanded) {
                     (true, true) => "- ",
@@ -397,14 +426,15 @@ impl Screen {
             .map(|s| Line::raw(*s))
             .collect();
         frame.render_widget(
-            Paragraph::new(visible).block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Message · Enter to send · Alt-Enter for newline "),
-            ),
+            Paragraph::new(visible).block(Block::default().borders(Borders::ALL).title(
+                match self.mode {
+                    Mode::Chat => " Chat · Esc sidebar · Enter send · Alt-Enter newline ",
+                    Mode::Sidebar => " Sidebar · hjkl navigate · i chat ",
+                },
+            )),
             area,
         );
-        if height > 0 && area.width > 2 {
+        if self.mode == Mode::Chat && height > 0 && area.width > 2 {
             frame.set_cursor_position((
                 area.x + 1 + draft.cursor_column,
                 area.y + 1 + (draft.cursor_row - first) as u16,
@@ -528,7 +558,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             key = keys.next() => match key {
                 Some(Ok(crossterm::event::Event::Key(key))) => screen.key(key),
-                Some(Ok(crossterm::event::Event::Paste(text))) => {
+                Some(Ok(crossterm::event::Event::Paste(text))) if screen.mode == Mode::Chat => {
                     screen.candidates = None;
                     screen.draft.paste(&text);
                     None
@@ -745,4 +775,43 @@ mod multiline_tests {
         terminal.draw(|f| screen.draw(f)).unwrap();
         assert_eq!(terminal.backend().buffer()[(12, 5)].symbol(), "┌");
     }
+}
+
+// r[verify tui.modes]
+#[test]
+fn modal_tree_navigation_preserves_chat_drafts_and_routes_literal_input() {
+    use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
+    let mut s = Screen::default();
+    s.sidebar(
+        &clave_lang::read(
+            r#"((group "root" "Minds" ((chat "a" "A") (group "g" "More" ((chat "b" "B"))))))"#,
+        )
+        .unwrap(),
+    );
+    let press = |s: &mut Screen, code| s.key(KeyEvent::new(code, KeyModifiers::NONE));
+    for c in "hjkl".chars() {
+        press(&mut s, Char(c));
+    }
+    press(&mut s, Esc);
+    assert!(press(&mut s, Enter).is_none());
+    press(&mut s, Char('h'));
+    assert_eq!(
+        s.tree.selected(),
+        Some(&sidebar::Selection::Group("root".into()))
+    );
+    press(&mut s, Char('h'));
+    assert_eq!(s.tree.rows().len(), 1);
+    press(&mut s, Char('l'));
+    press(&mut s, Char('l'));
+    press(&mut s, Char('j'));
+    press(&mut s, Char('l'));
+    assert_eq!(s.chat.as_deref(), Some("b"));
+    press(&mut s, Char('i'));
+    press(&mut s, Char('i'));
+    assert_eq!(s.draft.text, "i");
+    press(&mut s, Esc);
+    press(&mut s, Char('k'));
+    press(&mut s, Char('k'));
+    assert_eq!(s.draft.text, "hjkl");
+    assert_eq!(s.chat.as_deref(), Some("a"));
 }

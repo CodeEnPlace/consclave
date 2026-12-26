@@ -32,3 +32,6 @@ The read-only tui/inline-sexp-helper-completions takes the expression as data an
 
 r[tui.multiline]
 The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
+
+r[tui.modes]
+Chat starts in edit mode. Esc focuses the sidebar and dismisses completion. There j/k select the next/previous row, h folds a group or selects its parent, and l opens a group or selects its first child. Pressing i resumes chat. Each conversation keeps its draft.

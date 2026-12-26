@@ -194,6 +194,30 @@ impl Tree {
         self.selected = Some(rows[next].selection.clone());
     }
 
+    // r[impl tui.modes]
+    pub fn horizontal(&mut self, right: bool) {
+        let rows = self.rows();
+        let Some(i) = rows
+            .iter()
+            .position(|r| Some(&r.selection) == self.selected.as_ref())
+        else {
+            return;
+        };
+        let row = &rows[i];
+        if row.expandable && row.expanded != right {
+            self.toggle();
+        } else {
+            let target = if right {
+                rows.get(i + 1).filter(|next| next.depth > row.depth)
+            } else {
+                rows[..i].iter().rev().find(|prev| prev.depth < row.depth)
+            };
+            if let Some(target) = target {
+                self.selected = Some(target.selection.clone());
+            }
+        }
+    }
+
     /// Collapse or expand the selected group. r[tui.sidebar] allows this at any depth.
     // r[impl tui.sidebar]
     pub fn toggle(&mut self) {
