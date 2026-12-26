@@ -6,6 +6,7 @@ use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
+use std::cell::{Ref, RefCell};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -18,6 +19,7 @@ pub struct Row {
     pub color: Color,
     pub text: String,
     highlights: Vec<(Range<usize>, Color)>,
+    layout: RefCell<(usize, Vec<Range<usize>>)>,
 }
 
 // r[impl tui.messages]
@@ -63,6 +65,7 @@ impl Row {
             color,
             text,
             highlights,
+            layout: RefCell::default(),
         }
     }
 
@@ -101,12 +104,20 @@ impl Row {
         rows
     }
 
+    // r[impl tui.color]
+    pub(super) fn layout(&self, width: usize) -> Ref<'_, [Range<usize>]> {
+        if self.layout.borrow().0 != width {
+            self.layout.replace((width, self.wrapped(width)));
+        }
+        Ref::map(self.layout.borrow(), |(_, ranges)| ranges.as_slice())
+    }
+
     pub fn height(&self, width: usize) -> usize {
-        self.wrapped(width).len()
+        self.layout(width).len()
     }
 
     // r[impl tui.color]
-    fn line(&self, row: Range<usize>) -> Line<'_> {
+    pub(super) fn line(&self, row: Range<usize>) -> Line<'_> {
         let mut spans = vec![Span::styled("│", Style::default().fg(self.color))];
         let mut pos = row.start;
         let first = self
@@ -136,10 +147,11 @@ impl Row {
 // r[impl tui.messages]
 // r[impl tui.color]
 pub fn lines<'a>(order: impl IntoIterator<Item = &'a Row>, width: usize) -> Vec<Line<'a>> {
-    order
-        .into_iter()
-        .flat_map(|row| row.wrapped(width).into_iter().map(|r| row.line(r)))
-        .collect()
+    let mut lines = Vec::new();
+    for row in order {
+        lines.extend(row.layout(width).iter().cloned().map(|r| row.line(r)));
+    }
+    lines
 }
 
 #[cfg(test)]

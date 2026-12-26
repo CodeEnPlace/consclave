@@ -75,22 +75,32 @@ pub struct Screen {
 impl Screen {
     // r[impl tui.event-cache]
     fn visible_ids(&self, width: usize, height: usize) -> Vec<String> {
+        self.viewport(width, height)
+            .into_iter()
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    // r[impl tui.messages]
+    fn viewport(&self, width: usize, height: usize) -> Vec<(&String, std::ops::Range<usize>)> {
         let Some(mind) = &self.chat else {
             return vec![];
         };
-        let mut distance = 0usize;
+        let mut bottom = 0usize;
+        let top = self.scroll.saturating_add(height);
         let mut visible = Vec::new();
         for id in self.order.iter().rev() {
-            if distance >= self.scroll.saturating_add(height) {
+            if bottom >= top {
                 break;
             }
             let lines = self
                 .rows
                 .get(&(mind.clone(), id.clone()))
                 .map_or(1, |row| row.height(width));
-            distance += lines;
-            if distance > self.scroll || (lines == 0 && distance == self.scroll) {
-                visible.push(id.clone());
+            let end = lines.saturating_sub(self.scroll.saturating_sub(bottom));
+            bottom += lines;
+            if bottom > self.scroll || (lines == 0 && bottom == self.scroll) {
+                visible.push((id, bottom.saturating_sub(top)..end));
             }
         }
         visible
@@ -364,18 +374,24 @@ impl Screen {
         let Some(mind) = &self.chat else {
             return;
         };
-        let rows: Vec<_> = self
-            .order
-            .iter()
-            .filter_map(|id| self.rows.get(&(mind.clone(), id.clone())))
-            .collect();
-        let lines = messages::lines(rows, area.width as usize);
-        let height = area.height as usize;
-        let start = lines
-            .len()
-            .saturating_sub(height)
-            .saturating_sub(self.scroll);
-        let visible: Vec<_> = lines.into_iter().skip(start).take(height).collect();
+        let width = usize::from(area.width);
+        let mut visible = Vec::new();
+        for (id, range) in self
+            .viewport(width, usize::from(area.height))
+            .into_iter()
+            .rev()
+        {
+            if let Some(row) = self.rows.get(&(mind.clone(), id.clone())) {
+                visible.extend(
+                    row.layout(width)[range]
+                        .iter()
+                        .cloned()
+                        .map(|r| row.line(r)),
+                );
+            } else {
+                visible.push(Line::default());
+            }
+        }
         frame.render_widget(Paragraph::new(visible), area);
     }
 
@@ -467,7 +483,7 @@ impl Drop for Guard {
 // r[impl tui.composer]
 /// Run the screen until the operator quits or the update stream ends.
 pub async fn run(client: crate::net::Client) -> Result<(), String> {
-    use futures::StreamExt;
+    use futures::{FutureExt, StreamExt};
     crossterm::terminal::enable_raw_mode().map_err(|err| err.to_string())?;
     let _guard = Guard;
     crossterm::execute!(
@@ -486,8 +502,10 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
     let mut ids = None;
     let mut cache = crate::net::Events::new();
     let mut viewport = None;
+    let mut completion = None;
     loop {
         if screen.chat != selected {
+            completion = None;
             selected = screen.chat.clone();
             ids = match &selected {
                 Some(mind) => Some(client.watch(&crate::net::event_ids(mind)).await?),
@@ -528,6 +546,14 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             .draw(|frame| screen.draw(frame))
             .map_err(|err| err.to_string())?;
         let action = tokio::select! {
+            (word, result) = async { completion.as_mut().expect("enabled").await }, if completion.is_some() => {
+                completion = None;
+                match result {
+                    Ok(value) => screen.offer(&value, word),
+                    Err(reason) => screen.failed(String::as_str(&reason)),
+                }
+                None
+            },
             value = sidebar.next() => {
                 match value {Some(Ok(tree)) => screen.sidebar(&tree), Some(Err(e))=>return Err(e), None=>return Err("sidebar subscription closed".into())}
                 None
@@ -548,9 +574,13 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                 None
             },
             key = keys.next() => match key {
-                Some(Ok(crossterm::event::Event::Key(key))) => screen.key(key),
+                Some(Ok(crossterm::event::Event::Key(key))) => {
+                    if key.kind != KeyEventKind::Release { completion = None; }
+                    screen.key(key)
+                },
                 Some(Ok(crossterm::event::Event::Paste(text))) if screen.mode == Mode::Chat => {
                     screen.candidates = None;
+                    completion = None;
                     screen.draft.paste(&text);
                     None
                 },
@@ -562,10 +592,14 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
         match action {
             Some(Action::Quit) => return Ok(()),
             Some(Action::Complete(form, index, word)) => {
-                match client.completions(&clave_lang::print(&form), index).await {
-                    Ok(value) => screen.offer(&value, word),
-                    Err(reason) => screen.failed(&reason),
-                }
+                let link = &client;
+                completion = Some(
+                    async move {
+                        let result = link.completions(&clave_lang::print(&form), index).await;
+                        (word, result)
+                    }
+                    .boxed_local(),
+                );
             }
             Some(Action::Submit) if !screen.draft.text.trim().is_empty() => {
                 submit(&mut screen, &client).await
@@ -649,6 +683,39 @@ mod tests {
                 .content
                 .iter()
                 .any(|cell| cell.symbol() == "│" && cell.fg == ratatui::style::Color::Cyan)
+        );
+    }
+
+    // r[verify tui.messages]
+    // r[verify tui.event-cache]
+    #[test]
+    fn viewport_clips_wrapped_entries_and_reserves_unloaded_rows() {
+        let mut screen = Screen::default();
+        screen.open("mind");
+        screen.order = ["old", "pending", "tail"].map(str::to_owned).into();
+        for (id, text) in [("old", "old"), ("tail", "abcdefghij")] {
+            screen.rows.insert(
+                ("mind".into(), id.into()),
+                messages::Row::new(style::color("cyan"), text),
+            );
+        }
+        let view = |screen: &Screen, width| {
+            screen
+                .viewport(width, 2)
+                .into_iter()
+                .map(|(id, range)| (id.clone(), range))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(view(&screen, 4), [("tail".into(), 2..4)]);
+        screen.scroll = 3;
+        assert_eq!(
+            view(&screen, 4),
+            [("tail".into(), 0..1), ("pending".into(), 0..1)]
+        );
+        screen.scroll = 0;
+        assert_eq!(
+            view(&screen, 12),
+            [("tail".into(), 0..1), ("pending".into(), 0..1)]
         );
     }
 

@@ -28,7 +28,7 @@ r[tui.inline-submit]
 On submission, inline expressions evaluate in order. String results contribute their contents, other values their printed form. A fault leaves the draft available and sends no message.
 
 r[tui.inline-completion]
-The read-only tui/inline-sexp-helper-completions takes the expression as data and a zero-based depth-first symbol index. Candidates retain helper order, optional descriptions and support for bare symbols or strings. Accepting one inserts it without evaluating the form.
+tui/inline-sexp-helper-completions reads the expression as data and its zero-based depth-first symbol index. Suggestions keep helper order, optional descriptions and bare symbols or strings. Typing continues during lookup. Acceptance inserts a current suggestion without evaluating it.
 
 r[tui.multiline]
 The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
