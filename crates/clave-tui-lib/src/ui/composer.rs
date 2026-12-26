@@ -17,8 +17,73 @@ pub enum Edit {
     Ignored,
 }
 
+// r[impl tui.multiline]
+pub(super) struct DraftLines<'a> {
+    pub rows: Vec<&'a str>,
+    pub cursor_row: usize,
+    pub cursor_column: u16,
+}
+
+// r[impl tui.multiline]
+impl DraftLines<'_> {
+    // r[impl tui.multiline]
+    pub fn height(&self, available: u16) -> u16 {
+        (self.rows.len().saturating_add(2)).min(usize::from(available)) as u16
+    }
+}
+
 // r[impl tui.composer]
 impl Draft {
+    // r[impl tui.multiline]
+    pub(super) fn lines(&self, inner_width: u16) -> DraftLines<'_> {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+        let width = usize::from(inner_width.max(1));
+        let mut rows = Vec::new();
+        let mut start = 0;
+        let mut column = 0;
+        let mut cursor = (0, 0);
+        for (i, g) in self.text.grapheme_indices(true) {
+            let cells = g.width();
+            if g != "\n" && column > 0 && column + cells > width {
+                rows.push(&self.text[start..i]);
+                start = i;
+                column = 0;
+            }
+            if (i..i + g.len()).contains(&self.cursor) {
+                cursor = (rows.len(), column.min(width - 1) as u16);
+            }
+            if g == "\n" {
+                rows.push(&self.text[start..i]);
+                start = i + 1;
+                column = 0;
+            } else {
+                column += cells;
+            }
+        }
+        rows.push(&self.text[start..]);
+        if self.cursor == self.text.len() {
+            if column >= width {
+                rows.push("");
+                column = 0;
+            }
+            cursor = (rows.len() - 1, column as u16);
+        }
+        DraftLines {
+            rows,
+            cursor_row: cursor.0,
+            cursor_column: cursor.1,
+        }
+    }
+
+    // r[impl tui.multiline]
+    pub(super) fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = super::style::sanitize(&text);
+        self.text.insert_str(self.cursor, &text);
+        self.cursor += text.len();
+    }
+
     // r[impl tui.composer]
     pub fn clear(&mut self) {
         self.text.clear();
@@ -31,6 +96,10 @@ impl Draft {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
+            KeyCode::Enter if alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
+                self.text.insert(self.cursor, '\n');
+                self.cursor += 1;
+            }
             KeyCode::Enter => return Edit::Submit,
             KeyCode::Char('a') if control => self.cursor = 0,
             KeyCode::Char('e') if control => self.cursor = self.text.len(),

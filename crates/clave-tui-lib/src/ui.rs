@@ -225,7 +225,7 @@ impl Screen {
                 self.tree.toggle();
                 return None;
             }
-            KeyCode::Enter if self.candidates.is_some() => {
+            KeyCode::Enter if key.modifiers.is_empty() && self.candidates.is_some() => {
                 self.accept();
                 return None;
             }
@@ -278,12 +278,14 @@ impl Screen {
             .split(frame.area());
         self.draw_sidebar(frame, columns[0]);
         let status = u16::from(!self.status.is_empty());
+        let draft = self.draft.lines(columns[1].width.saturating_sub(2));
+        let composer_height = draft.height(columns[1].height.saturating_sub(1 + status));
         let rows = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(1),
                 Constraint::Length(status),
-                Constraint::Length(3),
+                Constraint::Length(composer_height),
             ])
             .split(columns[1]);
         self.draw_chat(frame, rows[0]);
@@ -296,7 +298,7 @@ impl Screen {
                 rows[1],
             );
         }
-        self.draw_composer(frame, rows[2]);
+        self.draw_composer(frame, rows[2], &draft);
     }
 
     // r[impl tui.sidebar]
@@ -353,7 +355,7 @@ impl Screen {
 
     // r[impl tui.composer]
     // r[impl tui.inline-editor]
-    fn draw_composer(&self, frame: &mut Frame, area: Rect) {
+    fn draw_composer(&self, frame: &mut Frame, area: Rect, draft: &composer::DraftLines) {
         if let Some(candidates) = &self.candidates {
             let height = (candidates.items.len() as u16).min(area.y.min(6));
             if height > 0 {
@@ -385,30 +387,29 @@ impl Screen {
                 frame.render_widget(Paragraph::new(lines), window);
             }
         }
-        let available = usize::from(area.width.saturating_sub(2));
-        let mut start = self.draft.cursor;
-        let mut cursor_width = 0u16;
-        for (i, ch) in self.draft.text[..self.draft.cursor].char_indices().rev() {
-            let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
-            if usize::from(cursor_width + width) >= available {
-                break;
-            }
-            cursor_width += width;
-            start = i;
-        }
+        let height = usize::from(area.height.saturating_sub(2));
+        let first = (draft.cursor_row + 1).saturating_sub(height);
+        let visible: Vec<_> = draft
+            .rows
+            .iter()
+            .skip(first)
+            .take(height)
+            .map(|s| Line::raw(*s))
+            .collect();
         frame.render_widget(
-            Paragraph::new(&self.draft.text[start..]).block(
+            Paragraph::new(visible).block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" Message · Enter to send "),
+                    .title(" Message · Enter to send · Alt-Enter for newline "),
             ),
             area,
         );
-        let column = cursor_width;
-        frame.set_cursor_position((
-            area.x + 1 + column.min(area.width.saturating_sub(2)),
-            area.y + 1,
-        ));
+        if height > 0 && area.width > 2 {
+            frame.set_cursor_position((
+                area.x + 1 + draft.cursor_column,
+                area.y + 1 + (draft.cursor_row - first) as u16,
+            ));
+        }
     }
 }
 
@@ -428,6 +429,7 @@ impl Drop for Guard {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = crossterm::execute!(
             std::io::stdout(),
+            crossterm::event::DisableBracketedPaste,
             crossterm::terminal::LeaveAlternateScreen,
             crossterm::cursor::Show
         );
@@ -441,8 +443,12 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
     use futures::StreamExt;
     crossterm::terminal::enable_raw_mode().map_err(|err| err.to_string())?;
     let _guard = Guard;
-    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
-        .map_err(|err| err.to_string())?;
+    crossterm::execute!(
+        std::io::stdout(),
+        crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste
+    )
+    .map_err(|err| err.to_string())?;
     let mut terminal =
         ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
             .map_err(|err| err.to_string())?;
@@ -463,7 +469,12 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
         }
         let size = terminal.size().map_err(|e| e.to_string())?;
         let width = usize::from(chat_width(size.width));
-        let height = usize::from(size.height.saturating_sub(3).max(1));
+        let status = u16::from(!screen.status.is_empty());
+        let composer_height = screen
+            .draft
+            .lines((width as u16).saturating_sub(2))
+            .height(size.height.saturating_sub(1 + status));
+        let height = usize::from(size.height.saturating_sub(status + composer_height).max(1));
         if screen.scroll > 0 {
             let available: usize = screen
                 .order
@@ -517,6 +528,11 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             key = keys.next() => match key {
                 Some(Ok(crossterm::event::Event::Key(key))) => screen.key(key),
+                Some(Ok(crossterm::event::Event::Paste(text))) => {
+                    screen.candidates = None;
+                    screen.draft.paste(&text);
+                    None
+                },
                 Some(Ok(_)) => None,
                 Some(Err(err)) => return Err(err.to_string()),
                 None => return Ok(()),
@@ -677,5 +693,56 @@ mod tests {
                 k.shutdown().await.unwrap();
             })
             .await;
+    }
+}
+
+// r[verify tui.multiline]
+#[cfg(test)]
+mod multiline_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    // r[verify tui.multiline]
+    #[test]
+    fn pasted_and_soft_wrapped_lines_keep_the_cursor_visible_in_a_short_terminal() {
+        let mut screen = Screen::default();
+        screen.draft.paste("界界a\r\nb\r\nc\nd\ne\n");
+        let layout = screen.draft.lines(4);
+        assert_eq!(layout.rows, ["界界", "a", "b", "c", "d", "e", ""]);
+        assert_eq!((layout.cursor_row, layout.cursor_column), (6, 0));
+        screen.draft.paste("last");
+        let mut terminal = Terminal::new(TestBackend::new(36, 6)).unwrap();
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(13, 4)].symbol(), "l");
+        screen.draft.cursor = 0;
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(13, 2)].symbol(), "界");
+    }
+
+    // r[verify tui.multiline]
+    #[test]
+    fn composing_two_lines_moves_the_border_up_and_keeps_the_draft_intact() {
+        let mut screen = Screen::default();
+        let mut terminal = Terminal::new(TestBackend::new(36, 8)).unwrap();
+        for c in "first".chars() {
+            screen.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        screen.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        for c in "second".chars() {
+            screen.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(screen.draft.text, "first\nsecond");
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(12, 4)].symbol(), "┌");
+        assert_eq!(buffer[(13, 5)].symbol(), "f");
+        assert_eq!(buffer[(13, 6)].symbol(), "s");
+        assert!(matches!(
+            screen.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::Submit)
+        ));
+        screen.sent();
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(12, 5)].symbol(), "┌");
     }
 }

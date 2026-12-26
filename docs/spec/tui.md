@@ -29,3 +29,6 @@ On submission, inline expressions evaluate in order. String results contribute t
 
 r[tui.inline-completion]
 The read-only tui/inline-sexp-helper-completions takes the expression as data and a zero-based depth-first symbol index. Candidates retain helper order, optional descriptions and support for bare symbols or strings. Accepting one inserts it without evaluating the form.
+
+r[tui.multiline]
+The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
