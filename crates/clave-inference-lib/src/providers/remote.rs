@@ -701,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn stream_deadline_tracks_inactivity_across_sse_heartbeats() {
         use tokio::{
-            io::{AsyncReadExt, AsyncWriteExt},
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
             net::TcpListener,
             time::sleep,
         };
@@ -711,8 +711,14 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0; 1024];
-                socket.read(&mut request).await.unwrap();
+                let mut headers = BufReader::new(&mut socket).lines();
+                while !headers
+                    .next_line()
+                    .await
+                    .unwrap()
+                    .expect("incomplete HTTP request")
+                    .is_empty()
+                {}
                 socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
                 if idle {
                     sleep(limit * 2).await;

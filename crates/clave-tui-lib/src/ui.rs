@@ -5,6 +5,8 @@ pub mod composer;
 pub mod inline;
 // r[impl tui.messages]
 pub mod messages;
+// r[impl tui.history-focus]
+mod normal;
 // r[impl tui.sidebar]
 pub mod sidebar;
 // r[impl tui.color]
@@ -44,6 +46,9 @@ pub struct Candidates {
 pub enum Action {
     Submit,
     Complete(Value, usize, std::ops::Range<usize>),
+    Halt,
+    Reorder(char),
+    Change(&'static str, String),
     Quit,
 }
 
@@ -52,6 +57,7 @@ pub enum Action {
 enum Mode {
     #[default]
     Chat,
+    Normal,
     Sidebar,
 }
 
@@ -65,10 +71,17 @@ pub struct Screen {
     pub draft: composer::Draft,
     pub candidates: Option<Candidates>,
     pub status: String,
+    status_error: bool,
     order: Vec<String>,
     /// Settled and live renderings keyed by mind and event ID, so returning to a chat repaints immediately.
     rows: HashMap<(String, String), messages::Row>,
     scroll: usize,
+    focus: Option<String>,
+    // The event and wrapped line at the bottom of a scrolled viewport.
+    anchor: Option<(String, usize)>,
+    geometry: (usize, usize),
+    prefix: Option<char>,
+    editing: Option<(String, composer::Draft)>,
 }
 
 // r[impl tui.messages]
@@ -109,40 +122,56 @@ impl Screen {
     // r[impl tui.sidebar]
     fn sidebar(&mut self, value: &Value) {
         self.tree.update(sidebar::read(value));
-        if self.chat.as_ref().is_none_or(|id| !self.tree.has_chat(id)) {
-            let first = self
+        if self.mode == Mode::Sidebar {
+            self.preview();
+        } else if self.chat.as_ref().is_none_or(|id| !self.tree.has_chat(id)) {
+            self.leave_chat();
+            if let Some(mind) = self
                 .tree
                 .rows()
                 .into_iter()
-                .find_map(|row| match row.selection {
-                    sidebar::Selection::Chat(mind) => Some(mind),
+                .find_map(|r| match r.selection {
+                    sidebar::Selection::Chat(id) => Some(id),
                     _ => None,
-                });
-            self.chat = None;
-            self.order.clear();
-            if let Some(mind) = first {
+                })
+            {
                 self.open(&mind);
             }
         }
     }
 
+    // r[impl tui.modes]
+    fn preview(&mut self) {
+        if let Some(id) = self.tree.chat().map(str::to_owned) {
+            self.open(&id);
+        } else {
+            self.leave_chat();
+        }
+    }
+
+    // r[impl tui.modes]
+    fn leave_chat(&mut self) {
+        self.finish_edit();
+        if let Some(previous) = self.chat.take() {
+            self.drafts
+                .insert(previous, std::mem::take(&mut self.draft));
+        }
+        self.order.clear();
+        self.focus = None;
+        self.anchor = None;
+        self.prefix = None;
+        self.scroll = 0;
+        self.candidates = None;
+    }
+
     // r[impl tui.sidebar]
-    /// Open a conversation. Switching chats discards the previous order but keeps settled renderings.
     pub fn open(&mut self, mind: &str) {
         if self.chat.as_deref() == Some(mind) {
             return;
         }
-        if let Some(previous) = self.chat.take()
-            && !self.draft.text.is_empty()
-        {
-            self.drafts
-                .insert(previous, std::mem::take(&mut self.draft));
-        }
+        self.leave_chat();
         self.draft = self.drafts.remove(mind).unwrap_or_default();
-        self.candidates = None;
         self.chat = Some(mind.to_owned());
-        self.order.clear();
-        self.scroll = 0;
         self.tree.select(mind);
     }
 
@@ -166,6 +195,7 @@ impl Screen {
     // r[impl tui.composer]
     /// r[tui.composer] and r[tui.inline-submit]: a failure keeps the draft exactly as it was.
     pub fn failed(&mut self, reason: &str) {
+        self.status_error = true;
         self.status = style::sanitize(reason);
     }
 
@@ -233,25 +263,22 @@ impl Screen {
             return Some(Action::Quit);
         }
         if key.code == KeyCode::Esc {
-            self.mode = Mode::Sidebar;
+            self.prefix = None;
+            if key.kind == KeyEventKind::Repeat {
+                return None;
+            }
+            if self.mode != Mode::Chat {
+                return self.chat.as_ref().map(|_| Action::Halt);
+            }
+            self.finish_edit();
+            self.mode = Mode::Normal;
             self.candidates = None;
+            self.ensure_focus();
+            self.remember_bottom();
             return None;
         }
-        if self.mode == Mode::Sidebar {
-            if key.modifiers.is_empty() {
-                match key.code {
-                    KeyCode::Char('i') => self.mode = Mode::Chat,
-                    KeyCode::Char('j') | KeyCode::Down => self.tree.step(1),
-                    KeyCode::Char('k') | KeyCode::Up => self.tree.step(-1),
-                    KeyCode::Char('h') | KeyCode::Left => self.tree.horizontal(false),
-                    KeyCode::Char('l') | KeyCode::Right => self.tree.horizontal(true),
-                    _ => return None,
-                }
-                if let Some(mind) = self.tree.chat().map(str::to_owned) {
-                    self.open(&mind);
-                }
-            }
-            return None;
+        if self.mode != Mode::Chat {
+            return self.normal_key(key);
         }
         match key.code {
             KeyCode::Tab | KeyCode::BackTab if self.candidates.is_some() => {
@@ -268,11 +295,11 @@ impl Screen {
                 return None;
             }
             KeyCode::PageUp => {
-                self.scroll = (self.scroll + 5).min(self.order.len().saturating_mul(64));
+                self.scroll_lines(self.geometry.1.max(1) as isize);
                 return None;
             }
             KeyCode::PageDown => {
-                self.scroll = self.scroll.saturating_sub(5);
+                self.scroll_lines(-(self.geometry.1.max(1) as isize));
                 return None;
             }
             _ => (),
@@ -281,6 +308,9 @@ impl Screen {
             composer::Edit::Submit => Some(Action::Submit),
             composer::Edit::Changed => {
                 self.candidates = None;
+                if self.editing.is_some() {
+                    return None;
+                }
                 let completion = inline::completion(&self.draft.text, self.draft.cursor)?;
                 Some(Action::Complete(
                     completion.form,
@@ -295,6 +325,12 @@ impl Screen {
     // r[impl tui.messages]
     // r[impl tui.color]
     pub fn draw(&self, frame: &mut Frame) {
+        let [body, footer] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(frame.area());
+        frame.render_widget(
+            Paragraph::new(self.keybar()).style(Style::default().add_modifier(Modifier::REVERSED)),
+            footer,
+        );
         let columns = Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
@@ -306,7 +342,7 @@ impl Screen {
                 ),
                 Constraint::Min(1),
             ])
-            .split(frame.area());
+            .split(body);
         self.draw_sidebar(frame, columns[0]);
         let status = u16::from(!self.status.is_empty());
         let draft = self.draft.lines(columns[1].width.saturating_sub(2));
@@ -324,7 +360,11 @@ impl Screen {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     self.status.clone(),
-                    Style::default().fg(style::color("red")),
+                    if self.status_error {
+                        Style::default().fg(style::color("red"))
+                    } else {
+                        Style::default()
+                    },
                 ))),
                 rows[1],
             );
@@ -372,6 +412,15 @@ impl Screen {
     // r[impl tui.messages]
     fn draw_chat(&self, frame: &mut Frame, area: Rect) {
         let Some(mind) = &self.chat else {
+            if let Some(sidebar::Selection::Group(key)) = self.tree.selected() {
+                let rows: Vec<_> = self
+                    .tree
+                    .group_preview(key)
+                    .into_iter()
+                    .map(style::sanitize)
+                    .collect();
+                frame.render_widget(Paragraph::new(rows.join("\n")), area);
+            }
             return;
         };
         let width = usize::from(area.width);
@@ -382,12 +431,14 @@ impl Screen {
             .rev()
         {
             if let Some(row) = self.rows.get(&(mind.clone(), id.clone())) {
-                visible.extend(
-                    row.layout(width)[range]
-                        .iter()
-                        .cloned()
-                        .map(|r| row.line(r)),
-                );
+                visible.extend(row.layout(width)[range].iter().cloned().map(|r| {
+                    let line = row.line(r);
+                    if self.mode == Mode::Normal && self.focus.as_ref() == Some(id) {
+                        line.style(Style::default().add_modifier(Modifier::REVERSED))
+                    } else {
+                        line
+                    }
+                }));
             } else {
                 visible.push(Line::default());
             }
@@ -439,12 +490,7 @@ impl Screen {
             .map(|s| Line::raw(*s))
             .collect();
         frame.render_widget(
-            Paragraph::new(visible).block(Block::default().borders(Borders::ALL).title(
-                match self.mode {
-                    Mode::Chat => " Chat · Esc sidebar · Enter send · Alt-Enter newline ",
-                    Mode::Sidebar => " Sidebar · hjkl navigate · i chat ",
-                },
-            )),
+            Paragraph::new(visible).block(Block::default().borders(Borders::ALL)),
             area,
         );
         if self.mode == Mode::Chat && height > 0 && area.width > 2 {
@@ -472,6 +518,7 @@ impl Drop for Guard {
         let _ = crossterm::terminal::disable_raw_mode();
         let _ = crossterm::execute!(
             std::io::stdout(),
+            crossterm::event::DisableMouseCapture,
             crossterm::event::DisableBracketedPaste,
             crossterm::terminal::LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -489,6 +536,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
     crossterm::execute!(
         std::io::stdout(),
         crossterm::terminal::EnterAlternateScreen,
+        crossterm::event::EnableMouseCapture,
         crossterm::event::EnableBracketedPaste
     )
     .map_err(|err| err.to_string())?;
@@ -518,22 +566,14 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
         let composer_height = screen
             .draft
             .lines((width as u16).saturating_sub(2))
-            .height(size.height.saturating_sub(1 + status));
-        let height = usize::from(size.height.saturating_sub(status + composer_height).max(1));
-        if screen.scroll > 0 {
-            let available: usize = screen
-                .order
-                .iter()
-                .map(|id| {
-                    screen
-                        .chat
-                        .as_ref()
-                        .and_then(|mind| screen.rows.get(&(mind.clone(), id.clone())))
-                        .map_or(1, |row| row.height(width))
-                })
-                .sum();
-            screen.scroll = screen.scroll.min(available.saturating_sub(height));
-        }
+            .height(size.height.saturating_sub(2 + status));
+        let height = usize::from(
+            size.height
+                .saturating_sub(1 + status + composer_height)
+                .max(1),
+        );
+        screen.geometry = (width, height);
+        screen.sync_scroll();
         let wanted = screen.visible_ids(width, height);
         let view = (screen.chat.clone(), wanted);
         if viewport.as_ref() != Some(&view) {
@@ -560,7 +600,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             value = async {ids.as_mut().expect("enabled").next().await}, if ids.is_some() => {
                 match value {
-                    Some(Ok(value)) => screen.order=messages::event_ids(&value),
+                    Some(Ok(value)) => screen.update_order(messages::event_ids(&value)),
                     Some(Err(e))=>{screen.failed(&e);ids=None;},
                     None=>{screen.failed("event subscription closed");ids=None;},
                 }
@@ -568,7 +608,10 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             value = cache.changed(), if cache.watching()>0 => {
                 if let Some((key,result))=value {match result {
-                    Ok(p)=>{screen.rows.insert(key,messages::Row::with_format(style::color(&p.color), &p.text, p.format));},
+                    Ok(p)=>{
+                        screen.rows.insert(key,messages::Row::with_format(style::color(&p.color), &p.text, p.format));
+                        if screen.mode == Mode::Normal { screen.ensure_focus(); }
+                    },
                     Err(e)=>screen.failed(&e),
                 }}
                 None
@@ -584,6 +627,16 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                     screen.draft.paste(&text);
                     None
                 },
+                Some(Ok(crossterm::event::Event::Mouse(mouse))) if screen.mode != Mode::Sidebar
+                    && usize::from(mouse.column) >= usize::from(size.width).saturating_sub(width) => {
+                    use crossterm::event::MouseEventKind::*;
+                    match mouse.kind {
+                        ScrollUp => screen.scroll_lines(3),
+                        ScrollDown => screen.scroll_lines(-3),
+                        _ => (),
+                    }
+                    None
+                }
                 Some(Ok(_)) => None,
                 Some(Err(err)) => return Err(err.to_string()),
                 None => return Ok(()),
@@ -601,6 +654,30 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                     .boxed_local(),
                 );
             }
+            Some(Action::Halt) => {
+                if let Some(mind) = &screen.chat {
+                    let form = format!("(tui/halt {})", crate::net::string(mind));
+                    match client.run(&form).await {
+                        Ok(_) => {
+                            screen.status_error = false;
+                            screen.status = "Halt requested".into();
+                        }
+                        Err(e) => screen.failed(&e),
+                    }
+                }
+            }
+            Some(Action::Reorder(direction)) => {
+                if let Some(form) = screen.tree.reorder_form(direction)
+                    && let Err(e) = client.run(&form).await
+                {
+                    screen.failed(&e);
+                }
+            }
+            Some(Action::Change(kind, id)) => screen.change(&client, kind, &id).await,
+            Some(Action::Submit) if screen.editing.is_some() => {
+                let id = screen.editing.as_ref().unwrap().0.clone();
+                screen.change(&client, "edit", &id).await;
+            }
             Some(Action::Submit) if !screen.draft.text.trim().is_empty() => {
                 submit(&mut screen, &client).await
             }
@@ -615,6 +692,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
 ///
 /// r[tui.inline-submit]: a fault stops there, leaves the draft available and sends nothing, so an expression
 /// after the fault is never evaluated.
+// r[impl tui.inline-context]
 async fn submit(screen: &mut Screen, link: &crate::net::Client) {
     let Some(mind) = screen.chat.clone() else {
         screen.failed("no conversation is open");
@@ -626,7 +704,16 @@ async fn submit(screen: &mut Screen, link: &crate::net::Client) {
     };
     let mut results = Vec::with_capacity(sources.len());
     for source in &sources {
-        match link.run(source).await {
+        let form = match clave_lang::read(source) {
+            Ok(value) => value,
+            Err(error) => return screen.failed(&error.to_string()),
+        };
+        let context = format!(
+            "(tui/with-context {{mind {}}} {})",
+            crate::net::string(&mind),
+            clave_lang::print(&form)
+        );
+        match link.run(&context).await {
             Ok(value) => results.push(inline::contribution(&value)),
             Err(reason) => return screen.failed(&reason),
         }
@@ -777,12 +864,12 @@ mod tests {
                     .unwrap();
                 let mut s = Screen::default();
                 s.open("aaaaaaaa");
-                s.draft.text = "before ((+ 10 12)) after".into();
+                s.draft.text = "before ((+ 10 12)) after ((string-append tui/current-mind))".into();
                 submit(&mut s, &client).await;
                 assert!(s.draft.text.is_empty(), "{}", s.status);
                 let history = r#"(get (get minds "aaaaaaaa") 'transcript)"#;
                 let saved = client.query(history).await.unwrap();
-                assert!(clave_lang::print(&saved).contains("before 22 after"));
+                assert!(clave_lang::print(&saved).contains("before 22 after aaaaaaaa"));
                 s.draft.text = "keep ((get {} 'missing))".into();
                 submit(&mut s, &client).await;
                 assert_eq!(s.draft.text, "keep ((get {} 'missing))");
@@ -810,7 +897,7 @@ mod multiline_tests {
         screen.draft.paste("last");
         let mut terminal = Terminal::new(TestBackend::new(36, 6)).unwrap();
         terminal.draw(|f| screen.draw(f)).unwrap();
-        assert_eq!(terminal.backend().buffer()[(13, 4)].symbol(), "l");
+        assert_eq!(terminal.backend().buffer()[(13, 3)].symbol(), "l");
         screen.draft.cursor = 0;
         terminal.draw(|f| screen.draw(f)).unwrap();
         assert_eq!(terminal.backend().buffer()[(13, 2)].symbol(), "界");
@@ -831,16 +918,16 @@ mod multiline_tests {
         assert_eq!(screen.draft.text, "first\nsecond");
         terminal.draw(|f| screen.draw(f)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(12, 4)].symbol(), "┌");
-        assert_eq!(buffer[(13, 5)].symbol(), "f");
-        assert_eq!(buffer[(13, 6)].symbol(), "s");
+        assert_eq!(buffer[(12, 3)].symbol(), "┌");
+        assert_eq!(buffer[(13, 4)].symbol(), "f");
+        assert_eq!(buffer[(13, 5)].symbol(), "s");
         assert!(matches!(
             screen.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
             Some(Action::Submit)
         ));
         screen.sent();
         terminal.draw(|f| screen.draw(f)).unwrap();
-        assert_eq!(terminal.backend().buffer()[(12, 5)].symbol(), "┌");
+        assert_eq!(terminal.backend().buffer()[(12, 4)].symbol(), "┌");
     }
 }
 
@@ -860,7 +947,8 @@ fn modal_tree_navigation_preserves_chat_drafts_and_routes_literal_input() {
         press(&mut s, Char(c));
     }
     press(&mut s, Esc);
-    assert!(press(&mut s, Enter).is_none());
+    assert!(matches!(press(&mut s, Esc), Some(Action::Halt)));
+    press(&mut s, Tab);
     press(&mut s, Char('h'));
     assert_eq!(
         s.tree.selected(),
@@ -877,6 +965,7 @@ fn modal_tree_navigation_preserves_chat_drafts_and_routes_literal_input() {
     press(&mut s, Char('i'));
     assert_eq!(s.draft.text, "i");
     press(&mut s, Esc);
+    press(&mut s, Tab);
     press(&mut s, Char('k'));
     press(&mut s, Char('k'));
     assert_eq!(s.draft.text, "hjkl");

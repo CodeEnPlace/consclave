@@ -21,18 +21,46 @@ pub(crate) fn tail_form(mind: &str) -> String {
     format!("(get (last {} '(\"\")) 0)", entries(mind))
 }
 
-/// r[minds.scheduler] reads the transcript on attachment and whenever its last entry ID changes.
+// r[impl tui.history-replay]
+pub(super) struct History {
+    pub entries: Vector<Value>,
+    pub branch: Value,
+    pub halt: Value,
+    pub tail: Value,
+    pub startup: Value,
+}
+
 // r[impl minds.scheduler]
-pub(crate) async fn transcript(
-    connection: &Connection,
-    mind: &str,
-) -> Result<Vector<Value>, String> {
-    match query(connection, &entries(mind)).await? {
-        Value::List(entries) => Ok(entries),
-        // An absent transcript is a setup bug: setup captures the prompts and writes the startup entry
-        // before run_mind is called. Faulting is better than seeding one behind setup's back.
-        other => Err(format!("mind {mind} has no transcript ({})", print(&other))),
-    }
+// r[impl tui.history-replay]
+pub(super) async fn transcript(connection: &Connection, mind: &str) -> Result<History, String> {
+    let record = record(mind);
+    let form = format!(
+        "(list (get {record} 'forked-from false) (get {record} 'fork-tail false)
+        (get {record} 'fork-startup false) (get {record} 'halt false) {})",
+        entries(mind)
+    );
+    let Value::List(mut fields) = query(connection, &form).await? else {
+        return Err("invalid mind history".into());
+    };
+    let Some(Value::List(entries)) = fields.pop_back() else {
+        return Err(format!("mind {mind} has no transcript"));
+    };
+    Ok(History {
+        entries,
+        branch: fields[0].clone(),
+        tail: fields[1].clone(),
+        startup: fields[2].clone(),
+        halt: fields[3].clone(),
+    })
+}
+
+// r[impl tui.history-replay]
+pub(super) fn on_branch(mind: &str, branch: &Value, form: &str, stale: &str) -> String {
+    format!(
+        "(if (= (get {} 'forked-from false) '{}) {form} {stale})",
+        record(mind),
+        print(branch)
+    )
 }
 
 /// Write to the transcript, but only if `tail` is still the last entry's identifier.
@@ -48,10 +76,15 @@ pub(crate) async fn commit(
     connection: &Connection,
     mind: &str,
     tail: &str,
+    branch: Option<&Value>,
     replacement: Option<&str>,
     appends: &[String],
 ) -> Result<bool, String> {
-    match mutate(connection, &commit_form(mind, tail, replacement, appends)).await? {
+    let mut form = commit_form(mind, tail, replacement, appends);
+    if let Some(branch) = branch {
+        form = on_branch(mind, branch, &form, "'stale");
+    }
+    match mutate(connection, &form).await? {
         Value::Symbol(s) if s == "ok" => Ok(true),
         Value::Symbol(s) if s == "stale" => Ok(false),
         other => Err(format!("unexpected transcript reply {}", print(&other))),
@@ -64,6 +97,7 @@ pub(crate) async fn claim_tool(
     mind: &str,
     index: usize,
     id: &str,
+    history: &History,
 ) -> Result<bool, String> {
     let list = entries(mind);
     let item = format!("(get {list} {index})");
@@ -71,12 +105,19 @@ pub(crate) async fn claim_tool(
     let claim =
         format!("(assoc {list} {index} (assoc {item} 3 (assoc {fields} 'status 'running)))");
     let form = format!(
-        "(if (= (list (first {item}) (get {fields} 'status)) '({} queued))
+        "(if (= (list (first {item}) (get {fields} 'status) {}) '({} queued {}))
         (begin (let minds (assoc minds \"{mind}\" (assoc {} 'transcript {claim}))) true) false)",
+        super::halt_form(mind),
         print(&Value::String(id.into())),
+        print(&history.halt),
         record(mind)
     );
-    Ok(mutate(connection, &form).await? == Value::sym("true"))
+    Ok(mutate(
+        connection,
+        &on_branch(mind, &history.branch, &form, "false"),
+    )
+    .await?
+        == Value::sym("true"))
 }
 
 // r[impl minds.stream-volatile]
@@ -84,6 +125,7 @@ pub(crate) async fn open(
     connection: &Connection,
     mind: &str,
     tail: &str,
+    branch: &Value,
     index: usize,
     entry: &str,
 ) -> Result<bool, String> {
@@ -93,9 +135,11 @@ pub(crate) async fn open(
         entries(mind)
     );
     let form = format!(
-        "(if (= {} {}) (begin (let minds (assoc minds \"{mind}\" {next})) true) false)",
+        "(if (= (list {} (get {} 'forked-from false)) (list {} '{})) (begin (let minds (assoc minds \"{mind}\" {next})) true) false)",
         tail_form(mind),
-        print(&Value::String(tail.into()))
+        record(mind),
+        print(&Value::String(tail.into())),
+        print(branch)
     );
     Ok(mutate(connection, &form).await? == Value::sym("true"))
 }
@@ -106,10 +150,20 @@ pub(crate) async fn complete(
     mind: &str,
     index: usize,
     stream_id: &str,
+    branch: Option<&Value>,
     settled: &str,
     following: &[String],
 ) -> Result<(), String> {
-    if commit(connection, mind, stream_id, Some(settled), following).await? {
+    if commit(
+        connection,
+        mind,
+        stream_id,
+        branch,
+        Some(settled),
+        following,
+    )
+    .await?
+    {
         return Ok(());
     }
     // Input arrived during inference. Keep this response with the input that started it.
@@ -117,7 +171,15 @@ pub(crate) async fn complete(
         let list = entries(mind);
         let cleaned = format!("(assoc {list} {index} {settled})");
         let projected = format!("(list (first (get {list} {index})) {cleaned})");
-        let Value::List(pair) = query(connection, &projected).await? else {
+        let projected = branch.map_or_else(
+            || projected.clone(),
+            |b| on_branch(mind, b, &projected, "false"),
+        );
+        let result = query(connection, &projected).await?;
+        if result == Value::sym("false") {
+            return Ok(());
+        }
+        let Value::List(pair) = result else {
             return Err("invalid transcript".into());
         };
         if pair.front() != Some(&Value::String(stream_id.to_owned())) {

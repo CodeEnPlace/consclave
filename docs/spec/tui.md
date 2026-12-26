@@ -34,10 +34,31 @@ r[tui.multiline]
 The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
 
 r[tui.modes]
-Chat starts in edit mode. Esc focuses the sidebar and dismisses completion. There j/k select the next/previous row, h folds a group or selects its parent, and l opens a group or selects its first child. Pressing i resumes chat. Each conversation keeps its draft.
+Chat opens in Insert mode. Esc returns to Normal chat focus. In Normal mode Tab switches panes and Esc halts the selected mind. Selecting a chat previews it. Enter or i focuses its composer. A bottom bar shows the mode and available keys.
+
+r[tui.history-focus]
+In Normal chat mode j/k focus the next/previous visible event. Focus follows its event ID as new events arrive. Wheel scrolling and PageUp/PageDown reveal wrapped history. Scrolling to the end resumes following new messages.
+
+r[tui.history-edit]
+cc edits a user or assistant statement and dd deletes one. dG removes the focused event through the tail. An edit preserves later events and gives changed text a new event ID. A failed change leaves history intact.
+
+r[tui.history-fork]
+Every successful history edit or deletion saves the prior transcript outside the sidebar with the transcript's write permissions. The mind's forked-from pointer identifies that backup. Each backup retains the preceding pointer. Backup and mutation commit together.
+
+r[tui.history-replay]
+Editing history leaves retained entries available as context. Historical calls never execute again. A cut may leave an unmatched call or an empty transcript. The next user statement starts from the retained history and the mind’s original prompts.
+
+r[tui.tree-order]
+In the sidebar j/k select rows and h/l move to the parent or into a group. J/K reorder siblings. H outdents and L indents into the previous group. Other clients observe the saved order.
+
+r[tui.inline-context]
+Every submitted inline form passes through the kernel macro tui/with-context with the selected mind ID. The TUI seeds its unlocked default only when absent. It substitutes free tui/current-mind references, respects quotation and shadowing, and preserves caller scope.
 
 r[tui.word-edit]
 In chat, Alt-Left and Alt-Right move by word. Alt-Backspace deletes back to the previous word boundary. Alt-Up and Alt-Down move to the start and end of the draft.
 
 r[tui.inference-events]
 Thinking text is labeled separately from the answer. A model change shows the configured provider, model and thinking level in transcript order.
+
+r[tui.hand-output]
+A finished shell call shows its source and decoded output. Its bar is green for exit code zero and red otherwise. Up to five output lines appear in full. Longer output shows the first two lines, a literal `...` line, and the final two lines.

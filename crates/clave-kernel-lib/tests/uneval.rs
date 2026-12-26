@@ -9,6 +9,7 @@ use proptest::{
     test_runner::{Config, TestRunner},
 };
 
+// r[verify eval.uneval]
 fn form() -> impl Strategy<Value = Value> {
     prop_oneof![
         any::<i16>().prop_map(|n| Value::num(n.into())),
@@ -21,6 +22,7 @@ fn form() -> impl Strategy<Value = Value> {
     })
 }
 
+// r[verify eval.uneval]
 fn function() -> impl Strategy<Value = Value> {
     (
         any::<bool>(),

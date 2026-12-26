@@ -41,10 +41,12 @@ pub fn event_ids(value: &Value) -> Vec<String> {
 
 // r[impl tui.color]
 impl Row {
+    // r[impl tui.color]
     pub fn new(color: Color, text: &str) -> Self {
         Self::with_format(color, text, TextFormat::Plain)
     }
 
+    // r[impl tui.color]
     pub fn with_format(color: Color, text: &str, format: TextFormat) -> Self {
         let text = style::sanitize(text);
         let highlights = match format {
@@ -59,6 +61,7 @@ impl Row {
         }
     }
 
+    // r[impl tui.color]
     fn markdown_highlights(text: &str) -> Vec<(Range<usize>, Color)> {
         let mut highlights = Vec::new();
         let mut colors = vec![Color::Reset];
@@ -125,6 +128,7 @@ impl Row {
         Ref::map(self.layout.borrow(), |(_, ranges)| ranges.as_slice())
     }
 
+    // r[impl tui.event-cache]
     pub fn height(&self, width: usize) -> usize {
         self.layout(width).len()
     }
@@ -167,6 +171,7 @@ pub fn lines<'a>(order: impl IntoIterator<Item = &'a Row>, width: usize) -> Vec<
     lines
 }
 
+// r[verify tui.color]
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,6 +6,7 @@ use iroh::{Endpoint, endpoint::presets};
 
 // r[verify eval.list-traversal]
 // r[verify primitive.text]
+// r[verify primitive.string-lines]
 // r[verify primitive.binding-names]
 #[tokio::test(flavor = "current_thread")]
 async fn plain_queries_can_select_and_format_long_collections() {
@@ -26,6 +27,8 @@ async fn plain_queries_can_select_and_format_long_collections() {
             ("(string-append (symbol->string (type-of '{})) \" / \" (symbol->string 'λ))", "\"map / λ\""),
             ("(concat '(one) '() '(two three))", "(one two three)"),
             ("(get '(one two) 8 'missing)", "missing"),
+            (r#"(string-lines "a\r\n\n猫\n")"#, r#"("a" "" "猫")"#),
+            (r#"(string-lines "")"#, "()"),
             ("(string-append)", "\"\""),
         ] {
             assert_eq!(wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(), expected.as_bytes(), "{form}");

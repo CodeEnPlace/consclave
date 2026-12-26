@@ -137,6 +137,35 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
         .await;
 }
 
+// r[verify tui.hand-output]
+#[tokio::test(flavor = "current_thread")]
+async fn shell_results_use_exit_status_and_preview_decoded_lines() {
+    LocalSet::new().run_until(async {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path()).await.unwrap();
+        let client = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+        lisp::install(&conn).await.unwrap();
+        let helper = b"(find (fn (name) (= name 'tui/truncate-lines)) (clave/binding-names) false)";
+        assert_eq!(wire::once(&conn, Op::Query, helper).await.unwrap(), b"false");
+        for (code, output, color, expected) in [
+            (0, "one\ntwo\nthree\nfour\nfive\n", "green", "ls\none\ntwo\nthree\nfour\nfive"),
+            (1, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n", "red", "ls\none\ntwo\n...\nfive\nsix"),
+            (124, "timeout", "red", "ls\ntimeout"),
+            (0, "", "green", "ls"),
+            (0, "one\n\n3\n4\n\n六", "green", "ls\none\n\n...\n\n六"),
+        ] {
+            let string = |text: &str| clave_lang::print(&clave_lang::Value::String(text.into()));
+            let result = string(&format!("{{exit-code {code} output {}}}", string(output)));
+            let fixture = format!(r#"(begin (let minds {{"aaaaaaaa" {{transcript (("call" 0 tool_call {{source "ls"}}) ("result" 1 tool_result {{call_id "call" status ok output {result}}}))}}}}) true)"#);
+            wire::once(&conn, Op::Eval, fixture.as_bytes()).await.unwrap();
+            let row = wire::once(&conn, Op::Query, br#"(tui/render-event "aaaaaaaa" "call")"#).await.unwrap();
+            assert_eq!(String::from_utf8(row).unwrap(), format!("(final {color} {})", string(expected)));
+        }
+        kernel.shutdown().await.unwrap();
+    }).await;
+}
+
 // r[verify tui.tool-renderer]
 #[tokio::test(flavor = "current_thread")]
 async fn an_active_stream_renders_the_provisional_text_its_external_invocation_publishes() {

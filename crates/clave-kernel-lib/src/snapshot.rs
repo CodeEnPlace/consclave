@@ -28,6 +28,7 @@ fn function_form(
 // r[impl eval.uneval]
 pub(crate) fn uneval(value: &Value) -> Result<Value, clave_lang::Error> {
     // A shared closure graph can expand exponentially when rendered as an editable tree.
+    // r[impl eval.uneval]
     fn visit(
         value: &Value,
         depth: usize,
@@ -513,6 +514,7 @@ mod tests {
 mod inspection {
     use super::*;
 
+    // r[verify eval.uneval]
     #[test]
     fn inspecting_pending_and_failed_calls_never_requests_a_sample() {
         let (updates, call, mut requests) = Call::channel();

@@ -1,5 +1,5 @@
 //! The chat tree: groups, chat leaves, and a selection that outlives updates.
-use clave_lang::Value;
+use clave_lang::{Value, print};
 use std::collections::HashSet;
 
 // r[impl tui.sidebar]
@@ -94,11 +94,24 @@ fn node(value: &Value) -> Option<Node> {
 // r[impl tui.sidebar]
 impl Tree {
     /// Replace the tree, keeping the selection on the same mind ID or group key.
+    ///
+    /// r[tui.tree-order] lets L put the selected row inside a group that is collapsed, and the move arrives
+    /// back here as an ordinary tree update. Being hidden is not the same as being gone, so a selection the
+    /// tree still holds keeps the cursor and opens the groups it now sits under.
     // r[impl tui.sidebar]
     pub fn update(&mut self, roots: Vec<Node>) {
         self.roots = roots;
-        if self.selected.as_ref().is_none_or(|s| !self.contains(s)) {
-            self.selected = self.rows().first().map(|row| row.selection.clone());
+        let found = self
+            .selected
+            .clone()
+            .and_then(|selection| path(&self.roots, &selection));
+        match found {
+            Some(path) => {
+                for key in ancestors(&self.roots, &path) {
+                    self.collapsed.remove(&key);
+                }
+            }
+            None => self.selected = self.rows().first().map(|row| row.selection.clone()),
         }
     }
 
@@ -174,11 +187,6 @@ impl Tree {
         }
     }
 
-    // r[impl tui.sidebar]
-    fn contains(&self, selection: &Selection) -> bool {
-        self.rows().iter().any(|row| &row.selection == selection)
-    }
-
     /// Move the selection by whole visible rows.
     // r[impl tui.sidebar]
     pub fn step(&mut self, delta: isize) {
@@ -227,4 +235,150 @@ impl Tree {
             self.collapsed.insert(key);
         }
     }
+
+    /// What a selected group shows instead of a transcript: the labels of its direct children, in order.
+    ///
+    /// An unknown key is an empty preview rather than a fault: the drawn selection can name a group the
+    /// latest tree no longer has.
+    // r[impl tui.tree-order]
+    pub fn group_preview(&self, key: &str) -> Vec<&str> {
+        group(&self.roots, key)
+            .unwrap_or_default()
+            .iter()
+            .map(|node| match node {
+                Node::Group { label, .. } | Node::Chat { label, .. } => label.as_str(),
+            })
+            .collect()
+    }
+
+    /// The mutation that moves the selection: `J`/`K` among siblings, `H` out of the group, `L` into the
+    /// group above. `None` when the move has nowhere to go, so an edge keystroke writes nothing.
+    ///
+    /// r[tui.tree-order] says other clients observe the saved order, so the move cannot be a local edit of
+    /// `roots`: it names the tree it was computed against and lets the kernel refuse it if that tree has
+    /// moved on. Collapsed groups are irrelevant here — a move is between siblings of the model, not between
+    /// drawn rows, so folding a group away cannot change where J lands.
+    // r[impl tui.tree-order]
+    pub fn reorder_form(&self, direction: char) -> Option<String> {
+        let path = path(&self.roots, self.selected.as_ref()?)?;
+        let (&index, parent) = path.split_last()?;
+        let mut roots = self.roots.clone();
+        match direction {
+            'J' | 'K' => {
+                let target = if direction == 'J' {
+                    index + 1
+                } else {
+                    index.checked_sub(1)?
+                };
+                let siblings = container(&mut roots, parent);
+                if target >= siblings.len() {
+                    return None;
+                }
+                siblings.swap(index, target);
+            }
+            'H' => {
+                let (&parent_index, grandparent) = parent.split_last()?;
+                let node = container(&mut roots, parent).remove(index);
+                container(&mut roots, grandparent).insert(parent_index + 1, node);
+            }
+            'L' => {
+                let previous = index.checked_sub(1)?;
+                let siblings = container(&mut roots, parent);
+                if !matches!(siblings.get(previous), Some(Node::Group { .. })) {
+                    return None;
+                }
+                let node = siblings.remove(index);
+                let Node::Group { children, .. } = &mut siblings[previous] else {
+                    unreachable!("just checked")
+                };
+                children.push(node);
+            }
+            _ => return None,
+        }
+        Some(format!(
+            "(tui/reorder '{} '{})",
+            print(&skeleton(&self.roots)),
+            print(&skeleton(&roots))
+        ))
+    }
+}
+
+/// Where a selection sits, as the index at each level from the roots down.
+// r[impl tui.tree-order]
+fn path(nodes: &[Node], selection: &Selection) -> Option<Vec<usize>> {
+    for (index, node) in nodes.iter().enumerate() {
+        let found = match node {
+            Node::Group { key, children, .. } => {
+                if selection == &Selection::Group(key.clone()) {
+                    Some(Vec::new())
+                } else {
+                    path(children, selection)
+                }
+            }
+            Node::Chat { mind, .. } => (selection == &Selection::Chat(mind.clone())).then(Vec::new),
+        };
+        if let Some(mut below) = found {
+            below.insert(0, index);
+            return Some(below);
+        }
+    }
+    None
+}
+
+/// The keys of the groups a path passes through on its way down.
+// r[impl tui.tree-order]
+fn ancestors(nodes: &[Node], path: &[usize]) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut current = nodes;
+    for &index in path.iter().take(path.len().saturating_sub(1)) {
+        let Node::Group { key, children, .. } = &current[index] else {
+            break;
+        };
+        keys.push(key.clone());
+        current = children;
+    }
+    keys
+}
+
+/// The sibling list a path of group indices leads into.
+// r[impl tui.tree-order]
+fn container<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut Vec<Node> {
+    let mut current = nodes;
+    for &index in path {
+        let Node::Group { children, .. } = &mut current[index] else {
+            unreachable!("a path only descends through groups")
+        };
+        current = children;
+    }
+    current
+}
+
+/// A group's direct children, found by its stable key at any depth.
+// r[impl tui.tree-order]
+fn group<'a>(nodes: &'a [Node], key: &str) -> Option<&'a [Node]> {
+    nodes.iter().find_map(|node| match node {
+        Node::Group {
+            key: found,
+            children,
+            ..
+        } if found == key => Some(children.as_slice()),
+        Node::Group { children, .. } => group(children, key),
+        Node::Chat { .. } => None,
+    })
+}
+
+/// The tree with its labels dropped: what `tui/order` saves and what a move is checked against.
+///
+/// Labels are presentation and belong to `(tui/sidebar)`, which an operator may rebind at any time; saving
+/// them here would let a stale label fail an otherwise valid move.
+// r[impl tui.tree-order]
+fn skeleton(nodes: &[Node]) -> Value {
+    Value::list(nodes.iter().map(|node| match node {
+        Node::Group { key, children, .. } => Value::list([
+            Value::sym("group"),
+            Value::String(key.clone()),
+            skeleton(children),
+        ]),
+        Node::Chat { mind, .. } => Value::list([Value::sym("chat"), Value::String(mind.clone())]),
+    }))
 }

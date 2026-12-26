@@ -179,10 +179,9 @@ impl Decoder {
                 field(&v["content_block"], "type")?;
                 if v["content_block"]["type"] == "thinking"
                     && let Some(text) = v["content_block"]["thinking"].as_str()
+                    && !text.is_empty()
                 {
-                    if !text.is_empty() {
-                        emit("thinking", i, text)?;
-                    }
+                    emit("thinking", i, text)?;
                 }
                 blocks.push(v["content_block"].clone());
                 self.active_block = Some(i);

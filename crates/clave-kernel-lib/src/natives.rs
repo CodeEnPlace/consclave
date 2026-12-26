@@ -291,6 +291,15 @@ native!(concat, unchanged, |_scope, args| {
     Ok(Value::List(items))
 });
 
+// r[impl primitive.string-lines]
+native!(string_lines, settled, |_scope, args| {
+    let [Value::String(text)] = args.as_slice() else {
+        return Err(Error::TypeMismatch("string-lines expects one string"));
+    };
+    Ok(Value::list(
+        text.lines().map(|line| Value::String(line.to_owned())),
+    ))
+});
 // r[impl primitive.text]
 native!(string_append, settled, |_scope, args| {
     let mut joined = String::new();
@@ -366,6 +375,7 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("rest", rest),
     ("keys", keys),
     ("string-append", string_append),
+    ("string-lines", string_lines),
     ("string-prefix?", string_prefix),
     ("symbol->string", symbol_name),
     ("type-of", type_of),

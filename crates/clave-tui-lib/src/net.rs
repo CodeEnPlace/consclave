@@ -119,7 +119,7 @@ impl Client {
 /// The sidebar tree.
 // r[impl tui.sidebar]
 pub fn sidebar() -> String {
-    "(tui/sidebar)".into()
+    "(tui/ordered-sidebar)".into()
 }
 
 /// One conversation's entry IDs, in transcript order.
@@ -330,7 +330,7 @@ impl Events {
 
 /// A Clave string literal, so a mind ID or a draft cannot break out of the form it is placed in.
 // r[impl tui.composer]
-fn string(text: &str) -> String {
+pub(crate) fn string(text: &str) -> String {
     print(&Value::String(text.into()))
 }
 
@@ -670,7 +670,7 @@ mod tests {
     // r[verify tui.messages]
     #[test]
     fn the_forms_name_only_the_hooks_and_quote_their_arguments() {
-        assert_eq!(sidebar(), "(tui/sidebar)");
+        assert_eq!(sidebar(), "(tui/ordered-sidebar)");
         assert_eq!(event_ids("aaaaaaaa"), "(tui/event-ids \"aaaaaaaa\")");
         assert_eq!(
             render_event("aaaaaaaa", "e1"),

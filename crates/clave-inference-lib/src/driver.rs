@@ -16,7 +16,6 @@ use crate::mind::{self, now};
 use crate::providers::{InferenceProvider, Provider, Request, Response};
 use clave_kernel_lib::wire::{self, Frame, Op};
 use clave_lang::{Value, print};
-use im::Vector;
 use iroh::{PublicKey, endpoint::Connection};
 use state::{commit, data_entry};
 use turn::{Turn, map, string};
@@ -89,8 +88,19 @@ async fn drive(
     active: &stream::Active,
 ) -> Result<(), String> {
     recover(connection, mind).await?;
+    // r[impl minds.halt]
+    let record = mind::record(mind);
+    let capability = format!(
+        "(if (get {record} 'can-halt false) true
+         (begin (let minds (assoc minds \"{mind}\" (assoc {record} 'can-halt true))) true))"
+    );
+    mind::mutate(connection, &capability).await?;
     let wake = format!("(minds/wake \"{mind}\")");
-    let watched = format!("(list {} {wake})", state::tail_form(mind));
+    let watched = format!(
+        "(list {} (get {} 'forked-from false) {wake})",
+        state::tail_form(mind),
+        mind::record(mind)
+    );
     let mut watch = wire::request(connection, Op::Watch, watched.as_bytes()).await?;
     let mut observed = None;
     loop {
@@ -113,12 +123,13 @@ async fn step(
     active: &stream::Active,
     observed: &mut Option<Value>,
 ) -> Result<bool, String> {
-    let entries = state::transcript(connection, mind).await?;
+    let history = state::transcript(connection, mind).await?;
+    let entries = &history.entries;
     let Some(last) = entries.back() else {
         return Ok(false);
     };
     let tail = turn::Entry::read(last).ok_or("invalid tail entry")?.id;
-    let Some(turn) = Turn::read(&entries) else {
+    let Some(turn) = Turn::from_history(&history) else {
         return Err(format!("mind {mind} has an unreadable transcript"));
     };
     // r[impl minds.tool]
@@ -126,16 +137,16 @@ async fn step(
     // result, and r[minds.scheduler] only counts a completed result as input.
     if let Some(call) = turn.calls.front().copied() {
         *observed = None;
-        return run_tool(connection, mind, &entries, call, turn).await;
+        return run_tool(connection, mind, &history, call, turn).await;
     }
     if !turn.needs_inference() {
-        if turn.active || turn.pending || turn.startup.is_none() {
+        if turn.active || turn.pending || turn.halted || turn.startup.is_none() {
             return Ok(false);
         }
-        return on_terminal(connection, mind, tail, observed).await;
+        return on_terminal(connection, mind, tail, &history.branch, observed).await;
     }
     *observed = None;
-    dispatch(connection, mind, owner, active, tail, turn, entries.len()).await
+    dispatch(connection, mind, owner, active, tail, turn, &history).await
 }
 
 // r[impl minds.terminal]
@@ -143,6 +154,7 @@ async fn on_terminal(
     connection: &Connection,
     mind: &str,
     tail: &str,
+    branch: &Value,
     observed: &mut Option<Value>,
 ) -> Result<bool, String> {
     // Watch samples can queue while the provider is streaming. Act on the current value, once per idle period.
@@ -155,6 +167,7 @@ async fn on_terminal(
         state::tail_form(mind),
         print(&Value::String(tail.to_owned()))
     );
+    let form = state::on_branch(mind, branch, &form, "false");
     match mind::mutate(connection, &form).await {
         Ok(Value::Symbol(result)) if result == "false" => return Ok(true),
         Err(reason) => eprintln!("mind {mind} terminal hook: {reason}"),
@@ -173,22 +186,21 @@ async fn on_terminal(
 async fn run_tool(
     connection: &Connection,
     mind: &str,
-    entries: &Vector<Value>,
+    history: &state::History,
     call: crate::providers::Call<'_>,
     mut turn: Turn<'_>,
 ) -> Result<bool, String> {
+    let entries = &history.entries;
     let index = entries
         .iter()
         .position(|e| turn::Entry::read(e).is_some_and(|e| e.id == call.id))
         .ok_or("missing queued tool call")?;
     // r[impl minds.tool-recovery]
-    let (status, output) = if call.started && !call.retry_safe {
-        (
-            "error",
-            "tool execution interrupted; outcome unknown".into(),
-        )
+    // r[impl minds.halt]
+    let (status, output) = if let Some(detail) = turn::blocked(&call, turn.halted) {
+        ("error", detail.to_owned())
     } else {
-        if !call.started && !state::claim_tool(connection, mind, index, call.id).await? {
+        if !call.started && !state::claim_tool(connection, mind, index, call.id, history).await? {
             return Ok(true);
         }
         match mind::mutate(connection, call.source).await {
@@ -220,6 +232,7 @@ async fn run_tool(
         mind,
         index,
         id,
+        Some(&history.branch),
         &format!("'{}", print(anchor)),
         &[entry],
     )
@@ -262,7 +275,55 @@ async fn recover(connection: &Connection, mind: &str) -> Result<(), String> {
             .into(),
         ),
     );
-    state::complete(connection, mind, index, envelope.id, &terminal, &[finish]).await
+    state::complete(
+        connection,
+        mind,
+        index,
+        envelope.id,
+        None,
+        &terminal,
+        &[finish],
+    )
+    .await
+}
+
+/// What ended a provider request.
+// r[impl minds.halt]
+enum Stop {
+    Provider(String),
+    Halted,
+}
+
+/// The detail stored on the finish event when the operator cancels the request.
+// r[impl minds.halt]
+const HALT_DETAIL: &str = "halted by the terminal";
+
+/// The record field a terminal writes to halt the mind.
+///
+/// Its value is the halt entry's own identifier, so each halt differs from the last. A dispatch reads it
+/// before opening its entry and watches it afterwards: any other value means a halt landed on this request.
+/// Watching the field rather than the transcript keeps the subscription off the live entry's invocation.
+// r[impl minds.halt]
+fn halt_form(mind: &str) -> String {
+    format!("(get {} 'halt false)", mind::record(mind))
+}
+
+/// Resolve when a halt lands after `baseline`.
+///
+/// Returns only on a halt or a transport failure, so this is always the loser of its `select!` unless the
+/// operator actually halted: a subscription the kernel ends leaves the provider to finish on its own.
+// r[impl minds.halt]
+async fn halted(connection: &Connection, mind: &str, baseline: &Value) -> Result<(), String> {
+    let form = halt_form(mind);
+    let mut watch = wire::request(connection, Op::Watch, form.as_bytes()).await?;
+    while let Frame::Sample(bytes) = wire::frame(&mut watch).await? {
+        let value = clave_lang::read(std::str::from_utf8(&bytes).map_err(wire::message)?)?;
+        if &value != baseline {
+            return Ok(());
+        }
+    }
+    std::future::pending::<()>().await;
+    Ok(())
 }
 
 /// Run one provider request: open the streaming entry, dispatch, then write the completed batch.
@@ -275,8 +336,9 @@ async fn dispatch(
     active: &stream::Active,
     tail: &str,
     mut turn: Turn<'_>,
-    index: usize,
+    history: &state::History,
 ) -> Result<bool, String> {
+    let index = history.entries.len();
     let request = turn.fresh_id();
     let stream_id = turn.fresh_id();
     // r[impl minds.model-rank]
@@ -298,7 +360,15 @@ async fn dispatch(
                     .into(),
                 ),
             );
-            return commit(connection, mind, tail, None, &[entry]).await;
+            return commit(
+                connection,
+                mind,
+                tail,
+                Some(&history.branch),
+                None,
+                &[entry],
+            )
+            .await;
         }
     };
     let provider = Provider::named(model.provider())
@@ -321,11 +391,16 @@ async fn dispatch(
         paused: turn.paused,
     };
 
+    // r[impl minds.halt]
+    // Read before the entry is opened: a halt between the two changes the tail and `open` loses the race
+    // instead, so no halt can slip into the gap and be mistaken for the baseline.
+    let baseline = &history.halt;
     let parts = active.begin(&request);
     let opened = state::open(
         connection,
         mind,
         tail,
+        &history.branch,
         index,
         &stream::entry_form(&stream_id, now(), &owner, &active.route, &request),
     )
@@ -341,11 +416,16 @@ async fn dispatch(
         parts.push(channel, index, delta);
         Ok(())
     };
+    // r[impl minds.halt]
     let outcome = tokio::select! {
         reason = connection.closed() => return Err(reason.to_string()),
-        result = provider.infer(&input, &mut emit) => result,
+        result = halted(connection, mind, baseline) => { result?; Err(Stop::Halted) }
+        result = provider.infer(&input, &mut emit) => result.map_err(Stop::Provider),
     };
-    parts.finish(outcome.as_ref().map(|_| ()).map_err(Clone::clone));
+    parts.finish(match &outcome {
+        Err(Stop::Provider(error)) => Err(error.clone()),
+        _ => Ok(()),
+    });
     // Let the original invocation settle before retiring its reverse-call route, even for a fast provider.
     let live = format!(
         "(get (get (get {} {index}) 3) 'parts)",
@@ -356,7 +436,16 @@ async fn dispatch(
         _ => {}
     }
     let entries = finished_entries(&mut turn, &request, &stream_id, &parts, outcome);
-    state::complete(connection, mind, index, &stream_id, &entries.0, &entries.1).await?;
+    state::complete(
+        connection,
+        mind,
+        index,
+        &stream_id,
+        Some(&history.branch),
+        &entries.0,
+        &entries.1,
+    )
+    .await?;
     active.end();
     Ok(true)
 }
@@ -395,12 +484,13 @@ fn finished_entries(
     request: &str,
     stream_id: &str,
     parts: &stream::Parts,
-    outcome: Result<Response, String>,
+    outcome: Result<Response, Stop>,
 ) -> (String, Vec<String>) {
-    let status = if outcome.is_ok() {
-        "complete"
-    } else {
-        "provider_error"
+    // r[impl minds.halt]
+    let status = match &outcome {
+        Ok(_) => "complete",
+        Err(Stop::Provider(_)) => "provider_error",
+        Err(Stop::Halted) => "halted",
     };
     let completed = data_entry(
         stream_id,
@@ -426,7 +516,16 @@ fn finished_entries(
         ));
     };
     match outcome {
-        Err(error) => append(
+        // r[impl minds.halt]
+        Err(Stop::Halted) => append(
+            turn,
+            "finish",
+            map([
+                ("reason", Value::sym("halted")),
+                ("detail", Value::String(HALT_DETAIL.to_owned())),
+            ]),
+        ),
+        Err(Stop::Provider(error)) => append(
             turn,
             "finish",
             map([

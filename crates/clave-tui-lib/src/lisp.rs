@@ -13,12 +13,24 @@ use iroh::endpoint::Connection;
 /// r[tui.transport]: the forms are evaluated over the caller's own connection, so each binding is owned by
 /// whoever started the terminal rather than by the kernel or by a mind.
 // r[impl tui.transport]
+// r[impl tui.inline-context]
+// r[impl tui.history-fork]
+// r[impl tui.hand-output]
+// r[impl tui.inference-events]
 pub async fn install(connection: &Connection) -> Result<(), String> {
     let Value::List(names) = evaluate(connection, Op::Query, "(clave/binding-names)").await? else {
         return Err("expected global binding names".into());
     };
     let mut bundled = vec![("minds".to_owned(), "(let minds {})".to_owned())];
-    bundled.extend(definitions(include_str!("tui.cl"))?);
+    for source in [
+        include_str!("tui.cl"),
+        include_str!("context.cl"),
+        include_str!("history.cl"),
+        include_str!("tree.cl"),
+        include_str!("halt.cl"),
+    ] {
+        bundled.extend(definitions(source)?);
+    }
     let mut forms = Vec::new();
     for (name, form) in bundled {
         if !names.contains(&Value::sym(&name)) {

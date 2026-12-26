@@ -148,6 +148,44 @@ async fn exchange() {
         "{history}"
     );
     assert!(!history.contains("tool_call"), "{history}");
+    // r[verify tui.history-replay]
+    let cut = format!(
+        r#"(tui/change-history "{mid}" (first (first (tui/transcript "{mid}"))) 'truncate "")"#
+    );
+    wire::once(&conn, Op::Eval, cut.as_bytes()).await.unwrap();
+    assert_eq!(
+        wire::once(&conn, Op::Query, events.as_bytes())
+            .await
+            .unwrap(),
+        b"()"
+    );
+    wire::once(
+        &conn,
+        Op::Eval,
+        format!(r#"(tui/send "{mid}" "fresh branch")"#).as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut resumed = wire::request(&conn, Op::Watch, tail.as_bytes())
+        .await
+        .unwrap();
+    while let Frame::Sample(kind) = wire::frame(&mut resumed).await.unwrap() {
+        if kind == b"finish" {
+            break;
+        }
+    }
+    let final_history = wire::once(
+        &conn,
+        Op::Query,
+        format!(r#"(tui/transcript "{mid}")"#).as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        std::str::from_utf8(&final_history)
+            .unwrap()
+            .contains(r#"role assistant text "fresh branch""#)
+    );
     driver.kill().await.unwrap();
     kernel.shutdown().await.unwrap();
 }

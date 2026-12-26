@@ -80,6 +80,9 @@ A mutation can call (fresh-id) to generate a random eight-character lowercase al
 r[primitive.clock]
 A mutation can read the current Unix timestamp in milliseconds with (now-ms). Read-only evaluation cannot sample the clock.
 
+r[primitive.string-lines]
+string-lines splits a string at LF or CRLF, preserves interior empty lines, and omits the empty line after a final terminator. Empty input yields an empty list.
+
 r[primitive.text]
 string-append joins strings in order. string-prefix? tests whether its second string begins with its first. symbol->string returns a symbol’s literal name. type-of returns the kind of a value without inspecting its children.
 
