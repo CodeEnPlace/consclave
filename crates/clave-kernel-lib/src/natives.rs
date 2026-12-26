@@ -29,12 +29,17 @@ async fn unchanged(args: Vec<Value>, _: bool) -> Result<Vec<Value>, Error> {
     Ok(args)
 }
 // r[impl kernel.initial]
-async fn object_args(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
+async fn collection_arg(mut args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
     if let Some(first) = args.first_mut()
         && matches!(first, Value::Volatile(_))
     {
         *first = clave_lang::force(first.clone(), preview).await?;
     }
+    Ok(args)
+}
+// r[impl primitive.collection]
+async fn object_args(args: Vec<Value>, preview: bool) -> Result<Vec<Value>, Error> {
+    let mut args = collection_arg(args, preview).await?;
     if let Some(key) = args.get_mut(1) {
         *key = clave_lang::force(key.clone(), preview).await?;
     }
@@ -89,23 +94,66 @@ native!(less, settled, |_scope, args| {
         "false"
     }))
 });
-// r[impl primitive.collection]
-native!(get, object_args, |_scope, args| {
-    let [Value::Map(o), key] = args.as_slice() else {
-        return Err(Error::TypeMismatch("get expects an object and key"));
+// r[impl primitive.list-access]
+fn list_index(key: &Value, len: usize) -> Result<usize, Error> {
+    let Value::Number(n) = key else {
+        return Err(Error::TypeMismatch("expected an integer list index"));
     };
-    o.entries.get(key).cloned().ok_or(Error::MissingKey)
+    if n.0.fract() != 0.0 {
+        return Err(Error::TypeMismatch("expected an integer list index"));
+    }
+    let index = if n.0 < 0.0 { len as f64 + n.0 } else { n.0 };
+    if index < 0.0 || index >= len as f64 {
+        return Err(Error::InvalidArguments("list index out of range"));
+    }
+    Ok(index as usize)
+}
+// r[impl primitive.collection]
+// r[impl primitive.list-access]
+native!(get, object_args, |_scope, args| {
+    match args.as_slice() {
+        [Value::Map(o), key] => o.entries.get(key).cloned().ok_or(Error::MissingKey),
+        [Value::List(xs), key] => Ok(xs[list_index(key, xs.len())?].clone()),
+        _ => Err(Error::TypeMismatch("get expects a collection and key")),
+    }
 });
 // r[impl primitive.collection]
+// r[impl primitive.list-access]
 native!(assoc, object_args, |scope, args| {
-    let [Value::Map(o), key, v] = args.as_slice() else {
-        return Err(Error::TypeMismatch(
-            "assoc expects an object, key and value",
-        ));
+    match args.as_slice() {
+        [Value::Map(o), key, v] => {
+            let mut o = o.clone();
+            o.set(key.clone(), v.clone(), scope.effective_authority())?;
+            Ok(Value::Map(o))
+        }
+        [Value::List(xs), key, v] => {
+            let mut xs = xs.clone();
+            xs.set(list_index(key, xs.len())?, v.clone());
+            Ok(Value::List(xs))
+        }
+        _ => Err(Error::TypeMismatch(
+            "assoc expects a collection, key and value",
+        )),
+    }
+});
+// r[impl primitive.list-access]
+native!(append, collection_arg, |_scope, args| {
+    let [Value::List(xs), value] = args.as_slice() else {
+        return Err(Error::TypeMismatch("append expects a list and value"));
     };
-    let mut o = o.clone();
-    o.set(key.clone(), v.clone(), scope.effective_authority())?;
-    Ok(Value::Map(o))
+    let mut xs = xs.clone();
+    xs.push_back(value.clone());
+    Ok(Value::List(xs))
+});
+// r[impl primitive.list-access]
+native!(last, collection_arg, |_scope, args| {
+    match args.as_slice() {
+        [Value::List(xs)] => xs.back().cloned().ok_or(Error::EmptyList),
+        [Value::List(xs), fallback] => Ok(xs.back().unwrap_or(fallback).clone()),
+        _ => Err(Error::TypeMismatch(
+            "last expects a list and optional fallback",
+        )),
+    }
 });
 // r[impl primitive.list]
 native!(cons, unchanged, |_scope, args| {
@@ -197,6 +245,8 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("assoc", assoc),
     ("cons", cons),
     ("first", first),
+    ("last", last),
+    ("append", append),
     ("rest", rest),
     ("keys", keys),
     ("read", parse),

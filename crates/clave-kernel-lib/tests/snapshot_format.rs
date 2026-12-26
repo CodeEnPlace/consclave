@@ -7,6 +7,33 @@ use std::fs;
 use tokio::task::LocalSet;
 
 // r[verify writer.source]
+// r[verify kernel.list-upgrade]
+#[tokio::test(flavor = "current_thread")]
+async fn restored_list_root_acquires_missing_operations_and_preserves_overrides() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(
+                dir.path().join("state.clave"),
+                "(restore-value ((map 'list list 'last 17)) (ref 0))",
+            )
+            .unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(append (list last) 23)")
+                    .await
+                    .unwrap(),
+                b"(17 23)"
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
 // r[verify snapshot.values]
 // r[verify writer.host-symbol]
 #[tokio::test(flavor = "current_thread")]

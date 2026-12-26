@@ -11,6 +11,9 @@ The serving kernel gives mutation evaluation and each reader thread a 32 MiB sta
 r[kernel.initial]
 A fresh kernel starts with its native primitives. On restart, clients see the bindings in the saved root, including any library they installed.
 
+r[kernel.list-upgrade]
+When a saved root contains the native `list` binding, restart supplies `last` and `append` if absent. Existing bindings keep their values and owners.
+
 r[server.durability]
 The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. A clean shutdown saves the latest root. After a crash, changes since the last save can be lost.
 
@@ -36,6 +39,9 @@ r[primitive.list]
 
 r[primitive.collection]
 `get` returns the value at an object key. A missing key faults. `assoc` returns a new object with the requested binding when the caller has authority to change that entry. `keys` returns the object’s keys in ascending order.
+
+r[primitive.list-access]
+On lists, `get` reads and `assoc` replaces an element by integer index. Zero selects the first and −1 the last. Invalid indices fault. `append` adds one element at the end. `last` reads the tail element or, on an empty list, returns its optional fallback or faults. Other elements stay undemanded.
 
 r[primitive.serialization]
 `read` turns a string containing one form into data and faults on invalid input. `print` returns a value’s printed representation as a string.

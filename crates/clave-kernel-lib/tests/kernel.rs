@@ -279,6 +279,7 @@ async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
 // r[verify kernel.initial]
 // r[verify primitive.number]
 // r[verify primitive.list]
+// r[verify primitive.list-access]
 // r[verify primitive.collection]
 // r[verify primitive.serialization]
 // r[verify builtin.logic]
@@ -306,6 +307,7 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
                     "((a b) 1)",
                 ),
                 ("(read (print '(missing 1)))", "(missing 1)"),
+                ("(list (get '(a b) 0) (get '(a b) -2) (last (append '(a) 'b)) (last '() false) (assoc '(a b) -1 'c))", "(a a b false (a c))"),
             ] {
                 assert_eq!(
                     wire::once(&conn, Op::Query, source.as_bytes())
@@ -318,6 +320,10 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
                 "(+ 1 'a)",
                 "(get {} 'missing)",
                 "(first '())",
+                "(last '())",
+                "(get '(a b) -3)",
+                "(assoc '(a b) 2 'x)",
+                "(get '(a b) 0.5)",
                 "(= 1)",
                 "(< 1)",
                 "(read \"1 2\")",

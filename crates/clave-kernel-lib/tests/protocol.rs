@@ -126,6 +126,7 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
 
 // r[verify external.invocation]
 // r[verify external.samples]
+// r[verify primitive.list-access]
 // r[verify external.handle]
 // r[verify volatile.publication]
 #[tokio::test(flavor = "current_thread")]
@@ -162,6 +163,13 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                 Some(r#"(("test") (1))"#)
             );
             let mut peek = wire::request(&conn, Op::Query, b"(peek x)").await.unwrap();
+            let projection = b"(list (get (append '(1) x) 0) (last (append (list x) 2)) (get (assoc (list x x) 1 3) -1))";
+            assert_eq!(
+                timeout(Duration::from_secs(2), wire::once(&conn, Op::Query, projection))
+                    .await
+                    .expect("list access waited on an unrelated pending value")
+                    .unwrap(), b"(1 2 3)"
+            );
             assert_eq!(
                 timeout(Duration::from_secs(3), messages.next_line())
                     .await
