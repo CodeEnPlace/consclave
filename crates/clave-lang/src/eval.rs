@@ -212,6 +212,23 @@ pub(crate) fn expression<'a>(
                                 Err(error) => Err(error),
                             };
                         }
+                        // r[impl eval.list-traversal]
+                        ("map" | "filter", [target, items]) => {
+                            return traverse(scope, tag, target, items, None, form, ctx.descend())
+                                .await;
+                        }
+                        ("find", [target, items, fallback]) => {
+                            return traverse(
+                                scope,
+                                tag,
+                                target,
+                                items,
+                                Some(fallback),
+                                form,
+                                ctx.descend(),
+                            )
+                            .await;
+                        }
                         // r[impl eval.apply]
                         ("apply", [target, prefix @ .., tail]) => {
                             let callee = expression(scope, target, ctx.descend()).await?;
@@ -344,6 +361,45 @@ async fn invoke(scope: &mut Scope, callee: Value, args: Vec<Value>, ctx: Context
         }
         Value::Function { .. } => crate::function::call(scope, callee, args, ctx).await,
         _ => Err(Error::TypeMismatch("expected a callable value").into()),
+    }
+}
+
+// r[impl eval.list-traversal]
+async fn traverse(
+    scope: &mut Scope,
+    operation: &str,
+    target: &Value,
+    items: &Value,
+    fallback: Option<&Value>,
+    form: &Value,
+    ctx: Context,
+) -> Step<Value> {
+    let callee = expression(scope, target, ctx).await?;
+    check_call(scope, &callee, form, ctx)?;
+    let items = expression(scope, items, ctx).await?;
+    let items = if let Value::Volatile(call) = items {
+        call.read(scope.inspect).await?
+    } else {
+        items
+    };
+    let Value::List(items) = items else {
+        return Err(Error::TypeMismatch("expected a list").into());
+    };
+    let mut output = Vector::new();
+    for item in items {
+        let value = invoke(scope, callee.clone(), vec![item.clone()], ctx).await?;
+        if operation == "map" {
+            output.push_back(value);
+        } else if force(value, scope.inspect).await? != Value::sym("false") {
+            if fallback.is_some() {
+                return Ok(item);
+            }
+            output.push_back(item);
+        }
+    }
+    match fallback {
+        Some(form) => expression(scope, form, ctx).await,
+        None => Ok(Value::List(output)),
     }
 }
 

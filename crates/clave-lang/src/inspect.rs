@@ -157,7 +157,7 @@ fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effec
         | "clave/is-plain"
         | "clave/locked-by" => Pure,
         "eval" | "quasiquote" => UnknownOrIrreversible,
-        "apply" => {
+        "apply" | "map" | "filter" | "find" => {
             let Some(Value::Symbol(target)) = xs.get(1) else {
                 return UnknownOrIrreversible;
             };

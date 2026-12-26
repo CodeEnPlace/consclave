@@ -12,7 +12,7 @@ r[kernel.initial]
 A fresh kernel starts with its native primitives. On restart, clients see the bindings in the saved root, including any library they installed.
 
 r[kernel.list-upgrade]
-When a saved root contains the native `list` binding, restart supplies `last`, `append`, `fresh-id` and `now-ms` if absent. Existing bindings keep their values and owners.
+When a saved root contains the native `list` binding, restart supplies missing list access, ID, clock, text and binding-name primitives from later kernel versions. Existing bindings keep their values and owners.
 
 r[server.durability]
 The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. A clean shutdown saves the latest root. After a crash, changes since the last save can be lost.
@@ -79,3 +79,9 @@ A mutation can call (fresh-id) to generate a random eight-character lowercase al
 
 r[primitive.clock]
 A mutation can read the current Unix timestamp in milliseconds with (now-ms). Read-only evaluation cannot sample the clock.
+
+r[primitive.text]
+string-append joins strings in order. string-prefix? tests whether its second string begins with its first. symbol->string returns a symbol’s literal name. type-of returns the kind of a value without inspecting its children.
+
+r[primitive.binding-names]
+clave/binding-names returns the global names in key order. Listing names leaves their values undemanded.

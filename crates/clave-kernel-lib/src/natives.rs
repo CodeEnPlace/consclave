@@ -267,6 +267,63 @@ native!(now_ms, unchanged, |_scope, args| {
     Ok(Value::num(now() as f64))
 });
 
+// r[impl primitive.text]
+native!(string_append, settled, |_scope, args| {
+    let mut joined = String::new();
+    for value in args {
+        let Value::String(text) = value else {
+            return Err(Error::TypeMismatch("string-append expects strings"));
+        };
+        joined.push_str(&text);
+    }
+    Ok(Value::String(joined))
+});
+// r[impl primitive.text]
+native!(string_prefix, settled, |_scope, args| {
+    let [Value::String(prefix), Value::String(text)] = args.as_slice() else {
+        return Err(Error::TypeMismatch("string-prefix? expects two strings"));
+    };
+    Ok(Value::sym(if text.starts_with(prefix) {
+        "true"
+    } else {
+        "false"
+    }))
+});
+// r[impl primitive.text]
+native!(symbol_name, settled, |_scope, args| {
+    let [Value::Symbol(name)] = args.as_slice() else {
+        return Err(Error::TypeMismatch("symbol->string expects a symbol"));
+    };
+    Ok(Value::String(name.clone()))
+});
+// r[impl primitive.text]
+native!(type_of, unchanged, |_scope, args| {
+    let [value] = args.as_slice() else {
+        return Err(Error::InvalidArguments("type-of expects one value"));
+    };
+    Ok(Value::sym(match value {
+        Value::Number(_) => "number",
+        Value::Symbol(_) => "symbol",
+        Value::String(_) => "string",
+        Value::List(_) => "list",
+        Value::Map(_) => "map",
+        Value::Blob(_) => "blob",
+        Value::ExternalQuery(..) | Value::ExternalMutation(..) => "external",
+        Value::Native(..) => "native",
+        Value::Function { .. } => "function",
+        Value::Volatile(_) => "volatile",
+    }))
+});
+// r[impl primitive.binding-names]
+native!(binding_names, unchanged, |scope, args| {
+    if !args.is_empty() {
+        return Err(Error::InvalidArguments(
+            "clave/binding-names expects no arguments",
+        ));
+    }
+    Ok(Value::list(scope.globals.entries.keys().cloned()))
+});
+
 // r[impl kernel.initial]
 pub const NATIVES: &[(&str, NativeFn)] = &[
     ("+", add),
@@ -283,6 +340,11 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("append", append),
     ("rest", rest),
     ("keys", keys),
+    ("string-append", string_append),
+    ("string-prefix?", string_prefix),
+    ("symbol->string", symbol_name),
+    ("type-of", type_of),
+    ("clave/binding-names", binding_names),
     ("fresh-id", fresh_id),
     ("now-ms", now_ms),
     ("read", parse),

@@ -189,3 +189,6 @@ r[locks.owner]
 
 r[locks.admin]
 The first authenticated writer creates and locks `clave/admin-keys`, a list of distinct hex public keys. Only current members may replace the list. The lock is permanent. Empty membership freezes the registry. An invalid saved registry prevents startup.
+
+r[eval.list-traversal]
+map and filter apply a callable to each list element in order. find returns the first element accepted by its callable or the supplied fallback. Only false rejects an element. Traversing a longer list does not increase evaluation nesting.
