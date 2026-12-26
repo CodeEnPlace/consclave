@@ -116,7 +116,7 @@ pub struct Response {
 }
 
 /// Provisional stream content: channel, the provider's own output or block index, and the new
-/// text. Channels are "text" and "tool_arguments". An error aborts the stream.
+/// text. Channels are "text", "thinking" and "tool_arguments". An error aborts the stream.
 // r[impl minds.stream-volatile]
 pub type Emit<'a> = dyn FnMut(&str, usize, &str) -> Result<(), String> + 'a;
 

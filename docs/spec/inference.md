@@ -44,3 +44,9 @@ After interruption, a claimed tool call reports an unknown outcome. A synthetic 
 
 r[minds.hook-authority]
 The deployment can configure the terminal hooks and mailbox operations before startup. After initialization their bindings are protected from ordinary writers. Admins can replace them. Startup preserves existing definitions.
+
+r[minds.model-history]
+A change to a mind’s configured provider, model or thinking level appears in its transcript, including while idle. The entry records the configured tuple before ceiling limits. The change alone starts no inference.
+
+r[minds.thinking-display]
+Provider-supplied thinking text or summaries appear during inference and as a settled thinking entry. Opaque signatures, encrypted data and redacted blocks stay out of the display.

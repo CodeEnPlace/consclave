@@ -38,3 +38,6 @@ Chat starts in edit mode. Esc focuses the sidebar and dismisses completion. Ther
 
 r[tui.word-edit]
 In chat, Alt-Left and Alt-Right move by word. Alt-Backspace deletes back to the previous word boundary. Alt-Up and Alt-Down move to the start and end of the draft.
+
+r[tui.inference-events]
+Thinking text is labeled separately from the answer. A model change shows the configured provider, model and thinking level in transcript order.

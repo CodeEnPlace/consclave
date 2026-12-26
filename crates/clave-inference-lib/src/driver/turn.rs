@@ -111,6 +111,11 @@ impl<'a> Turn<'a> {
             if !turn.ids.insert(entry.id.into()) {
                 return None;
             }
+            // Config observations can land between any two provider or tool entries.
+            if entry.kind == "model_change" {
+                turn.consumed += 1;
+                continue;
+            }
             let request = entry.field("request_id").and_then(text);
             if let Some(id) = request {
                 turn.ids.insert(id.into());

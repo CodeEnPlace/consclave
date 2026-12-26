@@ -14,11 +14,18 @@
   ; r[impl tui.tool-renderer]
   (let tui/parts-text (fn (parts)
     (apply string-append (map (fn (key) (if (= (first key) 'text) (get parts key) "")) (keys parts)))))
+  ; r[impl tui.inference-events]
+  (let tui/live-parts (fn (parts)
+    ((fn (thinking answer)
+       (if (= thinking "") (list 'live 'blue answer)
+         (list 'live 'cyan (string-append "Thinking: " thinking (if (= answer "") "" (string-append "\n\n" answer))))))
+     (apply string-append (map (fn (key) (if (= (first key) 'thinking) (get parts key) "")) (keys parts)))
+     (tui/parts-text parts))))
   ; A completed stream and the adjacent assistant statement describe the same answer.
   ; r[impl tui.tool-renderer]
   (let tui/stream (fn (entry)
     (if (= (tui/field entry 'status 'complete) 'active)
-        (list 'live 'blue (tui/parts-text (tui/field entry 'parts {})))
+        (tui/live-parts (tui/field entry 'parts {}))
         '(final blue ""))))
   ; r[impl tui.tool-renderer]
   (let tui/result-for (fn (mind id)
@@ -41,9 +48,10 @@
         (list 'final (if (= (tui/field entry 'role 'system) 'user) 'magenta 'blue) (tui/field entry 'text ""))
     (if (= kind 'stream) (tui/stream entry)
     (if (= kind 'tool_call) (tui/tool entry (tui/result-for mind (first entry)))
-    (if (= kind 'thinking) (list 'final 'cyan (tui/field entry 'text ""))
+    (if (= kind 'model_change) (list 'final 'yellow (string-append "Model: " (print (tui/field entry 'model '()))))
+    (if (= kind 'thinking) (list 'final 'cyan (string-append "Thinking: " (tui/field entry 'text "")))
     (if (= kind 'tool_completion) (list 'final 'white (tui/field entry 'text ""))
-    (if (= kind 'finish) (tui/finish entry) '(final white "")))))))))
+    (if (= kind 'finish) (tui/finish entry) '(final white ""))))))))))
   ; r[impl tui.tool-renderer]
   (let tui/render-event (fn (mind id)
     ((fn (entry) (tui/row mind entry (get entry 2)))

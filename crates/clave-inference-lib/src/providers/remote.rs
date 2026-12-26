@@ -162,6 +162,9 @@ impl Provider {
                 Self::Moonshot => ThinkingApi::MoonshotSwitch,
             });
         match wire {
+            ThinkingApi::OpenAiEffort if level != "none" => {
+                body["reasoning"] = json!({"effort":level,"summary":"auto"})
+            }
             ThinkingApi::OpenAiEffort => body["reasoning"] = json!({"effort":level}),
             ThinkingApi::AnthropicAdaptive if level == "none" => {
                 body["thinking"] = json!({"type":"disabled"});
@@ -296,6 +299,7 @@ impl Provider {
     }
 
     // r[impl minds.tool]
+    // r[impl minds.thinking-display]
     fn response(self, data: &Json) -> Result<Response, String> {
         let mut calls = Vec::new();
         let mut seen = HashSet::new();
@@ -315,6 +319,7 @@ impl Provider {
             Ok(())
         };
         let mut answer = Vec::new();
+        let mut summaries = Vec::new();
         let raw;
         let mut replay = Vec::new();
         let mut refused = false;
@@ -346,7 +351,16 @@ impl Provider {
                                 }
                             }
                         }
-                        "reasoning" => (),
+                        "reasoning" => {
+                            if let Some(items) = item["summary"].as_array() {
+                                summaries.extend(
+                                    items
+                                        .iter()
+                                        .filter(|s| s["type"] == "summary_text")
+                                        .filter_map(|s| s["text"].as_str()),
+                                );
+                            }
+                        }
                         _ => return Err("unexpected OpenAI output".into()),
                     }
                     replay.push(item.clone());
@@ -360,7 +374,8 @@ impl Provider {
                         "text" => answer.push(field(block, "text")?),
                         "tool_use" if raw != "tool_use" => (),
                         "tool_use" => call(&block["id"], &block["name"], block["input"].clone())?,
-                        "thinking" | "redacted_thinking" => (),
+                        "thinking" => summaries.extend(block["thinking"].as_str()),
+                        "redacted_thinking" => (),
                         _ => return Err("unexpected Anthropic content".into()),
                     }
                 }
@@ -373,6 +388,7 @@ impl Provider {
                 if msg["role"] != "assistant" {
                     return Err("missing assistant message".into());
                 }
+                summaries.extend(msg["reasoning_content"].as_str());
                 if let Some(text) = msg["content"].as_str().filter(|s| !s.is_empty()) {
                     answer.push(text);
                 }
@@ -408,7 +424,7 @@ impl Provider {
         }
         Ok(Response {
             calls,
-            summary: None,
+            summary: Some(summaries.join("\n\n")).filter(|s| !s.trim().is_empty()),
             answer: (!answer.is_empty()).then(|| answer.join("\n")),
             usage: self.usage(&data["usage"]),
             reason,
@@ -725,7 +741,10 @@ mod tests {
             let body = Provider::OpenAi
                 .body(&request(Some(model), Some("xhigh")))
                 .unwrap();
-            assert_eq!(body["reasoning"], json!({"effort":"xhigh"}));
+            assert_eq!(
+                body["reasoning"],
+                json!({"effort":"xhigh","summary":"auto"})
+            );
             assert_eq!(body["model"], model);
         }
     }

@@ -17,6 +17,7 @@ const TRANSCRIPT: &str = r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (as
   ("entry005" 5 tool_call {tool "clave" status queued source "(+ 1 2)" request_id "request01"})
   ("entry007" 7 usage {input_tokens 10 request_id "request01"})
   ("entry008" 8 stream {request_id "request01" status complete parts {}})
+  ("config01" 8 model_change {model (anthropic claude-sonnet-4-6 high)})
   ("entry009" 9 finish {reason provider_error detail "connection reset" request_id "request01"})
 )))) 'ok)"#;
 
@@ -65,6 +66,7 @@ async fn installing_the_hooks_twice_changes_nothing_and_never_replaces_a_definit
 
 // r[verify tui.sidebar]
 // r[verify tui.messages]
+// r[verify tui.inference-events]
 // r[verify tui.tool-renderer]
 #[tokio::test(flavor = "current_thread")]
 async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_result_exists() {
@@ -89,11 +91,12 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
                 wire::once(&conn, Op::Query, b"(tui/event-ids \"aaaaaaaa\")")
                     .await
                     .unwrap(),
-                br#"("entry001" "entry002" "entry003" "entry004" "entry005" "entry007" "entry008" "entry009")"#
+                br#"("entry001" "entry002" "entry003" "entry004" "entry005" "entry007" "entry008" "config01" "entry009")"#
             );
             for (id, expected) in [
                 ("entry002", r#"(final magenta "add two numbers")"#),
-                ("entry003", r#"(final cyan "arithmetic")"#),
+                ("entry003", r#"(final cyan "Thinking: arithmetic")"#),
+                ("config01", r#"(final yellow "Model: (anthropic claude-sonnet-4-6 high)")"#),
                 ("entry004", r#"(final blue "calling out")"#),
                 ("entry005", r#"(live yellow "(+ 1 2)")"#),
                 ("entry008", r#"(final blue "")"#),
@@ -157,7 +160,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
             let service = tokio::task::spawn_local(async move {
                 let mut request = incoming.recv().await.unwrap();
                 assert_eq!(request.body, b"((\"parts\" \"request02\") ())");
-                wire::sample(&mut request.reply, br#"{(text 0) "Hel"}"#)
+                wire::sample(&mut request.reply, br#"{(thinking 0) "working"}"#)
                     .await
                     .unwrap();
                 request
@@ -172,7 +175,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
                 wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"entry010\")")
                     .await
                     .unwrap(),
-                br#"(live blue "Hel")"#
+                br#"(live cyan "Thinking: working")"#
             );
             // Later words reach the row without the renderer being asked to forget anything.
             wire::sample(&mut request.reply, br#"{(text 0) "Hello" (tool_arguments 1) "{"}"#)

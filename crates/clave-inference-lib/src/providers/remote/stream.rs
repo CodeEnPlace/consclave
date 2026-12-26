@@ -96,6 +96,9 @@ impl Decoder {
                         };
                         emit(channel, index(&v, "output_index")?, field(&v, "delta")?)?;
                     }
+                    "response.reasoning_summary_text.delta" => {
+                        emit("thinking", index(&v, "output_index")?, field(&v, "delta")?)?
+                    }
                     "response.completed" | "response.incomplete" => {
                         return Ok(Some(v["response"].clone()));
                     }
@@ -119,6 +122,7 @@ impl Decoder {
                     }
                     if let Some(reasoning) = delta["reasoning_content"].as_str() {
                         self.reasoning.push_str(reasoning);
+                        emit("thinking", 0, reasoning)?;
                     }
                     if let Some(calls) = delta["tool_calls"].as_array() {
                         for call in calls {
@@ -166,6 +170,13 @@ impl Decoder {
                     return Err("out-of-order content block".into());
                 }
                 field(&v["content_block"], "type")?;
+                if v["content_block"]["type"] == "thinking"
+                    && let Some(text) = v["content_block"]["thinking"].as_str()
+                {
+                    if !text.is_empty() {
+                        emit("thinking", i, text)?;
+                    }
+                }
                 blocks.push(v["content_block"].clone());
                 self.active_block = Some(i);
                 self.arguments.clear();
@@ -197,8 +208,8 @@ impl Decoder {
                     return Err("invalid content block field".into());
                 };
                 value.push_str(part);
-                if key == "text" {
-                    emit("text", i, part)?;
+                if matches!(key, "text" | "thinking") {
+                    emit(key, i, part)?;
                 }
             }
             "content_block_stop" => {
@@ -306,6 +317,7 @@ mod tests {
 
     // r[verify minds.stream-volatile]
     #[test]
+    // r[verify minds.thinking-display]
     fn anthropic_blocks_assemble_into_one_terminal_message() {
         let mut decoder = Decoder::default();
         let mut chunks = Vec::new();
@@ -318,6 +330,12 @@ mod tests {
             json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
             json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Answer"}}),
             json!({"type":"content_block_stop","index":0}),
+            json!({"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":""}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"thinking_delta","thinking":"Summary"}}),
+            json!({"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"opaque"}}),
+            json!({"type":"content_block_stop","index":1}),
+            json!({"type":"content_block_start","index":2,"content_block":{"type":"redacted_thinking","data":"opaque"}}),
+            json!({"type":"content_block_stop","index":2}),
             json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}),
         ];
         for event in events {
@@ -337,7 +355,14 @@ mod tests {
         assert_eq!(response.answer.as_deref(), Some("Answer"));
         assert_eq!(response.usage.input_tokens, Some(3));
         assert_eq!(response.usage.output_tokens, Some(5));
-        assert_eq!(chunks, [("text".to_owned(), 0, "Answer".to_owned())]);
+        assert_eq!(response.summary.as_deref(), Some("Summary"));
+        assert_eq!(
+            chunks,
+            [
+                ("text".to_owned(), 0, "Answer".to_owned()),
+                ("thinking".to_owned(), 1, "Summary".to_owned())
+            ]
+        );
     }
 
     // r[verify minds.stream-volatile]

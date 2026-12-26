@@ -42,6 +42,7 @@ pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
     let active = stream::Active::new(route);
     let (tx, incoming) = tokio::sync::mpsc::channel(16);
     let result = tokio::select! {
+        result = watch_model(&connection, &mind) => result,
         result = drive(&connection, &mind, endpoint.id(), &active) => result,
         () = wire::accept_streams(connection.clone(), tx) => Ok(()),
         () = stream::serve(incoming, active.clone()) => Ok(()),
@@ -49,6 +50,34 @@ pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
     active.end();
     endpoint.close().await;
     result
+}
+
+// r[impl minds.model-history]
+async fn watch_model(connection: &Connection, mind: &str) -> Result<(), String> {
+    let record = mind::record(mind);
+    let form = format!("(get {record} 'model '())");
+    let mut watch = wire::request(connection, Op::Watch, form.as_bytes()).await?;
+    while let Frame::Sample(bytes) = wire::frame(&mut watch).await? {
+        let tuple = clave_lang::read(std::str::from_utf8(&bytes).map_err(wire::message)?)?;
+        let entry = data_entry(
+            &mind::random_id(),
+            now(),
+            "model_change",
+            &Value::Map(map([("model", tuple.clone())]).into()),
+        );
+        let tuple = print(&tuple);
+        // The persisted baseline makes reconnects idempotent; older records acquire their baseline silently.
+        let update = format!(
+            "(if (= (get {record} 'observed-model false) '{tuple}) true
+            (begin (let minds (assoc minds \"{mind}\" (assoc
+                (if (get {record} 'observed-model false)
+                    (assoc {record} 'transcript (append {} {entry})) {record})
+                'observed-model '{tuple}))) true))",
+            state::entries(mind)
+        );
+        mind::mutate(connection, &update).await?;
+    }
+    Ok(())
 }
 
 /// Watch the transcript tail and the deployment's wake value without forcing transcript contents.

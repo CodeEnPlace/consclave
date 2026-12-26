@@ -72,6 +72,15 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
             }
             panic!("transcript subscription closed");
         }).await.expect("model did not answer with the tool result");
+        // r[verify minds.model-history]
+        let configure = format!(r#"(begin (let minds (assoc minds "{id}" (assoc {record} 'model '(test echo low)))) true)"#);
+        wire::once(&conn, Op::Eval, configure.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(6), async {
+            while let wire::Frame::Sample(bytes) = wire::frame(&mut history).await.unwrap() {
+                if std::str::from_utf8(&bytes).unwrap().contains("model_change {model (test echo low)}") { return; }
+            }
+            panic!("transcript subscription closed");
+        }).await.expect("idle mind omitted the configured tuple");
         let update = format!(r#"(begin
             (let minds/ceilings (assoc minds/ceilings "{id}" '(test echo none)))
             (let minds (assoc minds "{id}" (assoc

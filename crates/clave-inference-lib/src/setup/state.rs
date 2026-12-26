@@ -306,7 +306,7 @@ pub(super) async fn ensure(
         let record = record(mind);
         let form = format!(
             "(if (= (keys {record}) '()) (begin (let {MINDS} (assoc {MINDS} {key}
-             (assoc (assoc (assoc {record} 'transcript '({entry})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
+             (assoc (assoc (assoc (assoc {record} 'transcript '({entry})) 'observed-model (get {CEILINGS} {key})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
              (lock {MINDS} {key}) true) false)"
         );
         if mutate(connection, &form).await? != Value::sym("true") {
