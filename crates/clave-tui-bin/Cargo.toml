@@ -2,3 +2,12 @@
 name = "clave-tui-bin"
 version.workspace = true
 edition.workspace = true
+
+[[bin]]
+name = "clave-tui"
+path = "src/main.rs"
+
+[dependencies]
+clave-tui-lib = { path = "../clave-tui-lib" }
+clap = { version = "4", features = ["derive", "env"] }
+tokio = { version = "1", features = ["rt", "macros"] }
