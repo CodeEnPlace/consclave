@@ -50,3 +50,6 @@ A change to a mind’s configured provider, model or thinking level appears in i
 
 r[minds.thinking-display]
 Provider-supplied thinking text or summaries appear during inference and as a settled thinking entry. Opaque signatures, encrypted data and redacted blocks stay out of the display.
+
+r[minds.provider-timeout]
+A provider stream can run beyond two minutes while data keeps arriving. Two minutes without response data produces a timeout fault and leaves the mind ready for new input.

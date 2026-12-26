@@ -507,6 +507,16 @@ fn array<'a>(object: &'a Json, key: &str) -> Result<&'a Vec<Json>, String> {
         .ok_or_else(|| format!("missing provider array {key}"))
 }
 
+// r[impl minds.provider-timeout]
+fn http_client(timeout: Duration) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(timeout)
+        .read_timeout(timeout)
+        .build()
+        .map_err(|_| "provider HTTP client unavailable".into())
+}
+
 // r[impl minds.remote]
 impl InferenceProvider for Provider {
     // r[impl minds.remote]
@@ -516,11 +526,8 @@ impl InferenceProvider for Provider {
             .ok()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("missing {variable}"))?;
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|_| "provider HTTP client unavailable")?;
+        let timeout = Duration::from_secs(120);
+        let client = http_client(timeout)?;
         let mut body = self.body(turn)?;
         let streaming = turn.model != Some("gpt-5.5-pro-2026-04-23");
         body["stream"] = json!(streaming);
@@ -528,6 +535,7 @@ impl InferenceProvider for Provider {
             body["stream_options"] = json!({"include_usage":true});
         }
         let req = client.post(url).json(&body);
+        let req = if streaming { req } else { req.timeout(timeout) };
         let req = if *self == Self::Anthropic {
             let req = req
                 .header("x-api-key", key)
@@ -686,6 +694,52 @@ mod tests {
                 expected.then_some("drop_block"),
                 "{model}"
             );
+        }
+    }
+
+    // r[verify minds.provider-timeout]
+    #[tokio::test]
+    async fn stream_deadline_tracks_inactivity_across_sse_heartbeats() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+            time::sleep,
+        };
+        let limit = Duration::from_secs(1);
+        for idle in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 1024];
+                socket.read(&mut request).await.unwrap();
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+                if idle {
+                    sleep(limit * 2).await;
+                    return;
+                }
+                for _ in 0..6 {
+                    socket.write_all(b": heartbeat\n\n").await.unwrap();
+                    sleep(limit / 4).await;
+                }
+                socket.write_all(b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[]}}\n\n").await.unwrap();
+            });
+            let response = http_client(limit)
+                .unwrap()
+                .get(format!("http://{address}"))
+                .send()
+                .await
+                .unwrap();
+            let result = stream::read(Provider::OpenAi, response, &mut |_, _, _| Ok(())).await;
+            if idle {
+                assert_eq!(
+                    result.err().as_deref(),
+                    Some("provider stream timed out waiting for data")
+                );
+            } else {
+                assert_eq!(result.unwrap().reason, "end_turn");
+            }
+            server.await.unwrap();
         }
     }
 

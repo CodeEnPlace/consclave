@@ -1,10 +1,11 @@
 //! Decode SSE incrementally. Only terminal provider messages can authorize tool execution.
 use super::{Emit, Json, Provider, Response, field, json};
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures::StreamExt;
 use std::collections::BTreeMap;
 
 // r[impl minds.stream-volatile]
+// r[impl minds.provider-timeout]
 pub(super) async fn read(
     provider: Provider,
     http: reqwest::Response,
@@ -14,7 +15,13 @@ pub(super) async fn read(
     let mut decoder = Decoder::default();
     while let Some(event) = stream.next().await {
         let data = event
-            .map_err(|_| "invalid or interrupted provider event stream")?
+            .map_err(|error| match error {
+                EventStreamError::Transport(e) if e.is_timeout() => {
+                    "provider stream timed out waiting for data"
+                }
+                EventStreamError::Transport(_) => "provider stream transport interrupted",
+                _ => "invalid provider event stream",
+            })?
             .data;
         if let Some(message) = decoder.accept(provider, &data, emit)? {
             return provider.response(&message);
