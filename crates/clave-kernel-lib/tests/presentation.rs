@@ -24,6 +24,8 @@ async fn plain_queries_can_select_and_format_long_collections() {
             ("(find (fn (x) false) xs 'absent)", "absent"),
             ("(filter (fn (x) (string-prefix? \"sample/\" (symbol->string x))) (clave/binding-names))", "(sample/name)"),
             ("(string-append (symbol->string (type-of '{})) \" / \" (symbol->string 'λ))", "\"map / λ\""),
+            ("(concat '(one) '() '(two three))", "(one two three)"),
+            ("(get '(one two) 8 'missing)", "missing"),
             ("(string-append)", "\"\""),
         ] {
             assert_eq!(wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(), expected.as_bytes(), "{form}");

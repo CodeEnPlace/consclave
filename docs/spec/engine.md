@@ -35,13 +35,13 @@ r[builtin.logic]
 `=` tests equality and `<` tests strict ordering. Both take exactly two values of any kinds and return a boolean according to Clave’s total value order.
 
 r[primitive.list]
-`list` returns its arguments in order. `cons` prepends an element. `first` returns the head and faults on an empty list. `rest` returns the tail, including an empty list for empty input.
+`list` returns its arguments in order. `cons` prepends an element. `first` returns the head and faults on an empty list. `rest` returns the tail, including an empty list for empty input. `concat` joins lists in order without demanding their elements.
 
 r[primitive.collection]
 `get` returns the value at an object key. A missing key returns the optional fallback or faults when none is supplied. `assoc` returns a new object with the requested binding when the caller has authority to change that entry. `keys` returns the object’s keys in ascending order.
 
 r[primitive.list-access]
-On lists, `get` reads and `assoc` replaces an element by integer index. Zero selects the first and −1 the last. Invalid indices fault. `append` adds one element at the end. `last` reads the tail element or, on an empty list, returns its optional fallback or faults. Other elements stay undemanded.
+On lists, `get` reads and `assoc` replaces an element by integer index. Zero selects the first and −1 the last. Out-of-range reads return the optional fallback or fault. `append` adds one element at the end. `last` reads the tail element or, on an empty list, returns its optional fallback or faults. Other elements stay undemanded.
 
 r[primitive.serialization]
 `read` turns a string containing one form into data and faults on invalid input. `print` returns a value’s printed representation as a string.

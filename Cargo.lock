@@ -419,6 +419,7 @@ dependencies = [
  "clave-inference-lib",
  "clave-kernel-lib",
  "clave-lang",
+ "clave-tui-lib",
  "iroh",
  "tempfile",
  "tokio",

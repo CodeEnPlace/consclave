@@ -13,6 +13,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["rt", "macros"] }
 
 [dev-dependencies]
+clave-tui-lib = { path = "../clave-tui-lib" }
 clave-kernel-lib = { path = "../clave-kernel-lib" }
 clave-lang = { path = "../clave-lang" }
 iroh = { version = "1.7", default-features = false, features = ["tls-ring-ml-kem"] }

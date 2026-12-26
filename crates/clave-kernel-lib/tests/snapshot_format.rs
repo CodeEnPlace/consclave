@@ -30,6 +30,16 @@ async fn restored_list_root_acquires_missing_operations_and_preserves_overrides(
                     .unwrap(),
                 b"(17 23)"
             );
+            assert_eq!(
+                wire::once(
+                    &conn,
+                    Op::Query,
+                    br#"(string-append (symbol->string (type-of last)) "!")"#
+                )
+                .await
+                .unwrap(),
+                br#""number!""#
+            );
             let before = clave_kernel_lib::now();
             let result = wire::once(&conn, Op::Eval, b"(now-ms)").await.unwrap();
             let timestamp: u128 = std::str::from_utf8(&result).unwrap().parse().unwrap();

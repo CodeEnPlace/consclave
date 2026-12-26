@@ -1,0 +1,681 @@
+//! Terminal navigation, chat history and composer.
+// r[impl tui.composer]
+pub mod composer;
+// r[impl tui.inline-editor]
+pub mod inline;
+// r[impl tui.messages]
+pub mod messages;
+// r[impl tui.sidebar]
+pub mod sidebar;
+// r[impl tui.color]
+pub mod style;
+
+use clave_lang::Value;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Paragraph},
+};
+use std::collections::HashMap;
+
+// r[impl tui.inline-completion]
+/// One offered symbol and its optional description.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Candidate {
+    pub symbol: String,
+    pub description: Option<String>,
+}
+
+// r[impl tui.inline-completion]
+/// The open completion window.
+#[derive(Debug, PartialEq)]
+pub struct Candidates {
+    pub items: Vec<Candidate>,
+    pub highlighted: usize,
+    /// The draft range the accepted symbol replaces.
+    pub word: std::ops::Range<usize>,
+}
+
+/// What the loop must do on the screen's behalf, because it needs to await.
+// r[impl tui.composer]
+pub enum Action {
+    Submit,
+    Complete(Value, usize, std::ops::Range<usize>),
+    Quit,
+}
+
+// r[impl tui.messages]
+#[derive(Default)]
+pub struct Screen {
+    pub tree: sidebar::Tree,
+    pub chat: Option<String>,
+    pub draft: composer::Draft,
+    pub candidates: Option<Candidates>,
+    pub status: String,
+    order: Vec<String>,
+    /// Settled and live renderings keyed by mind and event ID, so returning to a chat repaints immediately.
+    rows: HashMap<(String, String), messages::Row>,
+    scroll: usize,
+}
+
+// r[impl tui.messages]
+impl Screen {
+    // r[impl tui.event-cache]
+    fn visible_ids(&self, width: usize, height: usize) -> Vec<String> {
+        let Some(mind) = &self.chat else {
+            return vec![];
+        };
+        let mut distance = 0usize;
+        let mut visible = Vec::new();
+        for id in self.order.iter().rev() {
+            if distance >= self.scroll.saturating_add(height) {
+                break;
+            }
+            let lines = self.rows.get(&(mind.clone(), id.clone())).map_or(1, |row| {
+                if row.text.is_empty() {
+                    0
+                } else {
+                    style::wrap(&row.text, width).len()
+                }
+            });
+            distance += lines;
+            if distance > self.scroll || (lines == 0 && distance == self.scroll) {
+                visible.push(id.clone());
+            }
+        }
+        visible
+    }
+
+    // r[impl tui.sidebar]
+    fn sidebar(&mut self, value: &Value) {
+        self.tree.update(sidebar::read(value));
+        if self.chat.as_ref().is_none_or(|id| !self.tree.has_chat(id)) {
+            let first = self
+                .tree
+                .rows()
+                .into_iter()
+                .find_map(|row| match row.selection {
+                    sidebar::Selection::Chat(mind) => Some(mind),
+                    _ => None,
+                });
+            self.chat = None;
+            self.order.clear();
+            if let Some(mind) = first {
+                self.open(&mind);
+            }
+        }
+    }
+
+    // r[impl tui.sidebar]
+    /// Open a conversation. Switching chats discards the previous order but keeps settled renderings.
+    pub fn open(&mut self, mind: &str) {
+        if self.chat.as_deref() == Some(mind) {
+            return;
+        }
+        self.chat = Some(mind.to_owned());
+        self.order.clear();
+        self.scroll = 0;
+        self.tree.select(mind);
+    }
+
+    /// The expressions a submission would evaluate, or None while one is still unfinished.
+    // r[impl tui.inline-submit]
+    pub fn pending(&self) -> Option<Vec<String>> {
+        let expressions = inline::expressions(&self.draft.text);
+        expressions
+            .iter()
+            .all(|e| e.complete)
+            .then(|| expressions.into_iter().map(|e| e.source).collect())
+    }
+
+    // r[impl tui.composer]
+    pub fn sent(&mut self) {
+        self.draft.clear();
+        self.candidates = None;
+        self.status.clear();
+    }
+
+    // r[impl tui.composer]
+    /// r[tui.composer] and r[tui.inline-submit]: a failure keeps the draft exactly as it was.
+    pub fn failed(&mut self, reason: &str) {
+        self.status = style::sanitize(reason);
+    }
+
+    // r[impl tui.inline-completion]
+    /// Offer candidates for the word the cursor is on. Helper order is preserved.
+    pub fn offer(&mut self, value: &Value, word: std::ops::Range<usize>) {
+        let Value::List(items) = value else {
+            self.candidates = None;
+            return;
+        };
+        let items: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                Value::Symbol(symbol) | Value::String(symbol) => Some(Candidate {
+                    symbol: if matches!(item, Value::Symbol(_)) {
+                        clave_lang::print(item)
+                    } else {
+                        symbol.clone()
+                    },
+                    description: None,
+                }),
+                Value::List(pair) => Some(Candidate {
+                    symbol: match pair.front()? {
+                        value @ Value::Symbol(_) => clave_lang::print(value),
+                        Value::String(symbol) => symbol.clone(),
+                        _ => return None,
+                    },
+                    description: match pair.get(1) {
+                        Some(Value::String(text)) => Some(style::sanitize(text)),
+                        _ => None,
+                    },
+                }),
+                _ => None,
+            })
+            .collect();
+        self.candidates = (!items.is_empty()).then_some(Candidates {
+            items,
+            highlighted: 0,
+            word,
+        });
+    }
+
+    // r[impl tui.inline-completion]
+    /// Insert the highlighted symbol. r[tui.inline-completion]: this never evaluates the form.
+    pub fn accept(&mut self) {
+        let Some(candidates) = self.candidates.take() else {
+            return;
+        };
+        let Some(candidate) = candidates.items.get(candidates.highlighted) else {
+            return;
+        };
+        self.draft
+            .text
+            .replace_range(candidates.word.clone(), &candidate.symbol);
+        self.draft.cursor = candidates.word.start + candidate.symbol.len();
+    }
+
+    // r[impl tui.composer]
+    /// Route one key. Returns the work the loop has to await on the screen's behalf.
+    pub fn key(&mut self, key: KeyEvent) -> Option<Action> {
+        if key.kind == KeyEventKind::Release {
+            return None;
+        }
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Some(Action::Quit);
+        }
+        match key.code {
+            KeyCode::Esc => {
+                self.candidates = None;
+                return None;
+            }
+            KeyCode::Tab | KeyCode::BackTab if self.candidates.is_some() => {
+                let candidates = self.candidates.as_mut().expect("just checked");
+                let count = candidates.items.len();
+                candidates.highlighted = match key.code {
+                    KeyCode::Tab => (candidates.highlighted + 1) % count,
+                    _ => (candidates.highlighted + count - 1) % count,
+                };
+                return None;
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.tree.toggle();
+                return None;
+            }
+            KeyCode::Enter if self.candidates.is_some() => {
+                self.accept();
+                return None;
+            }
+            KeyCode::Up | KeyCode::Down => {
+                self.tree.step(if key.code == KeyCode::Up { -1 } else { 1 });
+                if let Some(mind) = self.tree.chat().map(str::to_owned) {
+                    self.open(&mind);
+                }
+                return None;
+            }
+            KeyCode::PageUp => {
+                self.scroll = (self.scroll + 5).min(self.order.len().saturating_mul(64));
+                return None;
+            }
+            KeyCode::PageDown => {
+                self.scroll = self.scroll.saturating_sub(5);
+                return None;
+            }
+            _ => (),
+        }
+        match self.draft.key(key) {
+            composer::Edit::Submit => Some(Action::Submit),
+            composer::Edit::Changed => {
+                self.candidates = None;
+                let completion = inline::completion(&self.draft.text, self.draft.cursor)?;
+                Some(Action::Complete(
+                    completion.form,
+                    completion.index,
+                    completion.word,
+                ))
+            }
+            composer::Edit::Ignored => None,
+        }
+    }
+
+    // r[impl tui.messages]
+    // r[impl tui.color]
+    pub fn draw(&self, frame: &mut Frame) {
+        let columns = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Length(
+                    frame
+                        .area()
+                        .width
+                        .saturating_sub(chat_width(frame.area().width)),
+                ),
+                Constraint::Min(1),
+            ])
+            .split(frame.area());
+        self.draw_sidebar(frame, columns[0]);
+        let status = u16::from(!self.status.is_empty());
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(status),
+                Constraint::Length(3),
+            ])
+            .split(columns[1]);
+        self.draw_chat(frame, rows[0]);
+        if status == 1 {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    self.status.clone(),
+                    Style::default().fg(style::color("red")),
+                ))),
+                rows[1],
+            );
+        }
+        self.draw_composer(frame, rows[2]);
+    }
+
+    // r[impl tui.sidebar]
+    fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
+        let selected = self.tree.selected();
+        let lines: Vec<Line> = self
+            .tree
+            .rows()
+            .iter()
+            .map(|row| {
+                let marker = match (row.expandable, row.expanded) {
+                    (true, true) => "- ",
+                    (true, false) => "+ ",
+                    _ => "  ",
+                };
+                let label = format!(
+                    "{}{marker}{}",
+                    "  ".repeat(row.depth),
+                    style::sanitize(row.label)
+                );
+                let style = if Some(&row.selection) == selected {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::default()
+                };
+                Line::from(Span::styled(label, style))
+            })
+            .collect();
+        frame.render_widget(
+            Paragraph::new(lines).block(Block::default().borders(Borders::RIGHT)),
+            area,
+        );
+    }
+
+    // r[impl tui.messages]
+    fn draw_chat(&self, frame: &mut Frame, area: Rect) {
+        let Some(mind) = &self.chat else {
+            return;
+        };
+        let rows: Vec<_> = self
+            .order
+            .iter()
+            .filter_map(|id| self.rows.get(&(mind.clone(), id.clone())))
+            .collect();
+        let lines = messages::lines(rows, area.width as usize);
+        let height = area.height as usize;
+        let start = lines
+            .len()
+            .saturating_sub(height)
+            .saturating_sub(self.scroll);
+        let visible: Vec<_> = lines.into_iter().skip(start).take(height).collect();
+        frame.render_widget(Paragraph::new(visible), area);
+    }
+
+    // r[impl tui.composer]
+    // r[impl tui.inline-editor]
+    fn draw_composer(&self, frame: &mut Frame, area: Rect) {
+        if let Some(candidates) = &self.candidates {
+            let height = (candidates.items.len() as u16).min(area.y.min(6));
+            if height > 0 {
+                let window = Rect {
+                    x: area.x,
+                    y: area.y - height,
+                    width: area.width,
+                    height,
+                };
+                let lines: Vec<Line> = candidates
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, candidate)| {
+                        let text = match &candidate.description {
+                            Some(description) => {
+                                format!("{}  {description}", style::sanitize(&candidate.symbol))
+                            }
+                            None => candidate.symbol.clone(),
+                        };
+                        let style = if index == candidates.highlighted {
+                            Style::default().add_modifier(Modifier::REVERSED)
+                        } else {
+                            Style::default()
+                        };
+                        Line::from(Span::styled(text, style))
+                    })
+                    .collect();
+                frame.render_widget(Paragraph::new(lines), window);
+            }
+        }
+        let available = usize::from(area.width.saturating_sub(2));
+        let mut start = self.draft.cursor;
+        let mut cursor_width = 0u16;
+        for (i, ch) in self.draft.text[..self.draft.cursor].char_indices().rev() {
+            let width = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
+            if usize::from(cursor_width + width) >= available {
+                break;
+            }
+            cursor_width += width;
+            start = i;
+        }
+        frame.render_widget(
+            Paragraph::new(&self.draft.text[start..]).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Message · Enter to send "),
+            ),
+            area,
+        );
+        let column = cursor_width;
+        frame.set_cursor_position((
+            area.x + 1 + column.min(area.width.saturating_sub(2)),
+            area.y + 1,
+        ));
+    }
+}
+
+// r[impl tui.messages]
+fn chat_width(total: u16) -> u16 {
+    total.saturating_sub((total / 3).clamp(1, 28)).max(1)
+}
+
+/// Restore the terminal however the screen exits, including a panic on the way out.
+// r[impl tui.transport]
+struct Guard;
+
+// r[impl tui.transport]
+impl Drop for Guard {
+    // r[impl tui.transport]
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = crossterm::execute!(
+            std::io::stdout(),
+            crossterm::terminal::LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+// r[impl tui.transport]
+// r[impl tui.composer]
+/// Run the screen until the operator quits or the update stream ends.
+pub async fn run(client: crate::net::Client) -> Result<(), String> {
+    use futures::StreamExt;
+    crossterm::terminal::enable_raw_mode().map_err(|err| err.to_string())?;
+    let _guard = Guard;
+    crossterm::execute!(std::io::stdout(), crossterm::terminal::EnterAlternateScreen)
+        .map_err(|err| err.to_string())?;
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(std::io::stdout()))
+            .map_err(|err| err.to_string())?;
+    let mut screen = Screen::default();
+    let mut keys = crossterm::event::EventStream::new();
+    let mut sidebar = client.watch(&crate::net::sidebar()).await?;
+    let mut selected = None;
+    let mut ids = None;
+    let mut cache = crate::net::Events::new();
+    let mut viewport = None;
+    loop {
+        if screen.chat != selected {
+            selected = screen.chat.clone();
+            ids = match &selected {
+                Some(mind) => Some(client.watch(&crate::net::event_ids(mind)).await?),
+                None => None,
+            };
+        }
+        let size = terminal.size().map_err(|e| e.to_string())?;
+        let width = usize::from(chat_width(size.width));
+        let height = usize::from(size.height.saturating_sub(3).max(1));
+        if screen.scroll > 0 {
+            let available: usize = screen
+                .order
+                .iter()
+                .map(|id| {
+                    screen
+                        .chat
+                        .as_ref()
+                        .and_then(|mind| screen.rows.get(&(mind.clone(), id.clone())))
+                        .map_or(1, |row| {
+                            if row.text.is_empty() {
+                                0
+                            } else {
+                                style::wrap(&row.text, width).len()
+                            }
+                        })
+                })
+                .sum();
+            screen.scroll = screen.scroll.min(available.saturating_sub(height));
+        }
+        let wanted = screen.visible_ids(width, height);
+        let view = (screen.chat.clone(), wanted);
+        if viewport.as_ref() != Some(&view) {
+            cache
+                .visible(&client, view.0.as_deref().unwrap_or(""), &view.1)
+                .await?;
+            viewport = Some(view);
+        }
+        terminal
+            .draw(|frame| screen.draw(frame))
+            .map_err(|err| err.to_string())?;
+        let action = tokio::select! {
+            value = sidebar.next() => {
+                match value {Some(Ok(tree)) => screen.sidebar(&tree), Some(Err(e))=>return Err(e), None=>return Err("sidebar subscription closed".into())}
+                None
+            },
+            value = async {ids.as_mut().expect("enabled").next().await}, if ids.is_some() => {
+                match value {
+                    Some(Ok(value)) => screen.order=messages::event_ids(&value),
+                    Some(Err(e))=>{screen.failed(&e);ids=None;},
+                    None=>{screen.failed("event subscription closed");ids=None;},
+                }
+                None
+            },
+            value = cache.changed(), if cache.watching()>0 => {
+                if let Some((key,result))=value {match result {
+                    Ok(p)=>{screen.rows.insert(key,messages::Row {settled:p.settled,color:style::color(&p.color),text:style::sanitize(&p.text)});},
+                    Err(e)=>screen.failed(&e),
+                }}
+                None
+            },
+            key = keys.next() => match key {
+                Some(Ok(crossterm::event::Event::Key(key))) => screen.key(key),
+                Some(Ok(_)) => None,
+                Some(Err(err)) => return Err(err.to_string()),
+                None => return Ok(()),
+            },
+        };
+        match action {
+            Some(Action::Quit) => return Ok(()),
+            Some(Action::Complete(form, index, word)) => {
+                match client.completions(&clave_lang::print(&form), index).await {
+                    Ok(value) => screen.offer(&value, word),
+                    Err(reason) => screen.failed(&reason),
+                }
+            }
+            Some(Action::Submit) if !screen.draft.text.trim().is_empty() => {
+                submit(&mut screen, &client).await
+            }
+            Some(Action::Submit) => (),
+            None => (),
+        }
+    }
+}
+
+// r[impl tui.inline-submit]
+/// Evaluate the draft's inline expressions in order, then send what they compose.
+///
+/// r[tui.inline-submit]: a fault stops there, leaves the draft available and sends nothing, so an expression
+/// after the fault is never evaluated.
+async fn submit(screen: &mut Screen, link: &crate::net::Client) {
+    let Some(mind) = screen.chat.clone() else {
+        screen.failed("no conversation is open");
+        return;
+    };
+    let Some(sources) = screen.pending() else {
+        screen.failed("an inline expression is unfinished");
+        return;
+    };
+    let mut results = Vec::with_capacity(sources.len());
+    for source in &sources {
+        match link.run(source).await {
+            Ok(value) => results.push(inline::contribution(&value)),
+            Err(reason) => return screen.failed(&reason),
+        }
+    }
+    let text = inline::splice(&screen.draft.text, &results);
+    match link.send(&mind, &text).await {
+        Ok(_) => screen.sent(),
+        Err(reason) => screen.failed(&reason),
+    }
+}
+
+// r[verify tui.sidebar]
+// r[verify tui.color]
+// r[verify tui.inline-editor]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Client;
+    use clave_kernel_lib::{Kernel, wire};
+    use clave_lang::read;
+    use iroh::{Endpoint, endpoint::presets};
+
+    // r[verify tui.sidebar]
+    // r[verify tui.color]
+    // r[verify tui.event-cache]
+    #[test]
+    fn tree_updates_keep_the_open_chat_and_the_viewport_tracks_empty_live_rows() {
+        let mut screen = Screen::default();
+        let tree=read(r#"((group "g" "Family" ((group "inner" "Inner" ((chat "a" "First") (chat "b" "Second"))))))"#).unwrap();
+        screen.sidebar(&tree);
+        assert_eq!(screen.chat.as_deref(), Some("a"));
+        screen.open("b");
+        screen.sidebar(&tree);
+        assert_eq!(screen.chat.as_deref(), Some("b"));
+        screen.order = (0..30).map(|n| n.to_string()).collect();
+        let row = messages::Row {
+            settled: false,
+            color: style::color("cyan"),
+            text: String::new(),
+        };
+        screen.rows.insert(("b".into(), "29".into()), row);
+        assert_eq!(screen.visible_ids(20, 2), ["29", "28", "27"]);
+        assert_eq!(
+            style::sanitize("hello\x1b]0;bad\x07 world\x1b[2J!"),
+            "hello world!"
+        );
+        assert_eq!(style::color("cyan"), ratatui::style::Color::Cyan);
+        screen.rows.insert(
+            ("b".into(), "28".into()),
+            messages::Row {
+                settled: true,
+                color: style::color("cyan"),
+                text: "wrapped words fit".into(),
+            },
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(70, 12)).unwrap();
+        terminal.draw(|frame| screen.draw(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "w" && cell.fg == ratatui::style::Color::Cyan)
+        );
+    }
+
+    // r[verify tui.inline-editor]
+    // r[verify tui.inline-completion]
+    #[test]
+    fn inline_edits_preserve_unicode_and_insertion_keeps_an_escaped_symbol_readable() {
+        let mut screen = Screen::default();
+        let draft = "sample ((list \"))\" ; ))\n |sym)bol|))";
+        screen.draft.text = draft.into();
+        assert!(screen.pending().is_some());
+        screen.draft.text.pop();
+        assert!(screen.pending().is_none());
+        screen.draft.text = "((|two words|))".into();
+        screen.offer(&read("((|three words| \"description\"))").unwrap(), 2..13);
+        screen.accept();
+        assert_eq!(screen.draft.text, "((|three words|))");
+        screen.draft.text = "one\u{2003}two".into();
+        screen.draft.cursor = screen.draft.text.len();
+        screen.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(&screen.draft.text[screen.draft.cursor..], "two");
+    }
+
+    // r[verify tui.composer]
+    // r[verify tui.inline-submit]
+    #[tokio::test(flavor = "current_thread")]
+    async fn submitting_inline_forms_sends_a_direct_statement_and_keeps_a_failed_draft() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = tempfile::tempdir().unwrap();
+                let k = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                    .await
+                    .unwrap();
+                let addr = k.addr();
+                let ep = Endpoint::bind(presets::N0).await.unwrap();
+                let conn = wire::connect(&ep, addr.clone()).await.unwrap();
+                crate::lisp::install(&conn).await.unwrap();
+                let client = Client::new(ep, conn);
+                client
+                    .run(r#"(begin (let minds {"aaaaaaaa" {transcript ()}}) true)"#)
+                    .await
+                    .unwrap();
+                let mut s = Screen::default();
+                s.open("aaaaaaaa");
+                s.draft.text = "before ((+ 10 12)) after".into();
+                submit(&mut s, &client).await;
+                assert!(s.draft.text.is_empty(), "{}", s.status);
+                let history = r#"(get (get minds "aaaaaaaa") 'transcript)"#;
+                let saved = client.query(history).await.unwrap();
+                assert!(clave_lang::print(&saved).contains("before 22 after"));
+                s.draft.text = "keep ((get {} 'missing))".into();
+                submit(&mut s, &client).await;
+                assert_eq!(s.draft.text, "keep ((get {} 'missing))");
+                assert_eq!(saved, client.query(history).await.unwrap());
+                k.shutdown().await.unwrap();
+            })
+            .await;
+    }
+}

@@ -115,6 +115,11 @@ native!(get, object_args, |_scope, args| {
         [Value::Map(o), key] => o.entries.get(key).cloned().ok_or(Error::MissingKey),
         [Value::Map(o), key, fallback] => Ok(o.entries.get(key).unwrap_or(fallback).clone()),
         [Value::List(xs), key] => Ok(xs[list_index(key, xs.len())?].clone()),
+        [Value::List(xs), key, fallback] => match list_index(key, xs.len()) {
+            Ok(i) => Ok(xs[i].clone()),
+            Err(Error::InvalidArguments(_)) => Ok(fallback.clone()),
+            Err(reason) => Err(reason),
+        },
         _ => Err(Error::TypeMismatch("get expects a collection and key")),
     }
 });
@@ -267,6 +272,18 @@ native!(now_ms, unchanged, |_scope, args| {
     Ok(Value::num(now() as f64))
 });
 
+// r[impl primitive.list]
+native!(concat, unchanged, |_scope, args| {
+    let mut items = im::Vector::new();
+    for list in args {
+        let Value::List(values) = list else {
+            return Err(Error::TypeMismatch("concat expects lists"));
+        };
+        items.append(values);
+    }
+    Ok(Value::List(items))
+});
+
 // r[impl primitive.text]
 native!(string_append, settled, |_scope, args| {
     let mut joined = String::new();
@@ -338,6 +355,7 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("first", first),
     ("last", last),
     ("append", append),
+    ("concat", concat),
     ("rest", rest),
     ("keys", keys),
     ("string-append", string_append),

@@ -1,0 +1,306 @@
+//! The terminal's hooks against a real kernel: install them, then read a real transcript through them.
+use clave_kernel_lib::{
+    Kernel,
+    wire::{self, Frame, Op},
+};
+use clave_tui_lib::lisp;
+use iroh::{Endpoint, endpoint::presets};
+use tokio::{sync::mpsc, task::LocalSet};
+
+/// One mind whose transcript holds every kind of entry a reader can meet, as inert quoted data.
+// r[verify tui.messages]
+const TRANSCRIPT: &str = r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'label "Scribe") 'transcript '(
+  ("entry001" 1 startup {system "policy" context ""})
+  ("entry002" 2 statement {role user text "add two numbers"})
+  ("entry003" 3 thinking {text "arithmetic"})
+  ("entry004" 4 statement {role assistant text "calling out"})
+  ("entry005" 5 tool_call {tool "clave" status queued source "(+ 1 2)" request_id "request01"})
+  ("entry007" 7 usage {input_tokens 10 request_id "request01"})
+  ("entry008" 8 stream {request_id "request01" status complete parts {}})
+  ("entry009" 9 finish {reason provider_error detail "connection reset" request_id "request01"})
+)))) 'ok)"#;
+
+// r[verify tui.transport]
+#[tokio::test(flavor = "current_thread")]
+async fn installing_the_hooks_twice_changes_nothing_and_never_replaces_a_definition() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            // Somebody's own presentation choice, made before the terminal ever connected.
+            wire::once(
+                &conn,
+                Op::Eval,
+                br#"(begin (let tui/label (fn (mind) "mine")) 'ok)"#,
+            )
+            .await
+            .unwrap();
+            lisp::install(&conn).await.unwrap();
+            lisp::install(&conn).await.unwrap();
+            // The registry is seeded for a kernel that has never run an inference service.
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(tui/sidebar)")
+                    .await
+                    .unwrap(),
+                b"((group \"minds\" \"Minds\" ()))"
+            );
+            wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
+                .await
+                .unwrap();
+            // The override survives, and the sidebar reads it rather than the bundled definition.
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(tui/sidebar)")
+                    .await
+                    .unwrap(),
+                b"((group \"minds\" \"Minds\" ((chat \"aaaaaaaa\" \"mine\"))))"
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify tui.sidebar]
+// r[verify tui.messages]
+// r[verify tui.tool-renderer]
+#[tokio::test(flavor = "current_thread")]
+async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_result_exists() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            lisp::install(&conn).await.unwrap();
+            wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(tui/sidebar)").await.unwrap(),
+                b"((group \"minds\" \"Minds\" ((chat \"aaaaaaaa\" \"Scribe\"))))"
+            );
+            // IDs remain addressable even when the default renderer gives an entry no visible text.
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(tui/event-ids \"aaaaaaaa\")")
+                    .await
+                    .unwrap(),
+                br#"("entry001" "entry002" "entry003" "entry004" "entry005" "entry007" "entry008" "entry009")"#
+            );
+            for (id, expected) in [
+                ("entry002", r#"(final magenta "add two numbers")"#),
+                ("entry003", r#"(final cyan "arithmetic")"#),
+                ("entry004", r#"(final blue "calling out")"#),
+                ("entry005", r#"(live yellow "(+ 1 2)")"#),
+                ("entry008", r#"(final blue "")"#),
+                ("entry009", r#"(final red "provider_error: connection reset")"#),
+            ] {
+                let form = format!("(tui/render-event \"aaaaaaaa\" \"{id}\")");
+                assert_eq!(
+                    wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(),
+                    expected.as_bytes(),
+                    "{id}"
+                );
+            }
+            // A watched row must resample: a claim recorded after the first sample cannot be served stale.
+            let mut watch = wire::request(
+                &conn,
+                Op::Watch,
+                b"(tui/render-event \"aaaaaaaa\" \"entry005\")",
+            )
+            .await
+            .unwrap();
+            let Frame::Sample(live) = wire::frame(&mut watch).await.unwrap() else {
+                panic!("expected the queued call")
+            };
+            assert_eq!(live, br#"(live yellow "(+ 1 2)")"#);
+            wire::once(&conn, Op::Eval, br#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
+            let Frame::Sample(settled) = wire::frame(&mut watch).await.unwrap() else {
+                panic!("expected the completed call")
+            };
+            assert_eq!(settled, b"(final green \"(+ 1 2)\\n3\")");
+            // An unknown event is an explicit fault, not an empty row.
+            assert!(
+                wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"absent01\")")
+                    .await
+                    .is_err()
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify tui.tool-renderer]
+#[tokio::test(flavor = "current_thread")]
+async fn an_active_stream_renders_the_provisional_text_its_external_invocation_publishes() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            // The mind publishes its own provisional content, exactly as the inference driver does.
+            let provider = Endpoint::bind(presets::N0).await.unwrap();
+            let mind = wire::connect(&provider, kernel.addr()).await.unwrap();
+            let (tx, mut incoming) = mpsc::channel(4);
+            tokio::spawn(wire::accept_streams(mind.clone(), tx));
+            lisp::install(&conn).await.unwrap();
+            wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
+                .await
+                .unwrap();
+            let service = tokio::task::spawn_local(async move {
+                let mut request = incoming.recv().await.unwrap();
+                assert_eq!(request.body, b"((\"parts\" \"request02\") ())");
+                wire::sample(&mut request.reply, br#"{(text 0) "Hel"}"#)
+                    .await
+                    .unwrap();
+                request
+            });
+            let entry = format!(
+                r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (assoc (assoc (assoc {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
+                provider.id()
+            );
+            wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();
+            let mut request = service.await.unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"entry010\")")
+                    .await
+                    .unwrap(),
+                br#"(live blue "Hel")"#
+            );
+            // Later words reach the row without the renderer being asked to forget anything.
+            wire::sample(&mut request.reply, br#"{(text 0) "Hello" (tool_arguments 1) "{"}"#)
+                .await
+                .unwrap();
+            let mut watch = wire::request(
+                &conn,
+                Op::Watch,
+                b"(tui/render-event \"aaaaaaaa\" \"entry010\")",
+            )
+            .await
+            .unwrap();
+            let Frame::Sample(streaming) = wire::frame(&mut watch).await.unwrap() else {
+                panic!("expected provisional content")
+            };
+            // Only the text channel is prose; tool arguments are not part of the answer.
+            assert_eq!(streaming, br#"(live blue "Hello")"#);
+            wire::finish(&mut request.reply, Ok(br#"{(text 0) "Hello"}"#.to_vec()))
+                .await
+                .unwrap();
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify tui.composer]
+// r[verify tui.inline-completion]
+#[tokio::test(flavor = "current_thread")]
+async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            lisp::install(&conn).await.unwrap();
+            wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
+                .await
+                .unwrap();
+            let sent = wire::once(&conn, Op::Eval, br#"(tui/send "aaaaaaaa" "hello")"#)
+                .await
+                .unwrap();
+            let id = String::from_utf8(sent).unwrap();
+            let id = id.trim_matches('"');
+            assert_eq!(id.len(), 8, "{id}");
+            // The row the composer just created is the last of the conversation and renders as a human one.
+            let ids = wire::once(&conn, Op::Query, b"(tui/event-ids \"aaaaaaaa\")")
+                .await
+                .unwrap();
+            assert!(
+                String::from_utf8(ids)
+                    .unwrap()
+                    .ends_with(&format!("\"{id}\")")),
+                "{id}"
+            );
+            let form = format!("(tui/render-event \"aaaaaaaa\" \"{id}\")");
+            assert_eq!(
+                wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(),
+                br#"(final magenta "hello")"#
+            );
+            // A composer cannot invent a mind, send a non-string, or send through a read-only subscription.
+            for form in [
+                r#"(tui/send "bbbbbbbb" "hello")"#,
+                r#"(tui/send "aaaaaaaa" 42)"#,
+            ] {
+                assert!(
+                    wire::once(&conn, Op::Eval, form.as_bytes()).await.is_err(),
+                    "{form}"
+                );
+            }
+            assert!(
+                wire::once(&conn, Op::Query, br#"(tui/send "aaaaaaaa" "no")"#)
+                    .await
+                    .is_err()
+            );
+
+            for (form, expected) in [
+                // Depth-first: let, x, then the head of the nested call.
+                (
+                    r#"(tui/inline-sexp-helper-completions '(let x (tui/sideb)) 2)"#,
+                    "((tui/sidebar))",
+                ),
+                // Quote shorthand counts its expanded head, so the quoted symbol is third, not second.
+                (
+                    r#"(tui/inline-sexp-helper-completions '(minds 'tui/render-ev) 2)"#,
+                    "((tui/render-event))",
+                ),
+                // Strings and numbers are not candidates.
+                (
+                    r#"(tui/inline-sexp-helper-completions '("x" 42 tui/even) 0)"#,
+                    "((tui/event-ids))",
+                ),
+                // Maps are visited in key order, key before value.
+                (
+                    r#"(tui/inline-sexp-helper-completions '{minds tui/label} 1)"#,
+                    "((tui/label))",
+                ),
+                // An index past the last symbol offers nothing.
+                (
+                    r#"(tui/inline-sexp-helper-completions '(tui/send) 7)"#,
+                    "()",
+                ),
+            ] {
+                assert_eq!(
+                    wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(),
+                    expected.as_bytes(),
+                    "{form}"
+                );
+            }
+            // A new word position is the empty symbol, and it offers special forms before bound names.
+            let everything = wire::once(
+                &conn,
+                Op::Query,
+                br#"(tui/inline-sexp-helper-completions '(let ||) 1)"#,
+            )
+            .await
+            .unwrap();
+            let everything = String::from_utf8(everything).unwrap();
+            assert!(everything.starts_with("((if) (let) (fn)"), "{everything}");
+            for name in ["(minds)", "(tui/sidebar)", "(tui/send)"] {
+                assert!(
+                    everything.contains(name),
+                    "{name} missing from {everything}"
+                );
+            }
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}

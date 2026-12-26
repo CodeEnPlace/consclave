@@ -4,13 +4,13 @@ r[tui.transport]
 The terminal connects to the selected kernel over iroh using the caller’s identity. CLAVE_PEER supplies the default peer. Changing chats cancels obsolete subscriptions. Late replies cannot replace the current view.
 
 r[tui.sidebar]
-The sidebar follows (tui/sidebar). A group has a stable key, label and ordered children. A chat leaf has a mind ID and label. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
+The sidebar follows (tui/sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
 
 r[tui.messages]
-An open conversation follows (tui/event-ids mind) in transcript order. Each ID identifies one entry. A replacement for a settled entry has a fresh ID. Removing an ID removes its row.
+An open conversation follows (tui/event-ids mind) in transcript order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row.
 
 r[tui.tool-renderer]
-Every chat entry, including tools, is presented by (tui/render-event mind id). Each sample contains a live or final marker, a terminal color and display text. The client receives only that presentation.
+Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live color "text") or (final color "text"). The client receives only that presentation.
 
 r[tui.event-cache]
 A visible entry is watched until its first final rendering. Redrawing, reordering, scrolling and switching chats reuse the settled rendering for the same mind and event ID. Live samples update the existing row.

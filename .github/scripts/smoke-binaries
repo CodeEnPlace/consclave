@@ -54,7 +54,8 @@ run() {
     command_pid=
 }
 
-run "$bin/clave-tui-bin"
+run "$bin/clave-tui" --help
+grep -q -- "--peer" result
 : > kernel.address
 "$bin/clave-kernel-bin" serve kernel > kernel.address &
 kernel_pid=$!

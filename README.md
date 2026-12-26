@@ -12,4 +12,6 @@ Start the local inferer with `clave-inference --peer <kernel-address> --state ./
 
 Send mail with `(mail/send "u4j8p2cx" "Review the patch")`. For a retriable send, supply a stable message ID as the middle argument. Each recipient finishes its current turn, then takes one message through its ordinary Lisp tool runner. The mailbox is shared kernel data. Deployments can customize idle behavior with the read-only `(minds/wake id)` and mutating `(minds/on-terminal id)` hooks.
 
+Open the terminal chat with `clave-tui --peer <kernel-address> --identity ./operator.key`. Use an identity authorized to edit the mind’s transcript. Up and Down select a conversation. Tab folds or opens a group. Type in the composer and press Enter to send a normal user message. Page Up and Page Down scroll, and Ctrl-C exits. The five Lisp presentation and input hooks are described in [the TUI spec](docs/spec/tui.md).
+
 Cargo builds the crates named `clave-*`. The retired `clave_core` and `clave_cli` sources remain under `crates/`.
