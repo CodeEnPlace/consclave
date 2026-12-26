@@ -1,7 +1,7 @@
 # Terminal chat
 
 r[tui.transport]
-The terminal connects to the selected kernel over iroh using the caller’s identity. CLAVE_PEER supplies the default peer. Changing chats cancels obsolete subscriptions. Late replies cannot replace the current view.
+The `clave` command connects to the selected kernel over iroh using the caller’s identity. CLAVE_PEER supplies the default peer. Changing chats cancels obsolete subscriptions. Late replies cannot replace the current view.
 
 r[tui.sidebar]
 The sidebar follows (tui/sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
