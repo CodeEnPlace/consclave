@@ -8,6 +8,8 @@ specs (
                 include (
                     crates/clave-hand-bin/**/*.rs
                     crates/clave-hand-lib/**/*.rs
+                    crates/clave-inference-bin/**/*.rs
+                    crates/clave-inference-lib/**/*.rs
                     crates/clave-kernel-bin/**/*.rs
                     crates/clave-kernel-lib/**/*.rs
                     crates/clave-lang/**/*.rs
