@@ -814,4 +814,70 @@ mod tests {
         assert_eq!(moonshot.reasoning_output_tokens, Some(2));
         assert_eq!(Provider::OpenAi.usage(&Json::Null), Usage::default());
     }
+
+    // r[verify minds.synthetic-tool]
+    // r[verify minds.tool]
+    #[test]
+    fn a_terminal_calls_history_is_an_ordinary_tool_exchange_for_every_vendor() {
+        // A terminal hook's call never went over the wire, so it has no provider call ID: the entry's own
+        // identifier is what the continuation request must pair its result with.
+        let call = Call {
+            started: false,
+            synthetic: true,
+            id: "bbbbbbbb",
+            wire_id: "bbbbbbbb",
+            request_id: "bbbbbbbb",
+            source: "(mail/take \"abcdefgh\" \"bbbbbbbb\")",
+            retry_safe: true,
+        };
+        let exchange = [
+            Message::Text("assistant", "done"),
+            Message::Call(call),
+            Message::Result {
+                call,
+                status: "ok",
+                output: "(message \"hello\")".into(),
+            },
+        ];
+        let mut request = request(None, None);
+        request.messages.extend(exchange);
+
+        let anthropic = Provider::Anthropic.body(&request).unwrap();
+        assert_eq!(
+            anthropic["messages"],
+            json!([
+                {"role":"assistant","content":[
+                    {"type":"text","text":"done"},
+                    {"type":"tool_use","id":"bbbbbbbb","name":"clave","input":{"source":call.source}},
+                ]},
+                {"role":"user","content":[
+                    {"type":"tool_result","tool_use_id":"bbbbbbbb","is_error":false,"content":"(message \"hello\")"},
+                ]},
+            ])
+        );
+        assert_eq!(anthropic["system"], "policy");
+
+        let openai = Provider::OpenAi.body(&request).unwrap();
+        assert_eq!(
+            openai["input"],
+            json!([
+                {"role":"system","content":"policy"},
+                {"role":"assistant","content":"done"},
+                {"type":"function_call","name":"clave","arguments":json!({"source":call.source}).to_string(),"call_id":"bbbbbbbb"},
+                {"type":"function_call_output","call_id":"bbbbbbbb","output":"(message \"hello\")"},
+            ])
+        );
+
+        let moonshot = Provider::Moonshot.body(&request).unwrap();
+        assert_eq!(
+            moonshot["messages"],
+            json!([
+                {"role":"system","content":"policy"},
+                {"role":"assistant","content":"done","tool_calls":[
+                    {"id":"bbbbbbbb","type":"function","function":{"name":"clave","arguments":json!({"source":call.source}).to_string()}},
+                ]},
+                {"role":"tool","tool_call_id":"bbbbbbbb","content":"(message \"hello\")"},
+            ])
+        );
+    }
 }

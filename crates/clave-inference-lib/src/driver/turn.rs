@@ -314,3 +314,237 @@ impl<'a> Turn<'a> {
         }
     }
 }
+
+// r[verify minds.synthetic-tool]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // r[verify minds.synthetic-tool]
+    fn entry(id: &str, kind: &str, fields: Map) -> Value {
+        Value::list([
+            string(id),
+            Value::num(0.0),
+            Value::sym(kind),
+            Value::Map(fields.into()),
+        ])
+    }
+
+    /// An idle transcript: prompts captured, one answer given, nothing outstanding.
+    // r[verify minds.synthetic-tool]
+    fn idle() -> Vec<Value> {
+        vec![
+            entry(
+                "aaaaaaaa",
+                "startup",
+                map([("system", string("policy")), ("context", string(""))]),
+            ),
+            entry(
+                "aaaaaaab",
+                "statement",
+                map([("role", Value::sym("assistant")), ("text", string("done"))]),
+            ),
+        ]
+    }
+
+    // r[verify minds.synthetic-tool]
+    fn synthetic(id: &str, status: &str, fields: [(&str, Value); 2]) -> Value {
+        let mut data = map([
+            ("tool", string(crate::providers::CLAVE.name)),
+            ("status", Value::sym(status)),
+            ("source", string("(mail/take \"abcdefgh\" \"bbbbbbbb\")")),
+            ("origin", Value::sym("terminal")),
+            ("request_id", string(id)),
+        ]);
+        for (name, value) in fields {
+            data.insert(Value::sym(name), value);
+        }
+        entry(id, "tool_call", data)
+    }
+
+    // r[verify minds.synthetic-tool]
+    fn result(call: &str, request: &str, output: &str) -> Value {
+        entry(
+            "cccccccc",
+            "tool_result",
+            map([
+                ("call_id", string(call)),
+                ("request_id", string(request)),
+                ("status", Value::sym("ok")),
+                ("output", string(output)),
+            ]),
+        )
+    }
+
+    // r[verify minds.synthetic-tool]
+    #[test]
+    fn a_terminal_hooks_call_is_claimed_and_its_result_reopens_the_turn() {
+        let mut entries = idle();
+        entries.push(synthetic(
+            "bbbbbbbb",
+            "queued",
+            [
+                ("retry-safe", Value::sym("true")),
+                ("unused", Value::sym("no")),
+            ],
+        ));
+        let transcript: Vector<Value> = entries.clone().into();
+        let turn = Turn::read(&transcript).expect("a terminal call stands on its own");
+        let call = *turn
+            .calls
+            .front()
+            .expect("the call is queued for the runner");
+        assert_eq!(turn.calls.len(), 1);
+        assert!(call.synthetic && !call.started && call.retry_safe);
+        assert_eq!(call.id, "bbbbbbbb");
+        assert_eq!(call.request_id, "bbbbbbbb");
+        assert_eq!(call.wire_id, "bbbbbbbb");
+        // Nothing is dispatched while the call is outstanding, and the call is in provider history.
+        assert!(!turn.needs_inference());
+        assert_eq!(turn.messages.last(), Some(&Message::Call(call)));
+
+        entries.push(result("bbbbbbbb", "bbbbbbbb", "(message \"hello\")"));
+        let transcript: Vector<Value> = entries.into();
+        let turn = Turn::read(&transcript).expect("a completed terminal call is readable");
+        assert!(turn.calls.is_empty());
+        assert!(turn.needs_inference(), "its result starts the next request");
+        assert_eq!(
+            &turn.messages[turn.messages.len() - 2..],
+            &[
+                Message::Call(call),
+                Message::Result {
+                    call,
+                    status: "ok",
+                    output: "(message \"hello\")".into(),
+                },
+            ]
+        );
+    }
+
+    /// Only an explicit promise from the hook that wrote the call allows it to run again.
+    // r[verify minds.synthetic-tool]
+    #[test]
+    fn an_interrupted_terminal_call_is_retried_only_where_it_says_it_is_safe() {
+        for (marker, retry_safe) in [
+            (Value::sym("true"), true),
+            (Value::sym("false"), false),
+            (string("true"), false),
+            (Value::sym("unused"), false),
+        ] {
+            let mut entries = idle();
+            entries.push(synthetic(
+                "bbbbbbbb",
+                "running",
+                [("retry-safe", marker.clone()), ("unused", Value::sym("no"))],
+            ));
+            let transcript: Vector<Value> = entries.into();
+            let turn = Turn::read(&transcript).expect("an interrupted terminal call is readable");
+            let call = *turn
+                .calls
+                .front()
+                .expect("it is still the runner's to settle");
+            assert!(call.started);
+            assert_eq!(
+                call.retry_safe,
+                retry_safe,
+                "{}",
+                clave_lang::print(&marker)
+            );
+        }
+    }
+
+    // r[verify minds.synthetic-tool]
+    #[test]
+    fn only_a_single_self_identified_terminal_call_is_accepted() {
+        let rejected: [Vec<Value>; 5] = [
+            // A terminal call must be its own request: anything else is attributing work to a model.
+            vec![synthetic(
+                "bbbbbbbb",
+                "queued",
+                [("request_id", string("dddddddd")), ("x", Value::sym("y"))],
+            )],
+            // An unknown origin, and a status the runner has no rule for.
+            vec![synthetic(
+                "bbbbbbbb",
+                "queued",
+                [("origin", Value::sym("shell")), ("x", Value::sym("y"))],
+            )],
+            vec![synthetic(
+                "bbbbbbbb",
+                "done",
+                [("x", Value::sym("y")), ("z", Value::sym("w"))],
+            )],
+            // Two outstanding terminal calls: the hook may queue one call per terminal point.
+            vec![
+                synthetic(
+                    "bbbbbbbb",
+                    "queued",
+                    [("x", Value::sym("y")), ("z", Value::sym("w"))],
+                ),
+                synthetic(
+                    "bbbbbbbc",
+                    "queued",
+                    [("x", Value::sym("y")), ("z", Value::sym("w"))],
+                ),
+            ],
+            // Without the terminal origin the same entry is a forged model call.
+            vec![synthetic(
+                "bbbbbbbb",
+                "queued",
+                [("origin", Value::sym("model")), ("x", Value::sym("y"))],
+            )],
+        ];
+        for tail in rejected {
+            let mut entries = idle();
+            entries.extend(tail);
+            let transcript: Vector<Value> = entries.into();
+            assert!(
+                Turn::read(&transcript).is_none(),
+                "{}",
+                clave_lang::print(transcript.back().unwrap())
+            );
+        }
+    }
+
+    // r[verify minds.synthetic-tool]
+    // r[verify minds.tool]
+    #[test]
+    fn a_models_own_call_is_never_retry_safe() {
+        let mut data = map([
+            ("tool", string(crate::providers::CLAVE.name)),
+            ("status", Value::sym("running")),
+            ("source", string("(+ 1 2)")),
+            ("request_id", string("dddddddd")),
+            (
+                "recovery",
+                string("(mail/receipt \"abcdefgh\" \"bbbbbbbb\")"),
+            ),
+        ]);
+        data.insert(Value::sym("provider_call_id"), string("call_1"));
+        let transcript: Vector<Value> = vec![
+            entry(
+                "aaaaaaaa",
+                "startup",
+                map([("system", string("policy")), ("context", string(""))]),
+            ),
+            entry("bbbbbbbb", "tool_call", data),
+            entry(
+                "eeeeeeee",
+                "finish",
+                map([
+                    ("request_id", string("dddddddd")),
+                    ("reason", Value::sym("tool_use")),
+                ]),
+            ),
+        ]
+        .into();
+        let turn = Turn::read(&transcript).expect("a handed-off model call is executable");
+        let call = *turn.calls.front().expect("the model's call is queued");
+        assert!(!call.synthetic && call.started);
+        assert_eq!(call.wire_id, "call_1");
+        assert!(
+            !call.retry_safe,
+            "a model cannot promise its own idempotence"
+        );
+    }
+}
