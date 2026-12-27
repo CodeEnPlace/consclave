@@ -2,6 +2,8 @@
 use clave_kernel_lib::{bind_endpoint_with_relay, wire};
 use std::path::Path;
 
+// r[impl tui.direct-actions]
+pub mod actions;
 // r[impl tui.transport]
 pub mod lisp;
 // r[impl tui.transport]

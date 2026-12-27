@@ -24,7 +24,7 @@ pub struct Row {
 }
 
 // r[impl tui.messages]
-/// Read `(tui/event-ids mind)`: the conversation in transcript order.
+/// Decode the transcript ID subscription in conversation order.
 pub fn event_ids(value: &Value) -> Vec<String> {
     match value {
         Value::List(items) => items

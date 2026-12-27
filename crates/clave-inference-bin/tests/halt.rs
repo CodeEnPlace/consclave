@@ -3,6 +3,7 @@ use clave_kernel_lib::{
     Kernel,
     wire::{self, Frame, Op},
 };
+use clave_tui_lib::actions;
 use iroh::{Endpoint, endpoint::presets};
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -180,7 +181,7 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
             let deployment = Deployment::start("halt0001").await;
             let words = "alpha beta gamma delta epsilon zeta eta theta";
             deployment
-                .eval(&format!(r#"(tui/send "halt0001" "{words}")"#))
+                .eval(&actions::send("halt0001", words))
                 .await;
             await_live(&deployment).await;
             deployment.eval(r#"(begin (let minds (assoc minds "halt0001" (assoc (get minds "halt0001") 'transcript
@@ -203,7 +204,7 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
                 "the halted turn was scheduled again: {settled}"
             );
             assert_eq!(settled.matches("status halted").count(), 1, "{settled}");
-            deployment.eval(r#"(tui/send "halt0001" "resumed")"#).await;
+            deployment.eval(&actions::send("halt0001", "resumed")).await;
             deployment
                 .await_transcript(r#"role assistant text "resumed""#)
                 .await;
@@ -220,11 +221,18 @@ async fn termination_still_cancels_when_new_input_already_follows_it() {
         .run_until(timeout(Duration::from_secs(45), async {
             let deployment = Deployment::start("halt0004").await;
             deployment
-                .eval(r#"(tui/send "halt0004" "one two three four five six seven eight")"#)
+                .eval(&actions::send(
+                    "halt0004",
+                    "one two three four five six seven eight",
+                ))
                 .await;
             await_live(&deployment).await;
             deployment
-                .eval(r#"(begin (tui/halt "halt0004") (tui/send "halt0004" "new turn"))"#)
+                .eval(&format!(
+                    "(begin {} {})",
+                    actions::halt("halt0004"),
+                    actions::send("halt0004", "new turn")
+                ))
                 .await;
             deployment
                 .await_transcript(r#"role assistant text "new turn""#)
@@ -249,12 +257,10 @@ async fn repeated_halts_leave_the_mind_ready_for_the_next_statement() {
         .run_until(timeout(Duration::from_secs(45), async {
             let deployment = Deployment::start("halt0002").await;
             let words = "one two three four five six seven eight";
-            deployment
-                .eval(&format!(r#"(tui/send "halt0002" "{words}")"#))
-                .await;
+            deployment.eval(&actions::send("halt0002", words)).await;
             // No wait: the halts race the dispatch deliberately, and the outcome must not depend on who wins.
             for _ in 0..3 {
-                deployment.eval(r#"(tui/halt "halt0002")"#).await;
+                deployment.eval(&actions::halt("halt0002")).await;
             }
             tokio::time::sleep(Duration::from_secs(3)).await;
             let history = deployment.transcript().await;
@@ -264,7 +270,7 @@ async fn repeated_halts_leave_the_mind_ready_for_the_next_statement() {
             );
             assert_eq!(history.matches(" terminate {})").count(), 3, "{history}");
             deployment
-                .eval(r#"(tui/send "halt0002" "after the halts")"#)
+                .eval(&actions::send("halt0002", "after the halts"))
                 .await;
             deployment
                 .await_transcript(r#"role assistant text "after the halts""#)
@@ -336,7 +342,7 @@ async fn halt_only_appends_a_terminate_event_even_without_an_attached_driver() {
             wire::once(&connection, Op::Eval, legacy.as_bytes())
                 .await
                 .unwrap();
-            let id = wire::once(&connection, Op::Eval, br#"(tui/halt "legacy01")"#).await.unwrap();
+            let id = wire::once(&connection, Op::Eval, actions::halt("legacy01").as_bytes()).await.unwrap();
             let value = wire::once(&connection, Op::Query, br#"(list (keys (get minds "legacy01"))
                 (map first (tui/transcript "legacy01")) (get (last (tui/transcript "legacy01")) 2))"#).await.unwrap();
             assert_eq!(String::from_utf8(value).unwrap(), format!(r#"((transcript) ("aaaaaaaa" {}) terminate)"#, String::from_utf8(id).unwrap()));

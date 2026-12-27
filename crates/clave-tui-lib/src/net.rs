@@ -96,12 +96,9 @@ impl Client {
     /// A fault is the failure the composer retains its draft on, so it is returned rather than swallowed.
     // r[impl tui.composer]
     pub async fn send(&self, mind: &str, text: &str) -> Result<String, String> {
-        match self
-            .run(&format!("(tui/send {} {})", string(mind), string(text)))
-            .await?
-        {
+        match self.run(&crate::actions::send(mind, text)).await? {
             Value::String(id) => Ok(id),
-            other => Err(format!("tui/send answered {}", print(&other))),
+            other => Err(format!("send answered {}", print(&other))),
         }
     }
 
@@ -124,9 +121,7 @@ pub fn sidebar() -> String {
 
 /// One conversation's entry IDs, in transcript order.
 // r[impl tui.messages]
-pub fn event_ids(mind: &str) -> String {
-    format!("(tui/event-ids {})", string(mind))
-}
+pub use crate::actions::event_ids;
 
 /// One entry's presentation.
 // r[impl tui.tool-renderer]
@@ -499,28 +494,14 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (kernel, client) = connected().await;
-                client
-                    .run(
-                        "(begin (let tui/send (fn (mind text) \
-                         (if (= text \"\") (get {} 'refused) (list->string (concat (string->list mind) '(45) (string->list text)))))) 'ok)",
-                    )
-                    .await
-                    .unwrap();
-                assert_eq!(
-                    client.send("aaaaaaaa", "hello").await.unwrap(),
-                    "aaaaaaaa-hello"
-                );
-                assert!(
-                    client.send("aaaaaaaa", "").await.is_err(),
-                    "a fault must reach the composer so it can retain the draft"
-                );
-
-                // A draft is data, never source: quotes and parentheses in it cannot become part of the form.
-                assert_eq!(
-                    client.send("aaaaaaaa", "a \"quoted\" (form)").await.unwrap(),
-                    "aaaaaaaa-a \"quoted\" (form)"
-                );
-
+                client.run(r#"(begin (let minds {"aaaaaaaa" {transcript ()}} tui/send (fn (mind text) false)) true)"#)
+                    .await.unwrap();
+                let id = client.send("aaaaaaaa", r#"a "quoted" (form)"#).await.unwrap();
+                let ids = client.query(&event_ids("aaaaaaaa")).await.unwrap();
+                assert_eq!(ids, Value::list([Value::String(id)]));
+                assert_eq!(client.query(r#"(get (get (last (get (get minds "aaaaaaaa") 'transcript)) 3) 'text)"#)
+                    .await.unwrap(), Value::String(r#"a "quoted" (form)"#.into()));
+                assert!(client.send("missing", "hello").await.is_err());
                 // r[verify tui.inline-completion] the helper is consulted read-only, so completing cannot bind.
                 client
                     .run(
@@ -671,7 +652,10 @@ mod tests {
     #[test]
     fn the_forms_name_only_the_hooks_and_quote_their_arguments() {
         assert_eq!(sidebar(), "(tui/ordered-sidebar)");
-        assert_eq!(event_ids("aaaaaaaa"), "(tui/event-ids \"aaaaaaaa\")");
+        assert_eq!(
+            event_ids("aaaaaaaa"),
+            r#"(map first (get (get minds "aaaaaaaa" {}) 'transcript '()))"#
+        );
         assert_eq!(
             render_event("aaaaaaaa", "e1"),
             "(tui/render-event \"aaaaaaaa\" \"e1\")"

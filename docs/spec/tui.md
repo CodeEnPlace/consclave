@@ -6,11 +6,14 @@ The `clave` command connects to the selected kernel over iroh using the callerâ€
 r[tui.sidebar]
 The sidebar follows (tui/sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
 
+r[tui.direct-actions]
+The terminal supplies its own forms to reorder the sidebar, register minds, read event IDs, send statements, halt inference, and read or edit history. These actions require no installed action hooks.
+
 r[tui.new-mind]
 New Mind stays at the bottom of the sidebar. Clicking it or pressing Enter on it registers a fresh random mind and opens its chat. Existing minds keep their records.
 
 r[tui.messages]
-An open conversation follows (tui/event-ids mind) in transcript order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row. One empty line separates visible entries.
+An open conversation watches the IDs in the selected transcript directly, in order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row. One empty line separates visible entries.
 
 r[tui.tool-renderer]
 Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live|final color "text" format). Format is plain or markdown and defaults to plain when omitted. The stock renderer selects Markdown for user and assistant messages, including answer-only streams.
@@ -22,7 +25,7 @@ r[tui.color]
 A one-column bar marks each wrapped entry line in its rendererâ€™s color. Prose uses the terminal foreground. Markdown headings, emphasis and code have distinct colors. Markup stays visible. Control characters in labels or text cannot issue terminal commands.
 
 r[tui.composer]
-Sending calls (tui/send mind text) as the connected caller. Success appends an ordinary user statement directly to the selected transcript and returns its event ID. The composer clears on success and retains the draft on failure.
+The terminal appends an ordinary user statement directly to the selected transcript as the connected caller and receives its event ID. The composer clears on success and retains the draft on failure.
 
 r[tui.inline-editor]
 The composer accepts prose and inline expressions delimited by double parentheses. Parentheses inside strings or comments are literal. An incomplete expression can be edited without sending it.

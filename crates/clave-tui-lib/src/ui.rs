@@ -690,7 +690,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                 );
             }
             // r[impl tui.new-mind]
-            Some(Action::NewMind) => match client.run("(tui/new-mind)").await {
+            Some(Action::NewMind) => match client.run(crate::actions::NEW_MIND).await {
                 Ok(Value::String(id)) => {
                     screen.open(&id);
                     screen.mode = Mode::Chat;
@@ -701,7 +701,7 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
             },
             Some(Action::Halt) => {
                 if let Some(mind) = &screen.chat {
-                    let form = format!("(tui/halt {})", crate::net::string(mind));
+                    let form = crate::actions::halt(mind);
                     match client.run(&form).await {
                         Ok(_) => {
                             screen.status_error = false;

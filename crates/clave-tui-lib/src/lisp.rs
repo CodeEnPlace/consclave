@@ -7,17 +7,6 @@ use clave_kernel_lib::wire::{self, Op};
 use clave_lang::{Value, print, read};
 use iroh::endpoint::Connection;
 
-// r[impl minds.halt]
-const ORIGINAL_HALT_FORM: &str = r#"(fn (mind)
-    (if (get (get minds mind) 'can-halt false) true (get {} 'inferer-does-not-support-halt))
-    (if (= (type-of (get (get minds mind) 'transcript)) 'list) true (get {} 'invalid-transcript))
-    (let id (fresh-id) at (now-ms))
-    `(begin
-       (let minds (assoc minds ,mind (assoc
-         (assoc (get minds ,mind) 'transcript (append (tui/transcript ,mind) (list ,id ,at 'halt {})))
-         'halt ,id)))
-       ,id))"#;
-
 /// Install the stock hooks while preserving operator definitions.
 ///
 /// r[tui.transport]: the forms are evaluated over the caller's own connection, so each binding is owned by
@@ -44,9 +33,7 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
     for source in [
         include_str!("tui.cl"),
         include_str!("context.cl"),
-        include_str!("history.cl"),
         include_str!("tree.cl"),
-        include_str!("halt.cl"),
     ] {
         bundled.extend(definitions(source)?);
     }
@@ -68,10 +55,11 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
                     }
                     Err(error) => Err(error),
                     Ok(_) => {
-                        let mut old_forms = Vec::new();
-                        if name == "tui/halt-form" {
-                            old_forms.push(ORIGINAL_HALT_FORM.to_owned());
+                        if name == "tui/discovery" {
+                            let old = "'(tui/current-mind mail/send tui/new-mind minds/SYSTEM.md minds/AGENTS.md minds/default-model tui/render-event tui/sidebar uneval)";
+                            return Ok(Some(format!("(if (= tui/discovery {old}) (begin {form} true) true)")));
                         }
+                        let mut old_forms = Vec::new();
                         for (_, binding) in previous.iter().filter(|(n, _)| n == &name) {
                             let Value::List(parts) = read(binding)? else {
                                 unreachable!()
@@ -152,37 +140,13 @@ async fn evaluate(connection: &Connection, op: Op, form: &str) -> Result<Value, 
 mod tests {
     use super::*;
 
-    // r[verify minds.halt]
-    #[tokio::test(flavor = "current_thread")]
-    async fn installation_upgrades_only_the_original_halt_form() {
-        use clave_kernel_lib::Kernel;
-        use iroh::{Endpoint, endpoint::presets};
-        tokio::task::LocalSet::new().run_until(async {
-            let state = tempfile::tempdir().unwrap();
-            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path()).await.unwrap();
-            let client = Endpoint::bind(presets::N0).await.unwrap();
-            let connection = wire::connect(&client, kernel.addr()).await.unwrap();
-            let original = format!("(begin (let tui/halt-form {ORIGINAL_HALT_FORM} minds {{\"aaaaaaaa\" {{transcript ()}}}}) true)");
-            evaluate(&connection, Op::Eval, &original).await.unwrap();
-            install(&connection).await.unwrap();
-            evaluate(&connection, Op::Eval, r#"(tui/halt "aaaaaaaa")"#).await.unwrap();
-            assert_eq!(evaluate(&connection, Op::Query, r#"(get (last (tui/transcript "aaaaaaaa")) 2)"#).await.unwrap(), Value::sym("terminate"));
-            evaluate(&connection, Op::Eval, "(begin (let tui/halt-form (fn (mind) 'custom)) true)").await.unwrap();
-            install(&connection).await.unwrap();
-            assert_eq!(evaluate(&connection, Op::Query, "(tui/halt-form false)").await.unwrap(), Value::sym("custom"));
-            kernel.shutdown().await.unwrap();
-        }).await;
-    }
-
     // r[verify tui.transport]
     #[test]
     fn the_bundle_is_a_sequence_of_single_named_definitions() {
         let bundled = definitions(include_str!("tui.cl")).unwrap();
         for hook in [
             "tui/sidebar",
-            "tui/event-ids",
             "tui/render-event",
-            "tui/send",
             "tui/inline-sexp-helper-completions",
         ] {
             assert!(bundled.iter().any(|(name, _)| name == hook), "{hook}");

@@ -3,7 +3,7 @@ use clave_kernel_lib::{
     Kernel,
     wire::{self, Frame, Op},
 };
-use clave_tui_lib::lisp;
+use clave_tui_lib::{actions, lisp};
 use iroh::{Endpoint, endpoint::presets};
 use tokio::{sync::mpsc, task::LocalSet};
 
@@ -21,6 +21,7 @@ const TRANSCRIPT: &str = r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (as
   ("entry009" 9 finish {reason provider_error detail "connection reset" request_id "request01"})
 )))) 'ok)"#;
 
+// r[verify tui.direct-actions]
 // r[verify tui.new-mind]
 #[tokio::test(flavor = "current_thread")]
 async fn new_mind_registers_distinct_empty_records_and_preserves_existing_minds() {
@@ -36,9 +37,23 @@ async fn new_mind_registers_distinct_empty_records_and_preserves_existing_minds(
             wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
                 .await
                 .unwrap();
+            for old in [
+                "tui/reorder",
+                "tui/new-mind",
+                "tui/event-ids",
+                "tui/send",
+                "tui/halt",
+                "tui/edit-text",
+                "tui/change-history",
+            ] {
+                let err = wire::once(&conn, Op::Query, old.as_bytes())
+                    .await
+                    .unwrap_err();
+                assert_eq!(err, format!("unbound symbol {old}"));
+            }
             let mut ids = Vec::new();
             for _ in 0..2 {
-                let bytes = wire::once(&conn, Op::Eval, b"(tui/new-mind)")
+                let bytes = wire::once(&conn, Op::Eval, actions::NEW_MIND.as_bytes())
                     .await
                     .unwrap();
                 let clave_lang::Value::String(id) =
@@ -143,7 +158,7 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
             );
             // IDs remain addressable even when the default renderer gives an entry no visible text.
             assert_eq!(
-                wire::once(&conn, Op::Query, b"(tui/event-ids \"aaaaaaaa\")")
+                wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                     .await
                     .unwrap(),
                 br#"("entry001" "entry002" "entry003" "entry004" "entry005" "entry007" "entry008" "config01" "entry009")"#
@@ -300,14 +315,18 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
             wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
                 .await
                 .unwrap();
-            let sent = wire::once(&conn, Op::Eval, br#"(tui/send "aaaaaaaa" "hello")"#)
-                .await
-                .unwrap();
+            let sent = wire::once(
+                &conn,
+                Op::Eval,
+                actions::send("aaaaaaaa", "hello").as_bytes(),
+            )
+            .await
+            .unwrap();
             let id = String::from_utf8(sent).unwrap();
             let id = id.trim_matches('"');
             assert_eq!(id.len(), 8, "{id}");
             // The row the composer just created is the last of the conversation and renders as a human one.
-            let ids = wire::once(&conn, Op::Query, b"(tui/event-ids \"aaaaaaaa\")")
+            let ids = wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                 .await
                 .unwrap();
             assert!(
@@ -321,18 +340,17 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
                 wire::once(&conn, Op::Query, form.as_bytes()).await.unwrap(),
                 br#"(final magenta "hello" markdown)"#
             );
-            // A composer cannot invent a mind, send a non-string, or send through a read-only subscription.
-            for form in [
-                r#"(tui/send "bbbbbbbb" "hello")"#,
-                r#"(tui/send "aaaaaaaa" 42)"#,
-            ] {
-                assert!(
-                    wire::once(&conn, Op::Eval, form.as_bytes()).await.is_err(),
-                    "{form}"
-                );
-            }
             assert!(
-                wire::once(&conn, Op::Query, br#"(tui/send "aaaaaaaa" "no")"#)
+                wire::once(
+                    &conn,
+                    Op::Eval,
+                    actions::send("bbbbbbbb", "hello").as_bytes()
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                wire::once(&conn, Op::Query, actions::send("aaaaaaaa", "no").as_bytes())
                     .await
                     .is_err()
             );
@@ -350,8 +368,8 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
                 ),
                 // Strings and numbers are not candidates.
                 (
-                    r#"(tui/inline-sexp-helper-completions '("x" 42 tui/new-) 0)"#,
-                    "((tui/new-mind))",
+                    r#"(tui/inline-sexp-helper-completions '("x" 42 mail/se) 0)"#,
+                    "((mail/send))",
                 ),
                 // Maps are visited in key order, key before value.
                 (
@@ -384,7 +402,7 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
                 "{everything}"
             );
             assert!(!everything.contains("(tui/matches)") && !everything.contains("(+)"));
-            for name in ["(minds/SYSTEM.md)", "(tui/sidebar)", "(tui/new-mind)"] {
+            for name in ["(minds/SYSTEM.md)", "(tui/sidebar)", "(mail/send)"] {
                 assert!(
                     everything.contains(name),
                     "{name} missing from {everything}"

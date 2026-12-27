@@ -271,6 +271,19 @@ impl Tree {
     /// drawn rows, so folding a group away cannot change where J lands.
     // r[impl tui.tree-order]
     pub fn reorder_form(&self, direction: char) -> Option<String> {
+        // A duplicated row identity makes the saved order ambiguous for every client.
+        // r[impl tui.tree-order]
+        fn unique<'a>(nodes: &'a [Node], seen: &mut HashSet<(bool, &'a str)>) -> bool {
+            nodes.iter().all(|node| match node {
+                Node::Chat { mind, .. } => seen.insert((false, mind)),
+                Node::Group { key, children, .. } => {
+                    seen.insert((true, key)) && unique(children, seen)
+                }
+            })
+        }
+        if !unique(&self.roots, &mut HashSet::new()) {
+            return None;
+        }
         let path = path(&self.roots, self.selected.as_ref()?)?;
         let (&index, parent) = path.split_last()?;
         let mut roots = self.roots.clone();
@@ -307,7 +320,11 @@ impl Tree {
             _ => return None,
         }
         Some(format!(
-            "(tui/reorder '{} '{})",
+            "(if (= ((fn (walk) (walk walk (tui/ordered-sidebar)))
+                (fn (walk nodes) (map (fn (node) (if (= (first node) 'group)
+                    (list 'group (get node 1) (walk walk (get node 3)))
+                    (list 'chat (get node 1)))) nodes))) '{})
+               (begin (let tui/order '{}) 'ok) (get {{}} 'sidebar-moved-under-the-edit))",
             print(&skeleton(&self.roots)),
             print(&skeleton(&roots))
         ))

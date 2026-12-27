@@ -1,8 +1,6 @@
 (begin
   ; r[impl tui.messages]
   (let tui/transcript (fn (mind) (get (get minds mind {}) 'transcript '())))
-  ; r[impl tui.messages]
-  (let tui/event-ids (fn (mind) (map first (tui/transcript mind))))
   ; r[impl tui.sidebar]
   (let tui/label (fn (id) (get (get minds id) 'label id)))
   ; r[impl tui.sidebar]
@@ -71,27 +69,9 @@
     ((fn (entry) (tui/row mind entry (get entry 2)))
      (find (fn (entry) (= (first entry) id)) (tui/transcript mind) false))))
 
-  ; The macro publishes the statement at the caller's top level. Its arguments evaluate exactly once.
-  ; r[impl tui.composer]
-  (let tui/send-form (fn (mind text)
-    (if (= (type-of text) 'string) true (get {} 'expected-message-string))
-    (if (= (type-of (get (get minds mind) 'transcript)) 'list) true (get {} 'invalid-transcript))
-    (let id (fresh-id) at (now-ms))
-    `(begin
-       (let minds (assoc minds ,mind (assoc (get minds ,mind) 'transcript
-         (append (tui/transcript ,mind) (list ,id ,at 'statement (assoc {role user} 'text ,text))))))
-       ,id)))
-  ; r[impl tui.composer]
-  (let tui/send (macro (mind text) `(eval (tui/send-form ,mind ,text))))
-
   ; r[impl tui.inline-completion]
-  (let tui/discovery '(tui/current-mind mail/send tui/new-mind minds/SYSTEM.md minds/AGENTS.md
+  (let tui/discovery '(tui/current-mind mail/send minds/SYSTEM.md minds/AGENTS.md
                        minds/default-model tui/render-event tui/sidebar uneval))
-  ; r[impl tui.new-mind]
-  (let tui/new-mind (macro ()
-    (let id (fresh-id))
-    `(if (get minds ,id false) (get {} 'mind-id-collision)
-       (begin (let minds (assoc minds ,id {})) ,id))))
   ; r[impl tui.inline-completion]
   (let tui/symbols (fn (node)
     (if (= (type-of node) 'symbol) (list node)

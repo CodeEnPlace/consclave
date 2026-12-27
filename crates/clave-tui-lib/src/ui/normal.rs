@@ -1,6 +1,6 @@
 //! Normal-mode commands and event-relative scrollback.
 use super::{Action, Mode, Screen, composer, sidebar};
-use crate::net::{Client, string};
+use crate::net::Client;
 use clave_lang::Value;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -277,10 +277,7 @@ impl Screen {
     pub(super) async fn change(&mut self, client: &Client, op: &str, id: &str) {
         let Some(mind) = &self.chat else { return };
         if op == "load" {
-            match client
-                .query(&format!("(tui/edit-text {} {})", string(mind), string(id)))
-                .await
-            {
+            match client.query(&crate::actions::edit_text(mind, id)).await {
                 Ok(Value::String(text)) => {
                     let cursor = text.len();
                     let draft =
@@ -294,13 +291,7 @@ impl Screen {
             }
         } else {
             let text = if op == "edit" { &self.draft.text } else { "" };
-            let form = format!(
-                "(tui/change-history {} {} '{} {})",
-                string(mind),
-                string(id),
-                op,
-                string(text)
-            );
+            let form = crate::actions::change_history(mind, id, op, text);
             match client.run(&form).await {
                 Ok(_) => {
                     self.finish_edit();

@@ -61,7 +61,7 @@ async fn exchange() {
         .await
         .unwrap();
     assert!(output.next_line().await.unwrap().unwrap().starts_with(mid));
-    let events = format!(r#"(tui/event-ids "{mid}")"#);
+    let events = clave_tui_lib::actions::event_ids(mid);
     let tail = format!(r#"(get (last (get (get minds "{mid}") 'transcript)) 2)"#);
     let mut ended = wire::request(&conn, Op::Watch, tail.as_bytes())
         .await
@@ -72,7 +72,7 @@ async fn exchange() {
         }
     }
     let words = "violet copper silver gold amber indigo";
-    let send = format!(r#"(tui/send "{mid}" "{words}")"#);
+    let send = clave_tui_lib::actions::send(mid, words);
     let sent = wire::once(&conn, Op::Eval, send.as_bytes()).await.unwrap();
     let Value::String(user_id) = read(std::str::from_utf8(&sent).unwrap()).unwrap() else {
         panic!("expected an event ID");
@@ -149,9 +149,13 @@ async fn exchange() {
     );
     assert!(!history.contains("tool_call"), "{history}");
     // r[verify tui.history-replay]
-    let cut = format!(
-        r#"(tui/change-history "{mid}" (first (first (tui/transcript "{mid}"))) 'truncate "")"#
-    );
+    let first = wire::once(&conn, Op::Query, format!("(first {events})").as_bytes())
+        .await
+        .unwrap();
+    let Value::String(first) = read(std::str::from_utf8(&first).unwrap()).unwrap() else {
+        panic!("missing first ID")
+    };
+    let cut = clave_tui_lib::actions::change_history(mid, &first, "truncate", "");
     wire::once(&conn, Op::Eval, cut.as_bytes()).await.unwrap();
     assert_eq!(
         wire::once(&conn, Op::Query, events.as_bytes())
@@ -162,7 +166,7 @@ async fn exchange() {
     wire::once(
         &conn,
         Op::Eval,
-        format!(r#"(tui/send "{mid}" "fresh branch")"#).as_bytes(),
+        clave_tui_lib::actions::send(mid, "fresh branch").as_bytes(),
     )
     .await
     .unwrap();

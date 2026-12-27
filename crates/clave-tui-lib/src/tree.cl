@@ -65,35 +65,4 @@
         (tui/order-ids tui/order)))
      (tui/sidebar))))
 
-  ; r[impl tui.tree-order]
-  (let tui/skeleton (fn (nodes)
-    (map (fn (node)
-      (if (= (first node) 'group)
-          (list 'group (get node 1) (tui/skeleton (get node 3)))
-          (list 'chat (get node 1))))
-      nodes)))
-
-  ; r[impl tui.tree-order]
-  (let tui/subset? (fn (a b)
-    (= false (find (fn (x) (if (= false (find (fn (y) (= y x)) b false)) true false)) a false))))
-  ; One occurrence each, decided without a length native.
-  ; r[impl tui.tree-order]
-  (let tui/distinct? (fn (ids)
-    (= false (find (fn (x) (if (= (filter (fn (y) (= y x)) ids) (list x)) false true)) ids false))))
-
-  ; A move names the tree it was computed from. Rebinding only when that tree is still the live one is what
-  ; stops two clients, or a client holding a stale sidebar sample, from silently discarding each other's work.
-  ; r[impl tui.tree-order]
-  (let tui/reorder-form (fn (expected next)
-    (if (= (tui/skeleton (tui/ordered-sidebar)) expected) true (get {} 'sidebar-moved-under-the-edit))
-    ((fn (before after)
-       (if (tui/distinct? after) true (get {} 'duplicate-row-in-new-order))
-       (if (tui/subset? before after) true (get {} 'new-order-drops-a-row))
-       (if (tui/subset? after before) true (get {} 'new-order-invents-a-row)))
-     (tui/order-ids expected) (tui/order-ids next))
-    ; The order is data: quoted, so publishing it cannot evaluate the rows it names.
-    `(begin (let tui/order ',next) 'ok)))
-  ; The macro publishes the order at the caller's top level, as tui/send does for a statement.
-  ; r[impl tui.tree-order]
-  (let tui/reorder (macro (expected next) `(eval (tui/reorder-form ,expected ,next))))
   'ok)

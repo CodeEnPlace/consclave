@@ -1,12 +1,12 @@
 //! Rewriting a mind's history against a real kernel: what a change does, and the far longer list of what it
-//! refuses to do. Every test drives the hooks over an authenticated iroh connection, because the lock on a
+//! refuses to do. Every test submits the terminal forms over an authenticated iroh connection, because the lock on a
 //! mind's record is the thing that decides whether a terminal may write at all.
 use clave_kernel_lib::{
     Kernel,
     wire::{self, Op},
 };
 use clave_lang::{Value, print, read};
-use clave_tui_lib::lisp;
+use clave_tui_lib::{actions, lisp};
 use iroh::{Endpoint, endpoint::presets};
 use tokio::{sync::mpsc, task::LocalSet};
 
@@ -59,7 +59,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
             // The editor opens the stored text, not the rendered row.
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/edit-text "aaaaaaaa" "e2")"#)
+                    wire::once(&conn, Op::Query, actions::edit_text("aaaaaaaa", "e2").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -70,7 +70,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
                 wire::once(
                     &conn,
                     Op::Eval,
-                    br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                    actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
                 )
                 .await
                 .unwrap(),
@@ -87,7 +87,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
             // survives untouched.
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/event-ids "aaaaaaaa")"#)
+                    wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -110,7 +110,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
                     wire::once(
                         &conn,
                         Op::Query,
-                        format!(r#"(tui/edit-text "aaaaaaaa" "{event}")"#).as_bytes()
+                        actions::edit_text("aaaaaaaa", event).as_bytes()
                     )
                     .await
                     .unwrap()
@@ -194,7 +194,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
                 wire::once(
                     &conn,
                     Op::Eval,
-                    br#"(tui/change-history "aaaaaaaa" "e6" 'delete "")"#,
+                    actions::change_history("aaaaaaaa", "e6", "delete", "").as_bytes(),
                 )
                 .await
                 .unwrap(),
@@ -209,7 +209,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
             assert_eq!(none, "false");
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/event-ids "aaaaaaaa")"#)
+                    wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -254,13 +254,13 @@ async fn a_truncation_removes_the_focused_event_through_the_tail() {
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e3" 'truncate "")"#,
+                actions::change_history("aaaaaaaa", "e3", "truncate", "").as_bytes(),
             )
             .await
             .unwrap();
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/event-ids "aaaaaaaa")"#)
+                    wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -297,32 +297,28 @@ async fn a_refused_change_leaves_the_transcript_and_the_fork_pointer_alone() {
             for (form, reason) in [
                 // An event ID the operator could see but the transcript no longer holds.
                 (
-                    r#"(tui/change-history "aaaaaaaa" "gone" 'edit "x")"#,
+                    actions::change_history("aaaaaaaa", "gone", "edit", "x"),
                     "tui/history-unknown-event",
                 ),
                 (
-                    r#"(tui/change-history "bbbbbbbb" "e2" 'edit "x")"#,
+                    actions::change_history("bbbbbbbb", "e2", "edit", "x"),
                     "tui/history-unknown-mind",
                 ),
                 // Only a user or assistant statement is editable; a tool call is the provider's record.
                 (
-                    r#"(tui/change-history "aaaaaaaa" "e4" 'edit "x")"#,
+                    actions::change_history("aaaaaaaa", "e4", "edit", "x"),
                     "tui/history-not-a-statement",
                 ),
                 (
-                    r#"(tui/change-history "aaaaaaaa" "e4" 'delete "")"#,
+                    actions::change_history("aaaaaaaa", "e4", "delete", ""),
                     "tui/history-not-a-statement",
                 ),
                 (
-                    r#"(tui/change-history "aaaaaaaa" "e1" 'delete "")"#,
+                    actions::change_history("aaaaaaaa", "e1", "delete", ""),
                     "tui/history-not-a-statement",
                 ),
                 (
-                    r#"(tui/change-history "aaaaaaaa" "e2" 'edit 42)"#,
-                    "tui/history-expected-string",
-                ),
-                (
-                    r#"(tui/change-history "aaaaaaaa" "e2" 'reword "x")"#,
+                    actions::change_history("aaaaaaaa", "e2", "reword", "x"),
                     "tui/history-unknown-action",
                 ),
             ] {
@@ -337,15 +333,15 @@ async fn a_refused_change_leaves_the_transcript_and_the_fork_pointer_alone() {
                 wire::once(
                     &conn,
                     Op::Query,
-                    br#"(tui/change-history "aaaaaaaa" "e2" 'edit "x")"#
+                    actions::change_history("aaaaaaaa", "e2", "edit", "x").as_bytes()
                 )
                 .await
                 .is_err()
             );
             // Reading an unknown or unreadable event is a fault too, not an empty string.
             for form in [
-                r#"(tui/edit-text "aaaaaaaa" "gone")"#,
-                r#"(tui/edit-text "aaaaaaaa" "e4")"#,
+                actions::edit_text("aaaaaaaa", "gone"),
+                actions::edit_text("aaaaaaaa", "e4"),
             ] {
                 assert!(
                     wire::once(&conn, Op::Query, form.as_bytes()).await.is_err(),
@@ -401,13 +397,13 @@ async fn a_cut_may_leave_an_unmatched_call_or_nothing_at_all() {
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e5" 'truncate "")"#,
+                actions::change_history("aaaaaaaa", "e5", "truncate", "").as_bytes(),
             )
             .await
             .unwrap();
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/event-ids "aaaaaaaa")"#)
+                    wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -431,13 +427,13 @@ async fn a_cut_may_leave_an_unmatched_call_or_nothing_at_all() {
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e1" 'truncate "")"#,
+                actions::change_history("aaaaaaaa", "e1", "truncate", "").as_bytes(),
             )
             .await
             .unwrap();
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, br#"(tui/event-ids "aaaaaaaa")"#)
+                    wire::once(&conn, Op::Query, actions::event_ids("aaaaaaaa").as_bytes())
                         .await
                         .unwrap()
                 ),
@@ -531,7 +527,7 @@ async fn a_call_still_waiting_for_its_result_blocks_a_change_unless_it_is_retain
             let outcome = wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await;
             assert!(
@@ -553,7 +549,7 @@ async fn a_call_still_waiting_for_its_result_blocks_a_change_unless_it_is_retain
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await
             .unwrap();
@@ -608,7 +604,7 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
             let outcome = wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await;
             assert!(
@@ -644,7 +640,7 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
             let outcome = wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await;
             assert!(
@@ -684,7 +680,7 @@ async fn only_an_admin_terminal_may_rewrite_a_mind_s_own_record() {
             let outcome = wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await;
             assert!(
@@ -704,7 +700,7 @@ async fn only_an_admin_terminal_may_rewrite_a_mind_s_own_record() {
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(tui/change-history "aaaaaaaa" "e2" 'edit "add three numbers")"#,
+                actions::change_history("aaaaaaaa", "e2", "edit", "add three numbers").as_bytes(),
             )
             .await
             .unwrap();
