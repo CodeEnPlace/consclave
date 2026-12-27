@@ -85,6 +85,9 @@ Bindings introduced inside `do` are local to its body. Its forms run in order an
 r[eval.eval]
 `eval` takes one operand. Its resulting value is evaluated as code with the caller’s bindings and authority.
 
+r[eval.uneval]
+`uneval` returns Lisp data describing a value. Functions and macros expose their parameter list and body forms in order. Captured bindings surround that form. Inspecting an external handle or volatile value never calls or waits for its provider.
+
 r[eval.fresh]
 Each `eval` runs its code anew. Evaluating the same function form twice creates distinct functions. Two bindings to one evaluated function retain the same identity.
 

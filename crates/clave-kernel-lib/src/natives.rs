@@ -207,6 +207,13 @@ native!(render, settled, |_scope, args| {
     };
     Ok(Value::String(clave_lang::print(v)))
 });
+// r[impl eval.uneval]
+native!(uneval, unchanged, |_scope, args| {
+    let [value] = args.as_slice() else {
+        return Err(Error::InvalidArguments("uneval expects one value"));
+    };
+    crate::snapshot::uneval(value)
+});
 // r[impl external.handle]
 fn external(args: &[Value], query: bool) -> Result<Value, Error> {
     let [Value::String(peer), Value::List(parts)] = args else {
@@ -367,6 +374,7 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("now-ms", now_ms),
     ("read", parse),
     ("print", render),
+    ("uneval", uneval),
     ("clave/external-query", external_query),
     ("clave/external-mutation", external_mutation),
 ];
