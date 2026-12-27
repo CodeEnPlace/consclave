@@ -41,7 +41,7 @@ impl Storage {
                 if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(name, _)) if name == "list")
                 {
                     for (key, native) in natives::initial().entries {
-                        if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "string-lines" | "uneval" | "last" | "append" | "concat" | "fresh-id" | "now-ms" | "string-append" | "string-prefix?" | "symbol->string" | "type-of" | "clave/binding-names"))
+                        if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "uneval" | "last" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))
                         {
                             saved.entries.entry(key).or_insert(native);
                         }

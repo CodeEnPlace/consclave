@@ -291,43 +291,33 @@ native!(concat, unchanged, |_scope, args| {
     Ok(Value::List(items))
 });
 
-// r[impl primitive.string-lines]
-native!(string_lines, settled, |_scope, args| {
+// r[impl primitive.text]
+native!(string_to_list, settled, |_scope, args| {
     let [Value::String(text)] = args.as_slice() else {
-        return Err(Error::TypeMismatch("string-lines expects one string"));
+        return Err(Error::TypeMismatch("string->list expects one string"));
     };
     Ok(Value::list(
-        text.lines().map(|line| Value::String(line.to_owned())),
+        text.chars().map(|c| Value::num(u32::from(c).into())),
     ))
 });
+
 // r[impl primitive.text]
-native!(string_append, settled, |_scope, args| {
-    let mut joined = String::new();
-    for value in args {
-        let Value::String(text) = value else {
-            return Err(Error::TypeMismatch("string-append expects strings"));
+native!(list_to_string, settled, |_scope, args| {
+    let [Value::List(points)] = args.as_slice() else {
+        return Err(Error::TypeMismatch("list->string expects one list"));
+    };
+    let mut text = String::with_capacity(points.len());
+    for point in points {
+        let Value::Number(n) = point else {
+            return Err(Error::TypeMismatch("expected a Unicode scalar value"));
         };
-        joined.push_str(&text);
+        let code = n.0 as u32;
+        let ch = char::from_u32(code)
+            .filter(|_| f64::from(code) == n.0)
+            .ok_or(Error::InvalidArguments("invalid Unicode scalar value"))?;
+        text.push(ch);
     }
-    Ok(Value::String(joined))
-});
-// r[impl primitive.text]
-native!(string_prefix, settled, |_scope, args| {
-    let [Value::String(prefix), Value::String(text)] = args.as_slice() else {
-        return Err(Error::TypeMismatch("string-prefix? expects two strings"));
-    };
-    Ok(Value::sym(if text.starts_with(prefix) {
-        "true"
-    } else {
-        "false"
-    }))
-});
-// r[impl primitive.text]
-native!(symbol_name, settled, |_scope, args| {
-    let [Value::Symbol(name)] = args.as_slice() else {
-        return Err(Error::TypeMismatch("symbol->string expects a symbol"));
-    };
-    Ok(Value::String(name.clone()))
+    Ok(Value::String(text))
 });
 // r[impl primitive.text]
 native!(type_of, unchanged, |_scope, args| {
@@ -347,16 +337,6 @@ native!(type_of, unchanged, |_scope, args| {
         Value::Volatile(_) => "volatile",
     }))
 });
-// r[impl primitive.binding-names]
-native!(binding_names, unchanged, |scope, args| {
-    if !args.is_empty() {
-        return Err(Error::InvalidArguments(
-            "clave/binding-names expects no arguments",
-        ));
-    }
-    Ok(Value::list(scope.globals.entries.keys().cloned()))
-});
-
 // r[impl kernel.initial]
 pub const NATIVES: &[(&str, NativeFn)] = &[
     ("+", add),
@@ -374,12 +354,9 @@ pub const NATIVES: &[(&str, NativeFn)] = &[
     ("concat", concat),
     ("rest", rest),
     ("keys", keys),
-    ("string-append", string_append),
-    ("string-lines", string_lines),
-    ("string-prefix?", string_prefix),
-    ("symbol->string", symbol_name),
+    ("string->list", string_to_list),
+    ("list->string", list_to_string),
     ("type-of", type_of),
-    ("clave/binding-names", binding_names),
     ("fresh-id", fresh_id),
     ("now-ms", now_ms),
     ("read", parse),
