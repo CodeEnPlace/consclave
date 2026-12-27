@@ -34,7 +34,7 @@ r[tui.multiline]
 The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
 
 r[tui.modes]
-Chat opens in Insert mode. Esc returns to Normal chat focus. In Normal mode Tab switches panes and Esc halts the selected mind. Selecting a chat previews it. Enter or i focuses its composer. A bottom bar shows the mode and available keys.
+Chat opens in Insert mode. Esc returns to Normal chat focus. In Normal mode Tab switches panes and Esc appends a terminate event to the selected mind’s transcript. Selecting a chat previews it. Enter or i focuses its composer. A bottom bar shows the mode and available keys.
 
 r[tui.history-focus]
 In Normal chat mode j/k focus the next/previous visible event. Focus follows its event ID as new events arrive. Wheel scrolling and PageUp/PageDown reveal wrapped history. Scrolling to the end resumes following new messages.

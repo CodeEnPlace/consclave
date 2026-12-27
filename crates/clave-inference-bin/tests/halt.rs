@@ -183,7 +183,8 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
                 .eval(&format!(r#"(tui/send "halt0001" "{words}")"#))
                 .await;
             await_live(&deployment).await;
-            deployment.eval(r#"(tui/halt "halt0001")"#).await;
+            deployment.eval(r#"(begin (let minds (assoc minds "halt0001" (assoc (get minds "halt0001") 'transcript
+                (append (tui/transcript "halt0001") '("stop0001" 1 terminate {}))))) true)"#).await;
             deployment.await_transcript("reason halted").await;
             let history = deployment.transcript().await;
             assert!(
@@ -214,6 +215,35 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
 
 // r[verify minds.halt]
 #[tokio::test(flavor = "current_thread")]
+async fn termination_still_cancels_when_new_input_already_follows_it() {
+    LocalSet::new()
+        .run_until(timeout(Duration::from_secs(45), async {
+            let deployment = Deployment::start("halt0004").await;
+            deployment
+                .eval(r#"(tui/send "halt0004" "one two three four five six seven eight")"#)
+                .await;
+            await_live(&deployment).await;
+            deployment
+                .eval(r#"(begin (tui/halt "halt0004") (tui/send "halt0004" "new turn"))"#)
+                .await;
+            deployment
+                .await_transcript(r#"role assistant text "new turn""#)
+                .await;
+            let history = deployment.transcript().await;
+            assert!(history.contains("reason halted"), "{history}");
+            assert!(
+                !history
+                    .contains(r#"role assistant text "one two three four five six seven eight""#),
+                "{history}"
+            );
+            deployment.shutdown().await;
+        }))
+        .await
+        .expect("terminate and resume exceeded the deadline");
+}
+
+// r[verify minds.halt]
+#[tokio::test(flavor = "current_thread")]
 async fn repeated_halts_leave_the_mind_ready_for_the_next_statement() {
     LocalSet::new()
         .run_until(timeout(Duration::from_secs(45), async {
@@ -232,7 +262,7 @@ async fn repeated_halts_leave_the_mind_ready_for_the_next_statement() {
                 !history.contains(&format!(r#"role assistant text "{words}""#)),
                 "a halted turn answered anyway: {history}"
             );
-            assert_eq!(history.matches(" halt {})").count(), 3, "{history}");
+            assert_eq!(history.matches(" terminate {})").count(), 3, "{history}");
             deployment
                 .eval(r#"(tui/send "halt0002" "after the halts")"#)
                 .await;
@@ -260,7 +290,7 @@ async fn a_halt_abandons_a_tool_call_that_has_not_started() {
                         '("hcall001" 2 tool_call {{tool "clave" status queued
                             source "(begin (let halt/ran true) 42)" request_id "hreq0001"}}))
                         '("hfin0001" 3 finish {{request_id "hreq0001" reason tool_use}}))
-                        '("hhalt001" 4 halt {{}}))))) true)"#,
+                        '("hhalt001" 4 terminate {{}}))))) true)"#,
                 deployment.transcript_form()
             );
             deployment.eval(&batch).await;
@@ -288,13 +318,9 @@ async fn a_halt_abandons_a_tool_call_that_has_not_started() {
         .expect("halt scenario exceeded its deadline");
 }
 
-/// An inferer too old to understand a halt entry must never be handed one.
-///
-/// The capability marker is written by the driver when it attaches, so a registry that no upgraded driver
-/// has touched refuses the halt outright rather than appending an entry that would stop the old scheduler.
 // r[verify minds.halt]
 #[tokio::test(flavor = "current_thread")]
-async fn a_mind_without_the_capability_marker_refuses_to_be_halted() {
+async fn halt_only_appends_a_terminate_event_even_without_an_attached_driver() {
     LocalSet::new()
         .run_until(timeout(Duration::from_secs(30), async {
             let state = tempfile::tempdir().unwrap();
@@ -304,29 +330,16 @@ async fn a_mind_without_the_capability_marker_refuses_to_be_halted() {
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let connection = wire::connect(&client, kernel.addr()).await.unwrap();
             clave_tui_lib::lisp::install(&connection).await.unwrap();
-            // A record an older inferer owns: a real transcript, and nothing claiming halt support.
+            // The terminal can record the event before a driver attaches.
             let legacy = r#"(begin (let minds (assoc minds "legacy01"
-                {transcript ("aaaaaaaa" 1 statement {role user text "hello"})})) true)"#;
+                {transcript (("aaaaaaaa" 1 statement {role user text "hello"}))})) true)"#;
             wire::once(&connection, Op::Eval, legacy.as_bytes())
                 .await
                 .unwrap();
-            let refused = wire::once(&connection, Op::Eval, br#"(tui/halt "legacy01")"#).await;
-            assert!(
-                refused.is_err(),
-                "an old inferer was handed a halt entry: {refused:?}"
-            );
-            let bytes = wire::once(
-                &connection,
-                Op::Query,
-                br#"(get (get minds "legacy01") 'transcript)"#,
-            )
-            .await
-            .unwrap();
-            let history = String::from_utf8(bytes).unwrap();
-            assert!(
-                !history.contains(" halt "),
-                "the refused halt still reached the transcript: {history}"
-            );
+            let id = wire::once(&connection, Op::Eval, br#"(tui/halt "legacy01")"#).await.unwrap();
+            let value = wire::once(&connection, Op::Query, br#"(list (keys (get minds "legacy01"))
+                (map first (tui/transcript "legacy01")) (get (last (tui/transcript "legacy01")) 2))"#).await.unwrap();
+            assert_eq!(String::from_utf8(value).unwrap(), format!(r#"((transcript) ("aaaaaaaa" {}) terminate)"#, String::from_utf8(id).unwrap()));
             kernel.shutdown().await.unwrap();
         }))
         .await

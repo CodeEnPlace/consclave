@@ -88,13 +88,6 @@ async fn drive(
     active: &stream::Active,
 ) -> Result<(), String> {
     recover(connection, mind).await?;
-    // r[impl minds.halt]
-    let record = mind::record(mind);
-    let capability = format!(
-        "(if (get {record} 'can-halt false) true
-         (begin (let minds (assoc minds \"{mind}\" (assoc {record} 'can-halt true))) true))"
-    );
-    mind::mutate(connection, &capability).await?;
     let wake = format!("(minds/wake \"{mind}\")");
     let watched = format!(
         "(list {} (get {} 'forked-from false) {wake})",
@@ -298,32 +291,25 @@ enum Stop {
 // r[impl minds.halt]
 const HALT_DETAIL: &str = "halted by the terminal";
 
-/// The record field a terminal writes to halt the mind.
-///
-/// Its value is the halt entry's own identifier, so each halt differs from the last. A dispatch reads it
-/// before opening its entry and watches it afterwards: any other value means a halt landed on this request.
-/// Watching the field rather than the transcript keeps the subscription off the live entry's invocation.
+/// Follow event kinds after the open stream. An entry already followed by new input still cancels
+/// this request, and inspecting its kind never forces a streaming payload.
 // r[impl minds.halt]
-fn halt_form(mind: &str) -> String {
-    format!("(get {} 'halt false)", mind::record(mind))
-}
-
-/// Resolve when a halt lands after `baseline`.
-///
-/// Returns only on a halt or a transport failure, so this is always the loser of its `select!` unless the
-/// operator actually halted: a subscription the kernel ends leaves the provider to finish on its own.
-// r[impl minds.halt]
-async fn halted(connection: &Connection, mind: &str, baseline: &Value) -> Result<(), String> {
-    let form = halt_form(mind);
-    let mut watch = wire::request(connection, Op::Watch, form.as_bytes()).await?;
-    while let Frame::Sample(bytes) = wire::frame(&mut watch).await? {
-        let value = clave_lang::read(std::str::from_utf8(&bytes).map_err(wire::message)?)?;
-        if &value != baseline {
-            return Ok(());
+async fn halted(connection: &Connection, mind: &str, mut next: usize) -> Result<(), String> {
+    loop {
+        let form = format!("(get (get {} {next} '()) 2 false)", state::entries(mind));
+        let mut watch = wire::request(connection, Op::Watch, form.as_bytes()).await?;
+        loop {
+            match wire::frame(&mut watch).await? {
+                Frame::Sample(kind) if kind == b"terminate" || kind == b"halt" => return Ok(()),
+                Frame::Sample(kind) if kind == b"false" => continue,
+                Frame::Sample(_) => break,
+                Frame::Done(_) => {
+                    return Err("transcript subscription ended during inference".into());
+                }
+            }
         }
+        next += 1;
     }
-    std::future::pending::<()>().await;
-    Ok(())
 }
 
 /// Run one provider request: open the streaming entry, dispatch, then write the completed batch.
@@ -391,10 +377,6 @@ async fn dispatch(
         paused: turn.paused,
     };
 
-    // r[impl minds.halt]
-    // Read before the entry is opened: a halt between the two changes the tail and `open` loses the race
-    // instead, so no halt can slip into the gap and be mistaken for the baseline.
-    let baseline = &history.halt;
     let parts = active.begin(&request);
     let opened = state::open(
         connection,
@@ -419,7 +401,7 @@ async fn dispatch(
     // r[impl minds.halt]
     let outcome = tokio::select! {
         reason = connection.closed() => return Err(reason.to_string()),
-        result = halted(connection, mind, baseline) => { result?; Err(Stop::Halted) }
+        result = halted(connection, mind, index + 1) => { result?; Err(Stop::Halted) }
         result = provider.infer(&input, &mut emit) => result.map_err(Stop::Provider),
     };
     parts.finish(match &outcome {

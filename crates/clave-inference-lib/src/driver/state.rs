@@ -25,7 +25,6 @@ pub(crate) fn tail_form(mind: &str) -> String {
 pub(super) struct History {
     pub entries: Vector<Value>,
     pub branch: Value,
-    pub halt: Value,
     pub tail: Value,
     pub startup: Value,
 }
@@ -36,7 +35,7 @@ pub(super) async fn transcript(connection: &Connection, mind: &str) -> Result<Hi
     let record = record(mind);
     let form = format!(
         "(list (get {record} 'forked-from false) (get {record} 'fork-tail false)
-        (get {record} 'fork-startup false) (get {record} 'halt false) {})",
+        (get {record} 'fork-startup false) {})",
         entries(mind)
     );
     let Value::List(mut fields) = query(connection, &form).await? else {
@@ -50,7 +49,6 @@ pub(super) async fn transcript(connection: &Connection, mind: &str) -> Result<Hi
         branch: fields[0].clone(),
         tail: fields[1].clone(),
         startup: fields[2].clone(),
-        halt: fields[3].clone(),
     })
 }
 
@@ -104,12 +102,11 @@ pub(crate) async fn claim_tool(
     let fields = format!("(get {item} 3)");
     let claim =
         format!("(assoc {list} {index} (assoc {item} 3 (assoc {fields} 'status 'running)))");
+    let next = history.entries.len();
     let form = format!(
-        "(if (= (list (first {item}) (get {fields} 'status) {}) '({} queued {}))
+        "(if (= (list (first {item}) (get {fields} 'status) (get (get {list} {next} '()) 0 false)) '({} queued false))
         (begin (let minds (assoc minds \"{mind}\" (assoc {} 'transcript {claim}))) true) false)",
-        super::halt_form(mind),
         print(&Value::String(id.into())),
-        print(&history.halt),
         record(mind)
     );
     Ok(mutate(

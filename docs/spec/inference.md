@@ -55,4 +55,4 @@ r[minds.provider-timeout]
 A provider stream can run beyond two minutes while data keeps arriving. Two minutes without response data produces a timeout fault and leaves the mind ready for new input.
 
 r[minds.halt]
-Halting a mind cancels its active provider request and stops further work on that turn. An already running tool may finish. The next user statement resumes inference.
+Appending a terminate event to a mind’s transcript cancels its active provider request and stops further work on that turn. An already running tool may finish. The next user statement resumes inference.

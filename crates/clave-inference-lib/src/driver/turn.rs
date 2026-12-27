@@ -169,7 +169,7 @@ impl<'a> Turn<'a> {
             if !turn.calls.is_empty()
                 && !matches!(
                     entry.kind,
-                    "tool_result" | "usage" | "finish" | "tool_call" | "halt"
+                    "tool_result" | "usage" | "finish" | "tool_call" | "terminate" | "halt"
                 )
             {
                 if (handed_off || turn.calls.front().is_some_and(|call| call.synthetic))
@@ -220,7 +220,7 @@ impl<'a> Turn<'a> {
                 // r[impl minds.halt]
                 // A halt closes the turn: the request it cancelled is finished, a call it beat to the
                 // runner is abandoned, and only new input makes the mind ask for anything again.
-                "halt" => {
+                "terminate" | "halt" => {
                     assistant_request = None;
                     turn.pending = false;
                     turn.paused = false;
@@ -470,7 +470,6 @@ mod tests {
         let mut history = History {
             entries: prefix.into_iter().collect(),
             branch: string("branch01"),
-            halt: Value::sym("false"),
             tail: string("bbbbbbbb"),
             startup,
         };
