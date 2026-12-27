@@ -4,7 +4,7 @@ r[tui.transport]
 The `clave` command connects to the selected kernel over iroh using the caller’s identity. CLAVE_PEER supplies the default peer. Changing chats cancels obsolete subscriptions. Late replies cannot replace the current view.
 
 r[tui.sidebar]
-The sidebar follows (tui/sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
+The sidebar follows (tui/ordered-sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
 
 r[tui.direct-actions]
 The terminal supplies its own forms to reorder the sidebar, register minds, read event IDs, send statements, halt inference, and read or edit history. These actions require no installed action hooks.
@@ -16,7 +16,7 @@ r[tui.messages]
 An open conversation watches the IDs in the selected transcript directly, in order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row. One empty line separates visible entries.
 
 r[tui.tool-renderer]
-Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live|final color "text" format). Format is plain or markdown and defaults to plain when omitted. The stock renderer selects Markdown for user and assistant messages, including answer-only streams.
+(tui/render-event mind id) returns false, 'null or '() to hide an event and its spacer, or (live|final color "text" format) to show it. Format defaults to plain. The stock renderer uses markdown for user and assistant prose, including answer-only streams.
 
 r[tui.event-cache]
 A visible entry is watched until its first final rendering. Redrawing, reordering, scrolling and switching chats reuse the settled rendering for the same mind and event ID. Live samples update the existing row.
@@ -56,6 +56,9 @@ Every successful history edit or deletion saves the prior transcript outside the
 
 r[tui.history-replay]
 Editing history leaves retained entries available as context. Historical calls never execute again. A cut may leave an unmatched call or an empty transcript. The next user statement starts from the retained history and the mind’s original prompts.
+
+r[tui.sidebar-metadata]
+The stock sidebar takes the latest name, group path and numeric position from each mind’s sidebar events. Groups appear at their first member’s position. Sidebar events stay out of chat and provider context. Moving a stock row appends placement to the affected transcripts.
 
 r[tui.tree-order]
 In the sidebar j/k select rows and h/l move to the parent or into a group. J/K reorder siblings. H outdents and L indents into the previous group. Other clients observe the saved order.

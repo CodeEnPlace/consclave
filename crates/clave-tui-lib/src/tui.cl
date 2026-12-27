@@ -66,7 +66,7 @@
     (if (= kind 'finish) (tui/finish entry) '(final white ""))))))))))
   ; r[impl tui.tool-renderer]
   (let tui/render-event (fn (mind id)
-    ((fn (entry) (tui/row mind entry (get entry 2)))
+    ((fn (entry) (if (= (get entry 2) 'sidebar) false (tui/row mind entry (get entry 2))))
      (find (fn (entry) (= (first entry) id)) (tui/transcript mind) false))))
 
   ; r[impl tui.inline-completion]

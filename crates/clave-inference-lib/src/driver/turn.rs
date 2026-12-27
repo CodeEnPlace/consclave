@@ -151,8 +151,9 @@ impl<'a> Turn<'a> {
             if !turn.ids.insert(entry.id.into()) {
                 return None;
             }
-            // Config observations can land between any two provider or tool entries.
-            if entry.kind == "model_change" {
+            // Presentation metadata and config observations can land between any two provider or tool entries.
+            // r[impl tui.sidebar-metadata]
+            if matches!(entry.kind, "model_change" | "sidebar") {
                 turn.consumed += 1;
                 continue;
             }
@@ -538,6 +539,32 @@ mod tests {
                 ("output", string(output)),
             ]),
         )
+    }
+
+    // r[verify tui.sidebar-metadata]
+    #[test]
+    fn sidebar_metadata_is_inert_at_idle_and_during_tool_calls() {
+        let metadata = |id| entry(id, "sidebar", map([("name", string("New name"))]));
+        let mut entries = idle();
+        entries.push(metadata("dddddddd"));
+        let transcript = entries.clone().into();
+        let idle = Turn::read(&transcript).unwrap();
+        assert!(!idle.needs_inference());
+        entries.push(synthetic(
+            "bbbbbbbb",
+            "queued",
+            [("a", string("")), ("b", string(""))],
+        ));
+        entries.push(metadata("eeeeeeee"));
+        let transcript = entries.clone().into();
+        let pending = Turn::read(&transcript).unwrap();
+        assert_eq!(pending.calls.len(), 1);
+        assert_eq!(pending.messages.len(), idle.messages.len() + 1);
+        entries.push(result("bbbbbbbb", "bbbbbbbb", "output"));
+        let transcript = entries.into();
+        let resolved = Turn::read(&transcript).unwrap();
+        assert!(resolved.needs_inference());
+        assert_eq!(resolved.messages.len(), pending.messages.len() + 1);
     }
 
     // r[verify minds.synthetic-tool]

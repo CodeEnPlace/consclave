@@ -408,3 +408,37 @@ fn a_group_previews_the_labels_of_its_direct_children() {
     assert!(tree.group_preview("archive").is_empty());
     assert!(tree.group_preview("gone").is_empty());
 }
+
+// r[verify tui.sidebar-metadata]
+// r[verify tui.tool-renderer]
+#[tokio::test(flavor = "current_thread")]
+async fn stock_sidebar_reads_hidden_transcript_fields_independently_and_moves_persist() {
+    LocalSet::new().run_until(async {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path()).await.unwrap();
+        let endpoint = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&endpoint, kernel.addr()).await.unwrap();
+        lisp::install(&conn).await.unwrap();
+        run(&conn, Op::Eval, r#"(let minds {"aaaaaaaa" {transcript (("meta0001" 1 sidebar {name "Old" group ("Lab") position 5}) ("meta0002" 2 sidebar {name "Alder"}))}
+            "bbbbbbbb" {transcript (("meta0003" 3 sidebar {name "Bee" group ("Lab") position 1}))}})"#).await.unwrap();
+        let initial = r#"((group "(\"Lab\")" "Lab" ((chat "bbbbbbbb" "Bee") (chat "aaaaaaaa" "Alder"))))"#;
+        assert_eq!(run(&conn, Op::Query, "(tui/ordered-sidebar)").await.unwrap(), initial);
+        assert_eq!(run(&conn, Op::Query, r#"(tui/render-event "aaaaaaaa" "meta0001")"#).await.unwrap(), "false");
+        let form = tree(&conn, Some("aaaaaaaa"), 0).await.reorder_form('K').unwrap();
+        run(&conn, Op::Eval, &form).await.unwrap();
+        assert_eq!(run(&conn, Op::Query, "(tui/ordered-sidebar)").await.unwrap(), r#"((group "(\"Lab\")" "Lab" ((chat "aaaaaaaa" "Alder") (chat "bbbbbbbb" "Bee"))))"#);
+        assert_eq!(run(&conn, Op::Query, r#"(get (last (tui/transcript "aaaaaaaa")) 2)"#).await.unwrap(), "sidebar");
+        assert!(run(&conn, Op::Eval, &form).await.is_err());
+        assert_eq!(
+            run(&conn, Op::Query, r#"(first (last (tui/transcript "bbbbbbbb")))"#).await.unwrap(),
+            r#""meta0003""#,
+            "moving one chat between distinct positions leaves its neighbor's history untouched"
+        );
+        for direction in ['H', 'L'] {
+            let form = tree(&conn, Some("aaaaaaaa"), 0).await.reorder_form(direction).unwrap();
+            run(&conn, Op::Eval, &form).await.unwrap();
+        }
+        assert_eq!(run(&conn, Op::Query, "(tui/ordered-sidebar)").await.unwrap(), initial);
+        kernel.shutdown().await.unwrap();
+    }).await;
+}

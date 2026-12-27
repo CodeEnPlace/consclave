@@ -8,12 +8,6 @@
         (tui/prefix-points? (rest prefix) (rest points)) false))))
   ; r[impl tui.discovery]
   (let tui/prefix? (fn (prefix text) (tui/prefix-points? (string->list prefix) (string->list text))))
-  ; Doubling keeps traversal depth logarithmic for long shell output.
-  ; r[impl tui.hand-output]
-  (let tui/indices (fn (points indices stride)
-    (if (get points stride false)
-      (tui/indices points (concat indices (map (fn (i) (+ i stride)) indices)) (+ stride stride))
-      (filter (fn (i) (get points i false)) indices))))
   ; r[impl tui.hand-output]
   (let tui/output-preview (fn (points indices ends rows)
     (map (fn (n)

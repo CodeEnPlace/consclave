@@ -324,8 +324,9 @@ impl Tree {
                 (fn (walk nodes) (map (fn (node) (if (= (first node) 'group)
                     (list 'group (get node 1) (walk walk (get node 3)))
                     (list 'chat (get node 1)))) nodes))) '{})
-               (begin (let tui/order '{}) 'ok) (get {{}} 'sidebar-moved-under-the-edit))",
+               (if (tui/stock-tree?) {} (begin (let tui/order '{}) 'ok)) (get {{}} 'sidebar-moved-under-the-edit))",
             print(&skeleton(&self.roots)),
+            placement_form(&roots, self.selected.as_ref()?),
             print(&skeleton(&roots))
         ))
     }
@@ -409,4 +410,54 @@ fn skeleton(nodes: &[Node]) -> Value {
         ]),
         Node::Chat { mind, .. } => Value::list([Value::sym("chat"), Value::String(mind.clone())]),
     }))
+}
+
+/// Apply placement in one kernel evaluation so a stale tree or a denied transcript write rolls back the whole move.
+// r[impl tui.sidebar-metadata]
+fn placement_form(nodes: &[Node], selected: &Selection) -> String {
+    // r[impl tui.sidebar-metadata]
+    fn collect(nodes: &[Node], path: &mut Vec<Value>, placements: &mut Vec<Value>) {
+        for node in nodes {
+            match node {
+                Node::Group {
+                    key,
+                    label,
+                    children,
+                } => {
+                    path.push(Value::String(
+                        if key == "minds" { key } else { label }.clone(),
+                    ));
+                    collect(children, path, placements);
+                    path.pop();
+                }
+                Node::Chat { mind, .. } => placements.push(Value::list([
+                    Value::String(mind.clone()),
+                    Value::list(path.iter().cloned()),
+                    Value::num(placements.len() as f64),
+                ])),
+            }
+        }
+    }
+    let mut placements = Vec::new();
+    collect(nodes, &mut Vec::new(), &mut placements);
+    let preferred = if let Selection::Chat(id) = selected {
+        let index = placements.iter().position(|p| matches!(p, Value::List(parts) if parts.front() == Some(&Value::String(id.clone())))).expect("selected chat retained by move");
+        let neighbor = |index: Option<usize>| match index.and_then(|i| placements.get(i)) {
+            Some(Value::List(parts)) => parts[0].clone(),
+            _ => Value::sym("false"),
+        };
+        Value::list([
+            placements[index].clone(),
+            neighbor(index.checked_sub(1)),
+            neighbor(Some(index + 1)),
+        ])
+    } else {
+        Value::sym("false")
+    };
+    format!(
+        "(eval ({} (tui/stock-rows (tui/base-tree)) '{} '{}))",
+        include_str!("../placement.cl"),
+        print(&Value::list(placements)),
+        print(&preferred)
+    )
 }

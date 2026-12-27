@@ -188,6 +188,16 @@ impl Presentation {
     /// Read a renderer sample: `(live|final color text [format])`.
     // r[impl tui.tool-renderer]
     fn parse(sample: &Value) -> Result<Self, String> {
+        if matches!(sample, Value::Symbol(s) if s == "false" || s == "null")
+            || matches!(sample, Value::List(xs) if xs.is_empty())
+        {
+            return Ok(Self {
+                settled: true,
+                format: TextFormat::Plain,
+                color: String::new(),
+                text: String::new(),
+            });
+        }
         let Value::List(parts) = sample else {
             return Err("expected (live|final color text [format])".into());
         };
@@ -525,6 +535,29 @@ mod tests {
                 kernel.shutdown().await.unwrap();
             })
             .await;
+    }
+
+    // r[verify tui.tool-renderer]
+    // r[verify tui.event-cache]
+    #[tokio::test(flavor = "current_thread")]
+    async fn hidden_samples_settle_without_a_row_or_spacer() {
+        LocalSet::new().run_until(async {
+            let (kernel, client) = connected().await;
+            client.run("(begin (let tui/render-event (fn (mind id) (get {a false b null c ()} (read id)))) true)").await.unwrap();
+            let ids = ["a".into(), "b".into(), "c".into()];
+            let mut events = Events::new();
+            events.visible(&client, "aaaaaaaa", &ids).await.unwrap();
+            for _ in &ids {
+                let (_, result) = timeout(Duration::from_secs(15), events.changed()).await.unwrap().unwrap();
+                let p = result.unwrap();
+                let row = crate::ui::messages::Row::with_format(ratatui::style::Color::Reset, &p.text, p.format);
+                assert!(p.settled);
+                assert_eq!(row.spaced_height(80), 0);
+            }
+            events.visible(&client, "aaaaaaaa", &ids).await.unwrap();
+            assert_eq!(events.watching(), 0);
+            kernel.shutdown().await.unwrap();
+        }).await;
     }
 
     // r[verify tui.event-cache]
