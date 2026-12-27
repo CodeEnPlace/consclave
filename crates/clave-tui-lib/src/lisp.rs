@@ -24,14 +24,23 @@ const ORIGINAL_HALT_FORM: &str = r#"(fn (mind)
 /// whoever started the terminal rather than by the kernel or by a mind.
 // r[impl tui.transport]
 // r[impl tui.inline-context]
+// r[impl tui.discovery]
 // r[impl tui.history-fork]
 // r[impl tui.hand-output]
 // r[impl tui.inference-events]
 pub async fn install(connection: &Connection) -> Result<(), String> {
-    let Value::List(names) = evaluate(connection, Op::Query, "(clave/binding-names)").await? else {
-        return Err("expected global binding names".into());
-    };
+    use futures::{StreamExt, TryStreamExt, stream};
+    let modern = evaluate(connection, Op::Query, "(clave/is-pure string->list)").await?
+        == Value::sym("true");
     let mut bundled = vec![("minds".to_owned(), "(let minds {})".to_owned())];
+    if modern {
+        bundled.extend(definitions(include_str!("text.cl"))?);
+    } else {
+        bundled.extend(definitions(
+            "(begin (let tui/join string-append) (let tui/prefix? string-prefix?)
+            (let tui/output-lines (fn (text) (list text))) 'ok)",
+        )?);
+    }
     for source in [
         include_str!("tui.cl"),
         include_str!("context.cl"),
@@ -41,18 +50,51 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
     ] {
         bundled.extend(definitions(source)?);
     }
-    let mut forms = Vec::new();
-    for (name, form) in bundled {
-        if name == "tui/halt-form" && names.contains(&Value::sym(&name)) {
-            // An existing deployment may still have the stock two-write hook. Preserve operator replacements.
-            let check =
-                format!("(if (= (uneval {name}) '{ORIGINAL_HALT_FORM}) (begin {form} true) true)");
-            forms.push(check);
-        } else if !names.contains(&Value::sym(&name)) {
-            // Other terminals may install or customize a binding after the initial read.
-            forms.push(format!("(if (find (fn (n) (= n '{name})) (clave/binding-names) false) true (begin {form} true))"));
-        }
-    }
+    let previous = definitions(include_str!("previous.cl"))?;
+    // Probe only the bindings owned by the TUI. Return a plain marker even when the binding is a macro.
+    let forms: Vec<_> = stream::iter(bundled)
+        .map(|(name, form)| {
+            let previous = &previous;
+            async move {
+                let probe = format!("(begin {name} true)");
+                match evaluate(connection, Op::Query, &probe).await {
+                    Err(error) if error == format!("unbound symbol {name}") => {
+                        let install = if name == "minds" {
+                            format!("(if (clave/is-pure minds) true (begin {form} true))")
+                        } else {
+                            form
+                        };
+                        Ok(Some(install))
+                    }
+                    Err(error) => Err(error),
+                    Ok(_) => {
+                        let mut old_forms = Vec::new();
+                        if name == "tui/halt-form" {
+                            old_forms.push(ORIGINAL_HALT_FORM.to_owned());
+                        }
+                        for (_, binding) in previous.iter().filter(|(n, _)| n == &name) {
+                            let Value::List(parts) = read(binding)? else {
+                                unreachable!()
+                            };
+                            old_forms.push(print(&parts[2]));
+                        }
+                        if old_forms.is_empty() {
+                            return Ok(None);
+                        }
+                        let known = old_forms.iter().fold("false".to_owned(), |other, old| {
+                            format!("(if (= source '{old}) true {other})")
+                        });
+                        Ok(Some(format!(
+                            "(if ((fn (source) {known}) (uneval {name})) (begin {form} true) true)"
+                        )))
+                    }
+                }
+            }
+        })
+        .buffered(12)
+        .try_filter_map(|v| async move { Ok(v) })
+        .try_collect()
+        .await?;
     if !forms.is_empty() {
         evaluate(
             connection,

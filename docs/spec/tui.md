@@ -6,8 +6,11 @@ The `clave` command connects to the selected kernel over iroh using the callerâ€
 r[tui.sidebar]
 The sidebar follows (tui/sidebar). Its ordered nodes are (group key label children) and (chat mind-id label). Group keys and mind IDs are stable. Groups expand and collapse at any depth. Selection follows the mind ID across tree updates.
 
+r[tui.new-mind]
+New Mind stays at the bottom of the sidebar. Clicking it or pressing Enter on it registers a fresh random mind and opens its chat. Existing minds keep their records.
+
 r[tui.messages]
-An open conversation follows (tui/event-ids mind) in transcript order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row.
+An open conversation follows (tui/event-ids mind) in transcript order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row. One empty line separates visible entries.
 
 r[tui.tool-renderer]
 Every chat entry, including tools, is presented by (tui/render-event mind id). It returns (live|final color "text" format). Format is plain or markdown and defaults to plain when omitted. The stock renderer selects Markdown for user and assistant messages, including answer-only streams.
@@ -29,6 +32,9 @@ On submission, inline expressions evaluate in order. String results contribute t
 
 r[tui.inline-completion]
 tui/inline-sexp-helper-completions reads the expression as data and its zero-based depth-first symbol index. Suggestions keep helper order, optional descriptions and bare symbols or strings. Typing continues during lookup. Acceptance inserts a current suggestion without evaluating it.
+
+r[tui.discovery]
+The stock completion hook offers a curated list of forms and mind actions. The popup has a border and uses the terminalâ€™s default colors independently of the chat beneath it.
 
 r[tui.multiline]
 The composer grows upward for wrapped or pasted lines and shrinks as text is removed. When space runs out, the cursor stays visible. Alt-Enter inserts a newline. Enter sends the whole draft with its line breaks.
@@ -58,7 +64,7 @@ r[tui.word-edit]
 In chat, Alt-Left and Alt-Right move by word. Alt-Backspace deletes back to the previous word boundary. Alt-Up and Alt-Down move to the start and end of the draft.
 
 r[tui.inference-events]
-Thinking text is labeled separately from the answer. A model change shows the configured provider, model and thinking level in transcript order.
+Thinking text and its bar use ANSI palette index 7. Thinking is labeled separately from the answer. A model change shows the configured provider, model and thinking level in transcript order.
 
 r[tui.hand-output]
 A finished shell call shows its source and decoded output. Its bar is green for exit code zero and red otherwise. Up to five output lines appear in full. Longer output shows the first two lines, a literal `...` line, and the final two lines.

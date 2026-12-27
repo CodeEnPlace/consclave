@@ -133,6 +133,12 @@ impl Row {
         self.layout(width).len()
     }
 
+    // r[impl tui.messages]
+    pub fn spaced_height(&self, width: usize) -> usize {
+        let height = self.height(width);
+        height + usize::from(height > 0)
+    }
+
     // r[impl tui.color]
     pub(super) fn line(&self, row: Range<usize>) -> Line<'_> {
         let mut spans = vec![Span::styled("│", Style::default().fg(self.color))];
@@ -157,7 +163,12 @@ impl Row {
         if pos < row.end {
             spans.push(Span::raw(&self.text[pos..row.end]));
         }
-        Line::from(spans)
+        let line = Line::from(spans);
+        if self.color == Color::Indexed(7) {
+            line.style(Style::default().fg(self.color))
+        } else {
+            line
+        }
     }
 }
 

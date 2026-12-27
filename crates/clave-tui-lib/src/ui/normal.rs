@@ -49,6 +49,13 @@ impl Screen {
                 };
                 self.ensure_focus();
             }
+            KeyCode::Enter
+                if self.mode == Mode::Sidebar
+                    && self.tree.selected() == Some(&sidebar::Selection::NewMind) =>
+            {
+                return (key.kind == crossterm::event::KeyEventKind::Press)
+                    .then_some(Action::NewMind);
+            }
             KeyCode::Enter | KeyCode::Char('i') if self.chat.is_some() => {
                 self.mode = Mode::Chat;
                 self.focus = None;
@@ -101,7 +108,7 @@ impl Screen {
         self.chat
             .as_ref()
             .and_then(|mind| self.rows.get(&(mind.clone(), id.to_owned())))
-            .map_or(1, |row| row.height(self.geometry.0.max(1)))
+            .map_or(2, |row| row.spaced_height(self.geometry.0.max(1)))
     }
 
     // r[impl tui.history-focus]
@@ -187,7 +194,7 @@ impl Screen {
             self.scroll = if forward {
                 below
             } else {
-                top.saturating_sub(h.max(1))
+                top.saturating_sub(h.max(1) + 1)
             };
         }
         self.remember_bottom();
@@ -211,7 +218,7 @@ impl Screen {
         self.scroll = self
             .scroll
             .saturating_add_signed(up)
-            .min(total.saturating_sub(h));
+            .min(total.saturating_sub(h + 1));
         self.remember_bottom();
         let visible = self.viewport(self.geometry.0.max(1), h);
         if !visible
@@ -255,7 +262,7 @@ impl Screen {
             }
             missing = missing.saturating_sub(self.row_height(previous));
         }
-        self.scroll = (after + height - visible).saturating_sub(missing);
+        self.scroll = (after + height - visible).saturating_sub(missing + 1);
     }
 
     // r[impl tui.history-edit]

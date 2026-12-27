@@ -47,6 +47,7 @@ pub enum Action {
     Submit,
     Complete(Value, usize, std::ops::Range<usize>),
     Halt,
+    NewMind,
     Reorder(char),
     Change(&'static str, String),
     Quit,
@@ -100,7 +101,9 @@ impl Screen {
             return vec![];
         };
         let mut bottom = 0usize;
-        let top = self.scroll.saturating_add(height);
+        // The trailing separator of the newest entry sits outside the viewport.
+        let skip = self.scroll + 1;
+        let top = skip.saturating_add(height);
         let mut visible = Vec::new();
         for id in self.order.iter().rev() {
             if bottom >= top {
@@ -109,10 +112,10 @@ impl Screen {
             let lines = self
                 .rows
                 .get(&(mind.clone(), id.clone()))
-                .map_or(1, |row| row.height(width));
-            let end = lines.saturating_sub(self.scroll.saturating_sub(bottom));
+                .map_or(2, |row| row.spaced_height(width));
+            let end = lines.saturating_sub(skip.saturating_sub(bottom));
             bottom += lines;
-            if bottom > self.scroll || (lines == 0 && bottom == self.scroll) {
+            if bottom > skip || lines == 0 {
                 visible.push((id, bottom.saturating_sub(top)..end));
             }
         }
@@ -373,16 +376,31 @@ impl Screen {
     }
 
     // r[impl tui.sidebar]
+    // r[impl tui.new-mind]
     fn draw_sidebar(&self, frame: &mut Frame, area: Rect) {
+        let [tree_area, button_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
         let selected = self.tree.selected();
+        let button_style = if selected == Some(&sidebar::Selection::NewMind) {
+            Style::default().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::default()
+        };
+        frame.render_widget(
+            Paragraph::new(" New Mind ")
+                .style(button_style)
+                .block(Block::default().borders(Borders::RIGHT)),
+            button_area,
+        );
         let rows = self.tree.rows();
         let index = rows
             .iter()
             .position(|row| Some(&row.selection) == selected)
             .unwrap_or(0);
-        let skip = (index + 1).saturating_sub(usize::from(area.height));
+        let skip = (index + 1).saturating_sub(usize::from(tree_area.height));
         let lines: Vec<Line> = rows
             .iter()
+            .filter(|row| row.selection != sidebar::Selection::NewMind)
             .skip(skip)
             .map(|row| {
                 let marker = match (row.expandable, row.expanded) {
@@ -405,7 +423,7 @@ impl Screen {
             .collect();
         frame.render_widget(
             Paragraph::new(lines).block(Block::default().borders(Borders::RIGHT)),
-            area,
+            tree_area,
         );
     }
 
@@ -431,16 +449,21 @@ impl Screen {
             .rev()
         {
             if let Some(row) = self.rows.get(&(mind.clone(), id.clone())) {
-                visible.extend(row.layout(width)[range].iter().cloned().map(|r| {
-                    let line = row.line(r);
-                    if self.mode == Mode::Normal && self.focus.as_ref() == Some(id) {
-                        line.style(Style::default().add_modifier(Modifier::REVERSED))
-                    } else {
-                        line
-                    }
-                }));
+                let layout = row.layout(width);
+                for i in range {
+                    let line = layout.get(i).map(|r| row.line(r.clone()));
+                    visible.push(match line {
+                        Some(line)
+                            if self.mode == Mode::Normal && self.focus.as_ref() == Some(id) =>
+                        {
+                            line.patch_style(Style::default().add_modifier(Modifier::REVERSED))
+                        }
+                        Some(line) => line,
+                        None => Line::default(),
+                    });
+                }
             } else {
-                visible.push(Line::default());
+                visible.extend(range.map(|_| Line::default()));
             }
         }
         frame.render_widget(Paragraph::new(visible), area);
@@ -448,10 +471,11 @@ impl Screen {
 
     // r[impl tui.composer]
     // r[impl tui.inline-editor]
+    // r[impl tui.discovery]
     fn draw_composer(&self, frame: &mut Frame, area: Rect, draft: &composer::DraftLines) {
         if let Some(candidates) = &self.candidates {
-            let height = (candidates.items.len() as u16).min(area.y.min(6));
-            if height > 0 {
+            let height = (candidates.items.len().min(6) as u16 + 2).min(area.y);
+            if height >= 3 && area.width >= 3 {
                 let window = Rect {
                     x: area.x,
                     y: area.y - height,
@@ -462,6 +486,7 @@ impl Screen {
                     .items
                     .iter()
                     .enumerate()
+                    .skip((candidates.highlighted + 1).saturating_sub(usize::from(height - 2)))
                     .map(|(index, candidate)| {
                         let text = match &candidate.description {
                             Some(description) => {
@@ -477,7 +502,13 @@ impl Screen {
                         Line::from(Span::styled(text, style))
                     })
                     .collect();
-                frame.render_widget(Paragraph::new(lines), window);
+                frame.render_widget(ratatui::widgets::Clear, window);
+                frame.render_widget(
+                    Paragraph::new(lines)
+                        .style(Style::reset())
+                        .block(Block::bordered()),
+                    window,
+                );
             }
         }
         let height = usize::from(area.height.saturating_sub(2));
@@ -627,6 +658,10 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                     screen.draft.paste(&text);
                     None
                 },
+                Some(Ok(crossterm::event::Event::Mouse(mouse))) if
+                    mouse.kind == crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                    && mouse.row.checked_add(2) == Some(size.height)
+                    && mouse.column < size.width.saturating_sub(width as u16) => Some(Action::NewMind),
                 Some(Ok(crossterm::event::Event::Mouse(mouse))) if screen.mode != Mode::Sidebar
                     && usize::from(mouse.column) >= usize::from(size.width).saturating_sub(width) => {
                     use crossterm::event::MouseEventKind::*;
@@ -654,6 +689,16 @@ pub async fn run(client: crate::net::Client) -> Result<(), String> {
                     .boxed_local(),
                 );
             }
+            // r[impl tui.new-mind]
+            Some(Action::NewMind) => match client.run("(tui/new-mind)").await {
+                Ok(Value::String(id)) => {
+                    screen.open(&id);
+                    screen.mode = Mode::Chat;
+                    screen.status.clear();
+                }
+                Ok(_) => screen.failed("New Mind returned an invalid ID"),
+                Err(reason) => screen.failed(&reason),
+            },
             Some(Action::Halt) => {
                 if let Some(mind) = &screen.chat {
                     let form = format!("(tui/halt {})", crate::net::string(mind));
@@ -797,13 +842,59 @@ mod tests {
         screen.scroll = 3;
         assert_eq!(
             view(&screen, 4),
-            [("tail".into(), 0..1), ("pending".into(), 0..1)]
+            [("tail".into(), 0..1), ("pending".into(), 1..2)]
         );
         screen.scroll = 0;
         assert_eq!(
             view(&screen, 12),
-            [("tail".into(), 0..1), ("pending".into(), 0..1)]
+            [("tail".into(), 0..1), ("pending".into(), 1..2)]
         );
+    }
+
+    // r[verify tui.new-mind]
+    // r[verify tui.discovery]
+    // r[verify tui.messages]
+    // r[verify tui.color]
+    #[test]
+    fn sidebar_action_chat_spacing_and_popup_have_distinct_screen_rows() {
+        let mut screen = Screen::default();
+        screen.sidebar(&clave_lang::read(r#"((chat "a" "A"))"#).unwrap());
+        screen.mode = Mode::Sidebar;
+        screen.tree.step(1);
+        assert!(matches!(
+            screen.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::NewMind)
+        ));
+        screen.open("a");
+        screen.mode = Mode::Chat;
+        screen.order = vec!["a".into(), "hidden".into(), "b".into()];
+        for (id, text) in [("a", "thinking"), ("hidden", ""), ("b", "reply")] {
+            screen.rows.insert(
+                ("a".into(), id.into()),
+                messages::Row::new(style::color("ansi7"), text),
+            );
+        }
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(20, 0)].fg, ratatui::style::Color::Indexed(7));
+        assert_eq!(buf[(21, 0)].fg, ratatui::style::Color::Indexed(7));
+        assert_eq!((buf[(20, 1)].symbol(), buf[(20, 2)].symbol()), (" ", "│"));
+        assert_eq!(buf[(1, 10)].symbol(), "N");
+        screen.candidates = Some(Candidates {
+            items: vec![Candidate {
+                symbol: "mail/send".into(),
+                description: None,
+            }],
+            highlighted: 0,
+            word: 0..0,
+        });
+        terminal.draw(|f| screen.draw(f)).unwrap();
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(20, 5)].symbol(), "┌");
+        assert_eq!(buf[(20, 6)].fg, ratatui::style::Color::Reset);
+        assert_eq!(buf[(20, 7)].symbol(), "└");
     }
 
     // r[verify tui.word-edit]
@@ -864,7 +955,7 @@ mod tests {
                     .unwrap();
                 let mut s = Screen::default();
                 s.open("aaaaaaaa");
-                s.draft.text = "before ((+ 10 12)) after ((string-append tui/current-mind))".into();
+                s.draft.text = "before ((+ 10 12)) after ((begin tui/current-mind))".into();
                 submit(&mut s, &client).await;
                 assert!(s.draft.text.is_empty(), "{}", s.status);
                 let history = r#"(get (get minds "aaaaaaaa") 'transcript)"#;
@@ -955,7 +1046,7 @@ fn modal_tree_navigation_preserves_chat_drafts_and_routes_literal_input() {
         Some(&sidebar::Selection::Group("root".into()))
     );
     press(&mut s, Char('h'));
-    assert_eq!(s.tree.rows().len(), 1);
+    assert_eq!(s.tree.rows().len(), 2);
     press(&mut s, Char('l'));
     press(&mut s, Char('l'));
     press(&mut s, Char('j'));

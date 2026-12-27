@@ -21,6 +21,61 @@ const TRANSCRIPT: &str = r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (as
   ("entry009" 9 finish {reason provider_error detail "connection reset" request_id "request01"})
 )))) 'ok)"#;
 
+// r[verify tui.new-mind]
+#[tokio::test(flavor = "current_thread")]
+async fn new_mind_registers_distinct_empty_records_and_preserves_existing_minds() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            lisp::install(&conn).await.unwrap();
+            wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
+                .await
+                .unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..2 {
+                let bytes = wire::once(&conn, Op::Eval, b"(tui/new-mind)")
+                    .await
+                    .unwrap();
+                let clave_lang::Value::String(id) =
+                    clave_lang::read(std::str::from_utf8(&bytes).unwrap()).unwrap()
+                else {
+                    panic!("expected mind ID")
+                };
+                assert!(
+                    id.len() == 8
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                );
+                assert_eq!(
+                    wire::once(
+                        &conn,
+                        Op::Query,
+                        format!(r#"(get minds "{id}")"#).as_bytes()
+                    )
+                    .await
+                    .unwrap(),
+                    b"{}"
+                );
+                ids.push(id);
+            }
+            assert_ne!(ids[0], ids[1]);
+            assert_eq!(
+                wire::once(&conn, Op::Query, br#"(tui/label "aaaaaaaa")"#)
+                    .await
+                    .unwrap(),
+                br#""Scribe""#
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}
+
 // r[verify tui.transport]
 #[tokio::test(flavor = "current_thread")]
 async fn installing_the_hooks_twice_changes_nothing_and_never_replaces_a_definition() {
@@ -95,7 +150,7 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
             );
             for (id, expected) in [
                 ("entry002", r#"(final magenta "add two numbers" markdown)"#),
-                ("entry003", r#"(final cyan "Thinking: arithmetic")"#),
+                ("entry003", r#"(final ansi7 "Thinking: arithmetic")"#),
                 ("config01", r#"(final yellow "Model: (anthropic claude-sonnet-4-6 high)")"#),
                 ("entry004", r#"(final blue "calling out" markdown)"#),
                 ("entry005", r#"(live yellow "(+ 1 2)")"#),
@@ -146,8 +201,6 @@ async fn shell_results_use_exit_status_and_preview_decoded_lines() {
         let client = Endpoint::bind(presets::N0).await.unwrap();
         let conn = wire::connect(&client, kernel.addr()).await.unwrap();
         lisp::install(&conn).await.unwrap();
-        let helper = b"(find (fn (name) (= name 'tui/truncate-lines)) (clave/binding-names) false)";
-        assert_eq!(wire::once(&conn, Op::Query, helper).await.unwrap(), b"false");
         for (code, output, color, expected) in [
             (0, "one\ntwo\nthree\nfour\nfive\n", "green", "ls\none\ntwo\nthree\nfour\nfive"),
             (1, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\n", "red", "ls\none\ntwo\n...\nfive\nsix"),
@@ -204,7 +257,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
                 wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"entry010\")")
                     .await
                     .unwrap(),
-                br#"(live cyan "Thinking: working")"#
+                br#"(live ansi7 "Thinking: working")"#
             );
             // Later words reach the row without the renderer being asked to forget anything.
             wire::sample(&mut request.reply, br#"{(text 0) "Hello" (tool_arguments 1) "{"}"#)
@@ -232,6 +285,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
 
 // r[verify tui.composer]
 // r[verify tui.inline-completion]
+// r[verify tui.discovery]
 #[tokio::test(flavor = "current_thread")]
 async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data() {
     LocalSet::new()
@@ -296,13 +350,13 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
                 ),
                 // Strings and numbers are not candidates.
                 (
-                    r#"(tui/inline-sexp-helper-completions '("x" 42 tui/even) 0)"#,
-                    "((tui/event-ids))",
+                    r#"(tui/inline-sexp-helper-completions '("x" 42 tui/new-) 0)"#,
+                    "((tui/new-mind))",
                 ),
                 // Maps are visited in key order, key before value.
                 (
-                    r#"(tui/inline-sexp-helper-completions '{minds tui/label} 1)"#,
-                    "((tui/label))",
+                    r#"(tui/inline-sexp-helper-completions '{minds tui/current-} 1)"#,
+                    "((tui/current-mind))",
                 ),
                 // An index past the last symbol offers nothing.
                 (
@@ -325,8 +379,12 @@ async fn sending_appends_a_statement_and_completions_walk_the_expression_as_data
             .await
             .unwrap();
             let everything = String::from_utf8(everything).unwrap();
-            assert!(everything.starts_with("((if) (let) (fn)"), "{everything}");
-            for name in ["(minds)", "(tui/sidebar)", "(tui/send)"] {
+            assert!(
+                everything.starts_with("((tui/current-mind) (mail/send)"),
+                "{everything}"
+            );
+            assert!(!everything.contains("(tui/matches)") && !everything.contains("(+)"));
+            for name in ["(minds/SYSTEM.md)", "(tui/sidebar)", "(tui/new-mind)"] {
                 assert!(
                     everything.contains(name),
                     "{name} missing from {everything}"

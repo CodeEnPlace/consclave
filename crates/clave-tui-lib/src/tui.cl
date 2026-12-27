@@ -13,13 +13,13 @@
   (let tui/field (fn (entry key fallback) (get (get entry 3) key fallback)))
   ; r[impl tui.tool-renderer]
   (let tui/parts-text (fn (parts)
-    (apply string-append (map (fn (key) (if (= (first key) 'text) (get parts key) "")) (keys parts)))))
+    (apply tui/join (map (fn (key) (if (= (first key) 'text) (get parts key) "")) (keys parts)))))
   ; r[impl tui.inference-events]
   (let tui/live-parts (fn (parts)
     ((fn (thinking answer)
        (if (= thinking "") (list 'live 'blue answer 'markdown)
-         (list 'live 'cyan (string-append "Thinking: " thinking (if (= answer "") "" (string-append "\n\n" answer))))))
-     (apply string-append (map (fn (key) (if (= (first key) 'thinking) (get parts key) "")) (keys parts)))
+         (list 'live 'ansi7 (tui/join "Thinking: " thinking (if (= answer "") "" (tui/join "\n\n" answer))))))
+     (apply tui/join (map (fn (key) (if (= (first key) 'thinking) (get parts key) "")) (keys parts)))
      (tui/parts-text parts))))
   ; A completed stream and the adjacent assistant statement describe the same answer.
   ; r[impl tui.tool-renderer]
@@ -37,13 +37,11 @@
        (if (= (list (type-of (get value 'exit-code false)) (type-of (get value 'output false))) '(number string))
          ((fn (lines)
             (list 'final (if (= (get value 'exit-code) 0) 'green 'red)
-              (apply string-append source (map (fn (line) (string-append "\n" line))
-                (if (get lines 5 false)
-                  (list (first lines) (get lines 1) "..." (get lines -2) (last lines))
-                  lines)))))
-          (string-lines (get value 'output)))
-         (list 'final (if ok 'green 'red) (if (= output "") source (string-append source "\n" output)))))
-     (if ok (if (string-prefix? "{exit-code " output) (read output) {}) {}))))
+              (apply tui/join source (map (fn (line) (tui/join "\n" line))
+                lines))))
+          (tui/output-lines (get value 'output)))
+         (list 'final (if ok 'green 'red) (if (= output "") source (tui/join source "\n" output)))))
+     (if ok (if (tui/prefix? "{exit-code " output) (read output) {}) {}))))
   ; r[impl tui.tool-renderer]
   (let tui/tool (fn (entry result)
     (if (= (type-of result) 'list)
@@ -54,7 +52,7 @@
   (let tui/finish (fn (entry)
     (if (= (tui/field entry 'detail "") "")
         '(final white "")
-        (list 'final 'red (string-append (symbol->string (tui/field entry 'reason 'fault)) ": " (tui/field entry 'detail ""))))))
+        (list 'final 'red (tui/join (print (tui/field entry 'reason 'fault)) ": " (tui/field entry 'detail ""))))))
   ; r[impl tui.tool-renderer]
   (let tui/row (fn (mind entry kind)
     (if (= kind 'statement)
@@ -64,8 +62,8 @@
          (tui/field entry 'role 'system))
     (if (= kind 'stream) (tui/stream entry)
     (if (= kind 'tool_call) (tui/tool entry (tui/result-for mind (first entry)))
-    (if (= kind 'model_change) (list 'final 'yellow (string-append "Model: " (print (tui/field entry 'model '()))))
-    (if (= kind 'thinking) (list 'final 'cyan (string-append "Thinking: " (tui/field entry 'text "")))
+    (if (= kind 'model_change) (list 'final 'yellow (tui/join "Model: " (print (tui/field entry 'model '()))))
+    (if (= kind 'thinking) (list 'final 'ansi7 (tui/join "Thinking: " (tui/field entry 'text "")))
     (if (= kind 'tool_completion) (list 'final 'white (tui/field entry 'text ""))
     (if (= kind 'finish) (tui/finish entry) '(final white ""))))))))))
   ; r[impl tui.tool-renderer]
@@ -87,9 +85,13 @@
   (let tui/send (macro (mind text) `(eval (tui/send-form ,mind ,text))))
 
   ; r[impl tui.inline-completion]
-  (let tui/forms '(if let fn macro begin do quote quasiquote unquote unquote-splicing apply eval peek lock unlock
-                   map filter find clave/locked-by clave/is-volatile clave/is-external clave/is-plain
-                   clave/is-pure clave/is-unwindable))
+  (let tui/discovery '(tui/current-mind mail/send tui/new-mind minds/SYSTEM.md minds/AGENTS.md
+                       minds/default-model tui/render-event tui/sidebar uneval))
+  ; r[impl tui.new-mind]
+  (let tui/new-mind (macro ()
+    (let id (fresh-id))
+    `(if (get minds ,id false) (get {} 'mind-id-collision)
+       (begin (let minds (assoc minds ,id {})) ,id))))
   ; r[impl tui.inline-completion]
   (let tui/symbols (fn (node)
     (if (= (type-of node) 'symbol) (list node)
@@ -101,8 +103,8 @@
   (let tui/matches (fn (word)
     (if (= (type-of word) 'symbol)
         (map (fn (name) (list name))
-             (filter (fn (name) (string-prefix? (symbol->string word) (symbol->string name)))
-                     (concat tui/forms (clave/binding-names))))
+             (filter (fn (name) (if (= word '||) true (tui/prefix? (print word) (print name))))
+                     tui/discovery))
         '())))
   ; r[impl tui.inline-completion]
   (let tui/inline-sexp-helper-completions (fn (form index)

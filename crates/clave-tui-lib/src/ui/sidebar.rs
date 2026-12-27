@@ -24,6 +24,7 @@ pub enum Node {
 /// the same conversation. Groups are addressed by their stable key for the same reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
+    NewMind,
     Group(String),
     Chat(String),
 }
@@ -101,6 +102,9 @@ impl Tree {
     // r[impl tui.sidebar]
     pub fn update(&mut self, roots: Vec<Node>) {
         self.roots = roots;
+        if self.selected == Some(Selection::NewMind) {
+            return;
+        }
         let found = self
             .selected
             .clone()
@@ -137,7 +141,7 @@ impl Tree {
     pub fn chat(&self) -> Option<&str> {
         match self.selected.as_ref()? {
             Selection::Chat(mind) => Some(mind),
-            Selection::Group(_) => None,
+            Selection::Group(_) | Selection::NewMind => None,
         }
     }
 
@@ -152,6 +156,13 @@ impl Tree {
     pub fn rows(&self) -> Vec<Row<'_>> {
         let mut rows = Vec::new();
         self.walk(&self.roots, 0, &mut rows);
+        rows.push(Row {
+            depth: 0,
+            label: "New Mind",
+            selection: Selection::NewMind,
+            expandable: false,
+            expanded: false,
+        });
         rows
     }
 

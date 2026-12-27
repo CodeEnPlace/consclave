@@ -502,7 +502,7 @@ mod tests {
                 client
                     .run(
                         "(begin (let tui/send (fn (mind text) \
-                         (if (= text \"\") (get {} 'refused) (string-append mind \"-\" text)))) 'ok)",
+                         (if (= text \"\") (get {} 'refused) (list->string (concat (string->list mind) '(45) (string->list text)))))) 'ok)",
                     )
                     .await
                     .unwrap();

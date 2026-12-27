@@ -116,7 +116,7 @@ async fn each_direction_moves_one_row_and_the_saved_order_is_what_every_client_r
 
             // A group moves on the same keys a chat does: the archive steps above the outdented chat, which
             // is also what puts a group directly above it for L to enter.
-            let view = tree(&conn, None, 99).await;
+            let view = tree(&conn, None, 4).await;
             assert_eq!(
                 view.selected(),
                 Some(&sidebar::Selection::Group("archive".into()))
@@ -273,7 +273,7 @@ async fn a_replaced_sidebar_keeps_the_saved_order_and_supplies_the_new_labels() 
                 &conn,
                 Op::Eval,
                 r#"(begin (let tui/sidebar (fn ()
-                     (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (string-append "* " (tui/label id)))) (keys minds)))
+                     (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/join "* " (tui/label id)))) (keys minds)))
                            (list 'group "drafts" "Drafts" '())))) 'ok)"#,
             )
             .await
@@ -344,7 +344,7 @@ fn a_selection_that_lands_inside_a_collapsed_group_keeps_it_and_opens_the_group(
     ));
     tree.toggle();
     tree.select("bbbbbbbb");
-    assert_eq!(tree.rows().len(), 2, "the group is collapsed");
+    assert_eq!(tree.rows().len(), 3, "the group is collapsed");
     // The move lands, and the sidebar watch delivers the tree it produced.
     tree.update(sidebar::read(
         &read(r#"((group "minds" "Minds" ((chat "aaaaaaaa" "Alpha") (chat "bbbbbbbb" "Bravo"))))"#)
@@ -353,7 +353,7 @@ fn a_selection_that_lands_inside_a_collapsed_group_keeps_it_and_opens_the_group(
     assert_eq!(tree.chat(), Some("bbbbbbbb"));
     assert_eq!(
         tree.rows().len(),
-        3,
+        4,
         "the group the selection moved into is open"
     );
 }
@@ -389,6 +389,9 @@ fn a_move_with_nowhere_to_go_produces_no_mutation() {
     assert_eq!(tree.reorder_form('J'), None);
     // A group selected above a group can still take it in.
     tree.step(99);
+    assert_eq!(tree.selected(), Some(&sidebar::Selection::NewMind));
+    assert!(tree.reorder_form('L').is_none());
+    tree.step(-1);
     assert!(tree.reorder_form('L').is_some());
 }
 

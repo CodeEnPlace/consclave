@@ -9,6 +9,7 @@ use ratatui::style::Color;
 /// be drawn, so it falls back to the default foreground.
 pub fn color(name: &str) -> Color {
     match name {
+        "ansi7" => Color::Indexed(7),
         "black" => Color::Black,
         "red" => Color::Red,
         "green" => Color::Green,
