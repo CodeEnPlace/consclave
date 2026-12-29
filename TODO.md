@@ -36,3 +36,6 @@
    - [ ] Fast-path list and map equality in the optimized kernel.
    - [ ] Reuse `im::Vector::ptr_eq` and `im::OrdMap::ptr_eq`. Maps require shared entries and owners. Otherwise retain structural comparison.
    - [ ] PBT against model equality and ordering with shared, separately allocated, edited and differently locked values.
+15. [ ] Spawn minds through an external mutation served by the inference process.
+   - [ ] Accept the child's initial provider, model and thinking level. Before creation, verify the tuple is at or below the requesting mind's effective configuration using the catalog order.
+   - [ ] Identify the requesting mind by its authenticated iroh public key. Extend the external invocation envelope from step 9 to carry the kernel-verified caller key if needed.
