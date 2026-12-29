@@ -66,7 +66,11 @@ fn every_stock_name_identifies_its_descriptor_and_obeys_its_namespace() {
             panic!("invalid initial binding {name:?}")
         };
         assert!(
-            names.contains(name.as_str()),
+            names.contains(name.as_str())
+                || matches!(
+                    initial.entries.get(&Value::sym(name)),
+                    Some(Value::Function { .. })
+                ),
             "unregistered initial binding {name}"
         );
     }

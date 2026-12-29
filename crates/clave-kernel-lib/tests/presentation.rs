@@ -6,6 +6,8 @@ use iroh::{Endpoint, endpoint::presets};
 
 // r[verify eval.list-traversal]
 // r[verify primitive.text]
+// r[verify peek.dependencies]
+// r[verify eval.filter-preview]
 #[tokio::test(flavor = "current_thread")]
 async fn plain_queries_can_select_and_format_long_collections() {
     tokio::task::LocalSet::new()
@@ -24,7 +26,39 @@ async fn plain_queries_can_select_and_format_long_collections() {
             wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap();
             for (form, expected) in [
                 ("(get (map (fn (x) (+ x 1)) xs) -1)", "512"),
+                (
+                    "(peek (filter (fn (x) x) '(false a false b)))",
+                    "(filter (fn (x) x) (quote (false a false b)))",
+                ),
+                ("(filter-peek (fn (x) x) '(false a false b))", "(a b)"),
+                (
+                    "(peek (filter-peek (fn (x) x) '(false a false b)))",
+                    "(a b)",
+                ),
+                (
+                    "(filter-peek (fn (x) (lock mark)) missing)",
+                    "(filter-peek (fn (x) (lock mark)) missing)",
+                ),
+                (
+                    "(peek (filter-peek (fn (x) (lock mark)) missing))",
+                    "(filter-peek (fn (x) (lock mark)) missing)",
+                ),
+                ("(filter-peek lock missing)", "(filter-peek lock missing)"),
+                (
+                    "(filter-peek (fn (x) x) (let effects 1))",
+                    "(let effects 1)",
+                ),
+                (
+                    "(clave/is-pure (filter-peek (fn (x) (lock mark)) missing))",
+                    "true",
+                ),
+                ("(clave/is-pure (filter-peek))", "false"),
+                (
+                    "(peek (filter (fn (x) (let effect x)) missing))",
+                    "(filter (fn (x) (let effect x)) missing)",
+                ),
                 ("(filter (fn (x) (< 508 x)) xs)", "(509 510 511)"),
+                ("(filter-peek (fn (x) (< 508 x)) xs)", "(509 510 511)"),
                 (
                     "(find (fn (x) (if (= x 3) (get () 'error) (= x 2))) xs false)",
                     "2",
@@ -51,6 +85,41 @@ async fn plain_queries_can_select_and_format_long_collections() {
                 wire::once(&conn, Op::Query, b"(map (fn (x) (let change x)) xs)")
                     .await
                     .is_err()
+            );
+            wire::once(&conn, Op::Eval, b"(let mark 0)").await.unwrap();
+            assert_eq!(
+                wire::once(
+                    &conn,
+                    Op::Eval,
+                    b"(filter-peek (fn (x) (lock mark)) missing)"
+                )
+                .await
+                .unwrap(),
+                b"(filter-peek (fn (x) (lock mark)) missing)"
+            );
+            let locking_predicate = b"(filter (fn (item) (lock mark)) '(1 2))";
+            assert!(
+                wire::once(&conn, Op::Query, locking_predicate)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(clave/locked-by mark)")
+                    .await
+                    .unwrap(),
+                b"false"
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Eval, locking_predicate)
+                    .await
+                    .unwrap(),
+                b"(1 2)"
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(clave/locked-by mark)")
+                    .await
+                    .unwrap(),
+                format!("\"{}\"", client.id()).as_bytes()
             );
             for form in [
                 "(list->string '(-1))",

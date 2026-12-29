@@ -91,6 +91,54 @@ mod tests {
     use super::*;
     use clave_lang::{Scope, evaluate, read};
 
+    // r[verify eval.filter-preview]
+    // r[verify peek.observation]
+    #[tokio::test]
+    async fn filter_peek_uses_live_samples_for_predicates_and_selected_items() {
+        let (samples, item, _) = Call::channel();
+        let (results, result, _) = Call::channel();
+        let mut scope = Scope::default();
+        scope.bind_global("items", Value::list([item])).unwrap();
+        scope.bind_global("result", result).unwrap();
+        samples.send_replace(Sample::Preview(Value::num(8.)));
+        for (accepts, expected) in [("true", "(8)"), ("false", "()")] {
+            results.send_replace(Sample::Preview(Value::sym(accepts)));
+            for source in [
+                "(filter-peek (fn (x) result) items)",
+                "(peek (filter-peek (fn (x) result) items))",
+            ] {
+                let (_, value) = evaluate(scope.clone(), &read(source).unwrap())
+                    .now_or_never()
+                    .expect("preview does not require settlement")
+                    .unwrap();
+                assert_eq!(value, read(expected).unwrap());
+            }
+        }
+    }
+
+    // r[verify eval.list-traversal]
+    // r[verify volatile.demand]
+    #[tokio::test]
+    async fn filter_demands_each_predicate_result_and_keeps_original_pending_items() {
+        let (_items, item, _) = Call::channel();
+        let (results, result, _) = Call::channel();
+        let mut scope = Scope {
+            globals: clave_lang::initial(),
+            ..Default::default()
+        };
+        scope.bind_global("item", item.clone()).unwrap();
+        scope.bind_global("result", result).unwrap();
+        let form = read("(filter (fn (x) result) (list item))").unwrap();
+        let mut evaluation = evaluate(scope, &form);
+        assert!(evaluation.as_mut().now_or_never().is_none());
+        results.send_replace(Sample::Done(Ok(Value::sym("true"))));
+        let (_, selected) = evaluation
+            .now_or_never()
+            .expect("item itself stays lazy")
+            .unwrap();
+        assert_eq!(selected, Value::list([item]));
+    }
+
     // r[verify value.plain]
     // r[verify external.samples]
     #[tokio::test]

@@ -30,7 +30,7 @@ mod template;
 mod value;
 
 pub use eval::{evaluate, evaluate_read_only, force};
-pub use function::restore_function;
+pub use function::{reserve_function_id, restore_function};
 pub use object::{Authority, Object};
 pub use reader::{print, read};
 pub use scope::{Bindings, Host, Scope};
