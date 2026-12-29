@@ -6,7 +6,7 @@
    - [ ] Remove `first` and `last`; use `get` at 0 and -1. Default missing keys and indexes to `()`. Add native `len` for maps and lists.
    - [ ] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.
    - [ ] Move `filter` into Lisp. Check long lists, predicate effects and evaluation order.
-   - [ ] Keep `read`. Preserve hand results as Lisp values through inference transcripts and TUI rendering; print only at text boundaries.
+   - [ ] Keep `read`. Store every successful Lisp tool result as its original value in the inference transcript. Render it directly in the TUI; print at the provider API boundary when text is required.
 2. [ ] Define functions as Lisp source plus lexical captures.
    - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
 3. [ ] Choose a performance escape hatch.
