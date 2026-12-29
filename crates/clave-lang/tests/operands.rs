@@ -192,7 +192,7 @@ fn valid_stock_count(name: &str, count: usize) -> bool {
         | "append"
         | "clave/external-query"
         | "clave/external-mutation" => count == 2,
-        "if" | "find" | "set" | "set-deep" => count == 3,
+        "if" | "set" | "set-deep" => count == 3,
         "get" | "get-deep" => (2..=3).contains(&count),
         _ => panic!("record the operand contract for {name}"),
     }

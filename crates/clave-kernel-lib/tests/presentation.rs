@@ -62,6 +62,14 @@ async fn plain_queries_can_select_and_format_long_collections() {
                     .is_err()
             );
             wire::once(&conn, Op::Eval, b"(let mark 0)").await.unwrap();
+            wire::once(&conn, Op::Eval, b"(let long-xs (concat xs xs xs xs xs xs xs xs))").await.unwrap();
+            assert_eq!(wire::once(&conn, Op::Query, b"(find (fn (x) false) long-xs 'absent)").await.unwrap(), b"absent");
+            wire::once(&conn, Op::Eval, b"(let visited 0 untouched 0)").await.unwrap();
+            let effectful_find = b"(find (fn (x) (if (= x 1) (lock visited) (lock untouched))) '(1 2) (lock untouched))";
+            assert!(wire::once(&conn, Op::Query, effectful_find).await.is_err());
+            assert_eq!(wire::once(&conn, Op::Eval, effectful_find).await.unwrap(), b"1");
+            assert_eq!(wire::once(&conn, Op::Query, b"(clave/locked-by visited)").await.unwrap(), format!("\"{}\"", client.id()).as_bytes());
+            assert_eq!(wire::once(&conn, Op::Query, b"(clave/locked-by untouched)").await.unwrap(), b"false");
             let locking_predicate = b"(filter (fn (item) (lock mark)) '(1 2))";
             assert!(
                 wire::once(&conn, Op::Query, locking_predicate)

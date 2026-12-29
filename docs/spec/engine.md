@@ -9,7 +9,7 @@ r[kernel.evaluation-stack]
 The serving kernel gives mutation evaluation and each reader thread a 32 MiB stack. A request that reaches the language nesting limit returns a fault, and the kernel remains available for subsequent requests.
 
 r[kernel.initial]
-A fresh kernel starts with its native primitives and the stock Lisp binding for `filter`. On restart, clients see the bindings in the saved root, including any library they installed.
+A fresh kernel starts with its native primitives and stock Lisp bindings for `filter` and `find`. On restart, clients see the bindings in the saved root, including any library they installed.
 
 r[kernel.list-upgrade]
 When a saved root contains the native `list` binding, restart supplies missing stock bindings for `uneval`, `append`, `concat`, `fresh-id`, `now-ms` and `type-of`. Existing bindings keep their values and owners.

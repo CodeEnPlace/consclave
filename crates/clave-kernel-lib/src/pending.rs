@@ -94,6 +94,26 @@ mod tests {
     // r[verify eval.list-traversal]
     // r[verify volatile.demand]
     #[tokio::test]
+    async fn find_returns_the_original_pending_item_without_waiting_for_it() {
+        let (_sender, item, _) = Call::channel();
+        let mut scope = Scope {
+            globals: clave_lang::initial(),
+            ..Default::default()
+        };
+        scope
+            .bind_global("items", Value::list([item.clone()]))
+            .unwrap();
+        let form = read("(find (fn (x) true) items missing)").unwrap();
+        let (_, found) = evaluate(scope, &form)
+            .now_or_never()
+            .expect("find must not demand the selected item")
+            .unwrap();
+        assert_eq!(found, item);
+    }
+
+    // r[verify eval.list-traversal]
+    // r[verify volatile.demand]
+    #[tokio::test]
     async fn filter_demands_each_predicate_result_and_keeps_original_pending_items() {
         let (_items, item, _) = Call::channel();
         let (results, result, _) = Call::channel();

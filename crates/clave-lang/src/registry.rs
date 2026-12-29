@@ -51,8 +51,7 @@ stock! {
     "let" => Raw, Reserved(Rule::Bind), MultipleOf(NonZeroUsize::new(2).unwrap()) => binding_names, bindings;
     "if" => Raw, Reserved(Rule::Sequence), Exact(3), conditional;
     "peek" => Raw, Reserved(Rule::Literal), Exact(1), peek;
-    "map" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Map);
-    "find" => Raw, Reserved(Rule::Traversal), Exact(3), traversal(Traversal::Find);
+    "map" => Raw, Reserved(Rule::Traversal), Exact(2), map;
     "apply" => Raw, Reserved(Rule::Apply), AtLeast(2), apply;
     "clave/is-pure" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Pure);
     "clave/is-unwindable" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Unwindable);
@@ -107,16 +106,27 @@ pub fn stock(name: &str) -> Option<&'static Value> {
 
 // r[impl kernel.initial]
 // r[impl eval.list-traversal]
-fn stock_filter() -> Value {
+fn stock_lisp() -> impl Iterator<Item = (Value, Value)> {
     // r[impl kernel.initial]
-    static FORM: LazyLock<Value> = LazyLock::new(|| {
-        crate::read(include_str!("filter.cl")).expect("valid stock filter source")
+    static FORMS: LazyLock<[(Value, Value); 2]> = LazyLock::new(|| {
+        [
+            ("filter", include_str!("filter.cl")),
+            ("find", include_str!("find.cl")),
+        ]
+        .map(|(name, source)| {
+            (
+                Value::sym(name),
+                crate::read(source).expect("valid stock Lisp source"),
+            )
+        })
     });
-    crate::evaluate(crate::Scope::default(), &FORM)
-        .now_or_never()
-        .expect("constructing a function does not suspend")
-        .expect("valid stock filter definition")
-        .1
+    FORMS.iter().map(|(name, form)| {
+        let (_, value) = crate::evaluate(crate::Scope::default(), form)
+            .now_or_never()
+            .expect("constructing stock callables does not suspend")
+            .expect("valid stock Lisp definition");
+        (name.clone(), value)
+    })
 }
 
 // r[impl kernel.initial]
@@ -125,7 +135,7 @@ pub fn initial() -> Object {
         .iter()
         .filter(|p| p.syntax_rule().is_none())
         .map(|p| (Value::sym(p.name), Value::Native(p)))
-        .chain([(Value::sym("filter"), stock_filter())])
+        .chain(stock_lisp())
         .collect::<OrdMap<_, _>>()
         .into()
 }
@@ -258,14 +268,7 @@ async fn peek(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
 }
 
 // r[impl eval.list-traversal]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Traversal {
-    Map,
-    Find,
-}
-
-// r[impl eval.list-traversal]
-async fn traversal(mut call: Call<'_>, args: Vec<Value>, operation: Traversal) -> Step<Value> {
+async fn map(mut call: Call<'_>, args: Vec<Value>) -> Step<Value> {
     let callee = call.eval(&args[0]).await?;
     check_call(call.scope, &callee, call.form, call.ctx)?;
     let items = call.eval(&args[1]).await?;
@@ -278,24 +281,10 @@ async fn traversal(mut call: Call<'_>, args: Vec<Value>, operation: Traversal) -
     };
     let mut output = Vector::new();
     for item in items {
-        let value = invoke(
-            call.scope,
-            callee.clone(),
-            vec![item.clone()],
-            call.form,
-            call.ctx,
-        )
-        .await?;
-        if operation == Traversal::Map {
-            output.push_back(value);
-        } else if force(value, call.inspecting()).await? != Value::sym("false") {
-            return Ok(item);
-        }
+        output
+            .push_back(invoke(call.scope, callee.clone(), vec![item], call.form, call.ctx).await?);
     }
-    match args.get(2) {
-        Some(fallback) => call.eval(fallback).await,
-        None => Ok(Value::List(output)),
-    }
+    Ok(Value::List(output))
 }
 
 // r[impl eval.apply]
