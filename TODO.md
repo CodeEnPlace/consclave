@@ -7,6 +7,8 @@
    - [ ] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.
    - [ ] Move `filter` into Lisp. Check long lists, predicate effects and evaluation order.
    - [ ] Keep `read`. Store every successful Lisp tool result as its original value in the inference transcript. Render it directly in the TUI; print at the provider API boundary when text is required.
+     - [ ] Design a general result-size limit before transcript insertion. Test a call returning `minds` with several full transcripts.
+     - [ ] Explore a printed-byte budget and replacing oversized subtrees with lookup forms such as `(get-deep minds '(ID index))`. Define recovery of the original value after root changes, for computed values without paths, and for literal lists resembling lookups.
 2. [ ] Define functions as Lisp source plus lexical captures.
    - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
 3. [ ] Choose a performance escape hatch.
