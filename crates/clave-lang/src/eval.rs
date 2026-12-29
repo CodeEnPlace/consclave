@@ -96,15 +96,20 @@ pub(crate) fn expression<'a>(
                 .ok_or_else(|| Stop::from(Error::UnboundSymbol(s.clone()))),
             Value::List(xs) if !xs.is_empty() => {
                 let head = &xs[0];
-                let args: Vec<_> = xs.iter().skip(1).cloned().collect();
                 let callee =
                     force(expression(scope, head, ctx.descend()).await?, scope.inspect).await?;
                 check_call(scope, &callee, form, ctx)?;
                 let mode = match &callee {
                     Value::Function { is_macro: true, .. } => Mode::Expand,
-                    Value::Native(primitive) => primitive.mode,
+                    Value::Native(primitive) => {
+                        if primitive.mode == Mode::Eager {
+                            primitive.check_arity(xs.len() - 1)?;
+                        }
+                        primitive.mode
+                    }
                     _ => Mode::Eager,
                 };
+                let args: Vec<_> = xs.iter().skip(1).cloned().collect();
                 // r[impl form.macro]
                 let args = if mode != Mode::Eager {
                     args

@@ -29,7 +29,7 @@ pub enum Error {
     #[error("{name} expects {expected}, got {count}")]
     PrimitiveOperands {
         name: &'static str,
-        expected: &'static str,
+        expected: crate::Arity,
         count: usize,
     },
     #[error("missing key")]

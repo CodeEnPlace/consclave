@@ -15,7 +15,7 @@ mod function;
 // r[impl host.native]
 mod primitive;
 pub use eval::{Step, Stop};
-pub use primitive::{Call, Handler, NativeEffect, Primitive};
+pub use primitive::{Arity, Call, Handler, NativeEffect, Primitive, SyntaxValidator};
 // r[impl value.predicate-inspection]
 mod analysis;
 // r[impl locks.entries]

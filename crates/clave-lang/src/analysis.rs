@@ -1,5 +1,6 @@
 //! Static inspection of an operand or a resolved value. Each query computes only its requested property.
-use crate::{Scope, Value, primitive::Mode};
+use crate::primitive::Mode;
+use crate::{Primitive, Scope, Value};
 use im::Vector;
 use std::collections::HashSet;
 
@@ -15,6 +16,7 @@ pub(crate) enum Rule {
     Bind,
     Lock,
     Apply,
+    Traversal,
 }
 
 // r[impl value.predicates]
@@ -70,7 +72,7 @@ pub(crate) fn inspect_value<'a>(scope: &'a Scope, value: &'a Value) -> Analysis<
 }
 
 // r[impl value.predicate-inspection]
-impl Analysis<'_> {
+impl<'a> Analysis<'a> {
     // r[impl value.predicates]
     pub(crate) fn satisfies(&self, property: Property) -> bool {
         match property {
@@ -83,7 +85,7 @@ impl Analysis<'_> {
     }
 
     // r[impl value.predicate-inspection]
-    fn known_value(&self) -> Option<&Value> {
+    fn known_value(&self) -> Option<&'a Value> {
         match self.subject {
             Subject::Known(value) => Some(value),
             Subject::Call(xs)
@@ -238,20 +240,21 @@ fn call_effect(
             let Some(Value::List(parameters)) = xs.get(1) else {
                 return UnknownOrIrreversible;
             };
-            if crate::function::validate(parameters).is_err() {
-                return UnknownOrIrreversible;
-            }
             body_effect(scope, parameters, xs.iter().skip(2), seen)
         }
         Dispatch::Syntax(Rule::Quote | Rule::Lambda | Rule::Literal) => Pure,
-        Dispatch::Syntax(Rule::Apply) => {
-            let Some(Value::Symbol(target)) = xs.get(1) else {
+        Dispatch::Syntax(rule @ (Rule::Apply | Rule::Traversal)) => {
+            let Some(target) = xs
+                .get(1)
+                .and_then(|form| analyze(scope, form).known_value())
+            else {
                 return UnknownOrIrreversible;
             };
-            let effect = match scope.lookup(target) {
-                Some(
-                    value @ (Value::Function { .. } | Value::Native(..) | Value::ExternalQuery(..)),
-                ) => value_effect(scope, value, seen),
+            let effect = match target {
+                Value::Native(p) if !indirect_operands(scope, p, rule, xs) => UnknownOrIrreversible,
+                Value::Function { .. } | Value::Native(_) | Value::ExternalQuery(..) => {
+                    value_effect(scope, target, seen)
+                }
                 _ => UnknownOrIrreversible,
             };
             effect.max(sequence(scope, args.skip(1), seen))
@@ -277,4 +280,53 @@ fn call_effect(
             effect.max(sequence(scope, args, seen))
         }
     }
+}
+
+// r[impl inspect.effects]
+// r[impl eval.apply]
+// r[impl eval.list-traversal]
+fn indirect_operands(scope: &Scope, target: &Primitive, rule: Rule, xs: &Vector<Value>) -> bool {
+    if matches!(rule, Rule::Traversal) {
+        let items = analyze(scope, &xs[2]).known_value();
+        return match items {
+            Some(Value::List(items)) if items.is_empty() => true,
+            Some(Value::List(items)) => {
+                target.check_arity(1).is_ok()
+                    && (!target.has_syntax()
+                        || items
+                            .iter()
+                            .all(|item| target.check_values(std::slice::from_ref(item)).is_ok()))
+            }
+            _ => target.check_arity(1).is_ok(),
+        };
+    }
+
+    // A spread can only increase the number of prefix arguments.
+    let prefix = xs.len() - 3;
+    if !target.arity.allows_prefix(prefix) {
+        return false;
+    }
+    let Some(Value::List(items)) = analyze(scope, &xs[xs.len() - 1]).known_value() else {
+        return true;
+    };
+    if target.check_arity(prefix + items.len()).is_err() {
+        return false;
+    }
+    if !target.has_syntax() {
+        return true;
+    }
+    if prefix == 0 {
+        return target.check_operands(items.iter()).is_ok();
+    }
+    let Some(mut values): Option<Vec<&Value>> = xs
+        .iter()
+        .skip(2)
+        .take(prefix)
+        .map(|arg| analyze(scope, arg).known_value())
+        .collect()
+    else {
+        return true;
+    };
+    values.extend(items);
+    target.check_operands(values.into_iter()).is_ok()
 }

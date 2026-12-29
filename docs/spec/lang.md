@@ -56,7 +56,7 @@ r[limits.evaluation-depth]
 With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. Embedded callers supply the stack for direct evaluation. A default-sized host thread can overflow before the debug evaluator reaches the guard.
 
 r[eval.namespace]
-Every lookup selects a single binding by name within its scope. A reserved operator name denotes its built-in primitive in both value and operator position, including when used through an alias. Other names resolve to their nearest local binding, then their global binding, even when the selected value cannot be called. Operand count and shape are checked after lookup. A malformed reserved call such as `(if)` faults even when a same-named local or global callable accepts those operands. Variadic calls and partial application use the selected callable's parameter rules. Effect inspection uses the same resolution as evaluation. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
+Every lookup selects a single binding by name within its scope. A reserved operator name denotes its built-in primitive in both value and operator position, including when used through an alias. Other names resolve to their nearest local binding, then their global binding, even when the selected value cannot be called. Each primitive declares its operand count and any raw syntax requirements. Direct calls validate these after lookup. An approved eager primitive rejects the wrong operand count before evaluating any operand. A malformed reserved call such as `(if)` faults even when a same-named local or global callable accepts those operands. Variadic calls and partial application use the selected callable's parameter rules. Effect inspection uses the same resolution as evaluation. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
 
 r[value.boolean]
 The booleans are the self-evaluating symbols `true` and `false`. Every value except `false` selects the true branch.
@@ -92,7 +92,7 @@ r[eval.fresh]
 Each `eval` runs its code anew. Evaluating the same function form twice creates distinct functions. Two bindings to one evaluated function retain the same identity.
 
 r[eval.apply]
-`apply` calls its first argument with the intervening arguments followed by the elements of its final list. A final argument of any other kind faults.
+`apply` calls its first argument with the intervening arguments followed by the elements of its final list. A final argument of any other kind faults. A primitive target validates the combined prefix and spread before its handler runs.
 
 ## Functions and macros
 
@@ -159,7 +159,7 @@ r[value.volatile]
 `clave/is-volatile` finds an unfinished call in the value itself, a list element, a map key or value, or a closure’s captured locals.
 
 r[inspect.effects]
-`clave/is-pure` and `clave/is-unwindable` follow current bindings. Binding and locking are impure but unwindable. Unknown calls, external mutations and unapproved natives satisfy neither predicate. External queries and unary `peek` are pure.
+`clave/is-pure` and `clave/is-unwindable` follow current bindings. Binding and locking are impure but unwindable. Unknown calls, external mutations and unapproved natives satisfy neither predicate. External queries and unary `peek` are pure. Calls that violate their primitive’s declared operand requirements satisfy neither effect predicate. Inspection can check an `apply` spread or traversal elements when their values are statically available.
 
 r[peek.dependencies]
 `peek` follows the selected branch. On reaching an impure call, binding or lock change, it returns that form with its operands untouched. The enclosing scope keeps its bindings.
@@ -194,4 +194,4 @@ r[locks.admin]
 The first authenticated writer creates and locks `clave/admin-keys`, a list of distinct hex public keys. Only current members may replace the list. The lock is permanent. Empty membership freezes the registry. An invalid saved registry prevents startup.
 
 r[eval.list-traversal]
-map and filter apply a callable to each list element in order. find returns the first element accepted by its callable or the supplied fallback. Only false rejects an element. Traversing a longer list does not increase evaluation nesting.
+map and filter apply a callable to each list element in order. find returns the first element accepted by its callable or the supplied fallback. Only false rejects an element. Each invocation validates the target with one argument. An empty traversal makes no invocation. Traversing a longer list does not increase evaluation nesting.

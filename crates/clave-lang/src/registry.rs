@@ -1,5 +1,6 @@
-//! Stock primitive definitions. Each row selects a handler, operand convention and effect policy.
+//! Each stock definition declares its calling convention, effects, operand requirements and handler.
 use crate::{
+    Arity::{AtLeast, Exact, MultipleOf, Range},
     Call, Error, NativeEffect,
     NativeEffect::{Impure, Pure},
     Object, Primitive, Value,
@@ -10,50 +11,27 @@ use crate::{
 };
 use futures::FutureExt;
 use im::{OrdMap, Vector};
-use std::{cmp::Ordering, collections::HashMap, sync::LazyLock};
-
-// r[impl eval.namespace]
-#[derive(Clone, Copy)]
-pub(crate) enum Shape {
-    Any,
-    One,
-    Two,
-    Three,
-    AtLeastTwo,
-    ParametersAndBody,
-}
-
-// r[impl eval.namespace]
-impl Shape {
-    // r[impl eval.namespace]
-    pub(crate) fn check(self, count: usize, first: Option<&Value>) -> Result<(), &'static str> {
-        match self {
-            Self::One if count != 1 => Err("1 operand"),
-            Self::Two if count != 2 => Err("2 operands"),
-            Self::Three if count != 3 => Err("3 operands"),
-            Self::AtLeastTwo if count < 2 => Err("at least 2 operands"),
-            Self::ParametersAndBody if count < 2 || !matches!(first, Some(Value::List(_))) => {
-                Err("a parameter list and at least one body form")
-            }
-            _ => Ok(()),
-        }
-    }
-}
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    num::NonZeroUsize,
+    sync::LazyLock,
+};
 
 // r[impl host.native]
 #[derive(Clone, Copy)]
 pub(crate) enum Policy {
-    Reserved(Shape, Rule),
+    Reserved(Rule),
     Host(NativeEffect),
 }
 use Policy::{Host, Reserved};
-use Shape::*;
 
 // r[impl kernel.initial]
 macro_rules! stock {
-    ($($name:literal => $mode:ident, $policy:expr, $handler:ident$(($param:expr))?;)+) => {
+    ($($name:literal => $mode:ident, $policy:expr, $arity:expr $(=> $syntax:ident)?, $handler:ident$(($param:expr))?;)+) => {
         static PRIMITIVES: &[Primitive] = &[$(
-            Primitive::new($name, $mode, $policy, |call, args| $handler(call, args $(, $param)?).boxed()),
+            Primitive::new($name, $mode, $policy, $arity, |call, args| $handler(call, args $(, $param)?).boxed())
+                $(.with_syntax($syntax))?,
         )+];
     };
 }
@@ -61,53 +39,53 @@ macro_rules! stock {
 // r[impl kernel.initial]
 // r[impl eval.namespace]
 stock! {
-    "begin" => Raw, Reserved(Any, Rule::Sequence), begin;
-    "lock" => Raw, Reserved(Any, Rule::Lock), lock(true);
-    "unlock" => Raw, Reserved(Any, Rule::Lock), lock(false);
-    "clave/locked-by" => Raw, Reserved(Any, Rule::Literal), owner;
-    "eval" => Expand, Reserved(One, Rule::Unknown), eval;
-    "quasiquote" => Raw, Reserved(One, Rule::Unknown), quasiquote;
-    "quote" => Raw, Reserved(One, Rule::Quote), quote;
-    "fn" => Raw, Reserved(ParametersAndBody, Rule::Lambda), lambda(false);
-    "macro" => Raw, Reserved(ParametersAndBody, Rule::Literal), lambda(true);
-    "let" => Raw, Reserved(Any, Rule::Bind), bindings;
-    "if" => Raw, Reserved(Three, Rule::Sequence), conditional;
-    "do" => Raw, Reserved(Any, Rule::Local), local;
-    "peek" => Raw, Reserved(One, Rule::Literal), peek;
-    "map" => Raw, Reserved(Two, Rule::Apply), traversal(Traversal::Map);
-    "filter" => Raw, Reserved(Two, Rule::Apply), traversal(Traversal::Filter);
-    "find" => Raw, Reserved(Three, Rule::Apply), traversal(Traversal::Find);
-    "apply" => Raw, Reserved(AtLeastTwo, Rule::Apply), apply;
-    "clave/is-pure" => Raw, Reserved(One, Rule::Literal), predicate(Property::Pure);
-    "clave/is-unwindable" => Raw, Reserved(One, Rule::Literal), predicate(Property::Unwindable);
-    "clave/is-plain" => Raw, Reserved(One, Rule::Literal), predicate(Property::Plain);
-    "clave/is-external" => Raw, Reserved(One, Rule::Literal), predicate(Property::External);
-    "clave/is-volatile" => Raw, Reserved(One, Rule::Literal), predicate(Property::Volatile);
-    "+" => Eager, Host(Pure), add;
-    "-" => Eager, Host(Pure), subtract;
-    "*" => Eager, Host(Pure), multiply;
-    "=" => Eager, Host(Pure), eq;
-    "<" => Eager, Host(Pure), less;
-    "list" => Eager, Host(Pure), list;
-    "get" => Eager, Host(Pure), get;
-    "assoc" => Eager, Host(Pure), assoc;
-    "cons" => Eager, Host(Pure), cons;
-    "first" => Eager, Host(Pure), first;
-    "last" => Eager, Host(Pure), last;
-    "append" => Eager, Host(Pure), append;
-    "concat" => Eager, Host(Pure), concat;
-    "rest" => Eager, Host(Pure), rest;
-    "keys" => Eager, Host(Pure), keys;
-    "string->list" => Eager, Host(Pure), string_to_list;
-    "list->string" => Eager, Host(Pure), list_to_string;
-    "type-of" => Eager, Host(Pure), type_of;
-    "fresh-id" => Eager, Host(Impure), fresh_id;
-    "now-ms" => Eager, Host(Impure), now_ms;
-    "read" => Eager, Host(Pure), parse;
-    "print" => Eager, Host(Pure), render;
-    "uneval" => Eager, Host(Pure), uneval;
-    "clave/external-query" => Eager, Host(Pure), external_query;
-    "clave/external-mutation" => Eager, Host(Pure), external_mutation;
+    "begin" => Raw, Reserved(Rule::Sequence), AtLeast(0), begin;
+    "lock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(true);
+    "unlock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(false);
+    "clave/locked-by" => Raw, Reserved(Rule::Literal), AtLeast(1), owner;
+    "eval" => Expand, Reserved(Rule::Unknown), Exact(1), eval;
+    "quasiquote" => Raw, Reserved(Rule::Unknown), Exact(1), quasiquote;
+    "quote" => Raw, Reserved(Rule::Quote), Exact(1), quote;
+    "fn" => Raw, Reserved(Rule::Lambda), AtLeast(2) => parameters, lambda(false);
+    "macro" => Raw, Reserved(Rule::Literal), AtLeast(2) => parameters, lambda(true);
+    "let" => Raw, Reserved(Rule::Bind), MultipleOf(NonZeroUsize::new(2).unwrap()) => binding_names, bindings;
+    "if" => Raw, Reserved(Rule::Sequence), Exact(3), conditional;
+    "do" => Raw, Reserved(Rule::Local), AtLeast(0), local;
+    "peek" => Raw, Reserved(Rule::Literal), Exact(1), peek;
+    "map" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Map);
+    "filter" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Filter);
+    "find" => Raw, Reserved(Rule::Traversal), Exact(3), traversal(Traversal::Find);
+    "apply" => Raw, Reserved(Rule::Apply), AtLeast(2), apply;
+    "clave/is-pure" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Pure);
+    "clave/is-unwindable" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Unwindable);
+    "clave/is-plain" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Plain);
+    "clave/is-external" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::External);
+    "clave/is-volatile" => Raw, Reserved(Rule::Literal), Exact(1), predicate(Property::Volatile);
+    "+" => Eager, Host(Pure), AtLeast(0), add;
+    "-" => Eager, Host(Pure), AtLeast(1), subtract;
+    "*" => Eager, Host(Pure), AtLeast(0), multiply;
+    "=" => Eager, Host(Pure), Exact(2), eq;
+    "<" => Eager, Host(Pure), Exact(2), less;
+    "list" => Eager, Host(Pure), AtLeast(0), list;
+    "get" => Eager, Host(Pure), Range { min: 2, max: 3 }, get;
+    "assoc" => Eager, Host(Pure), Exact(3), assoc;
+    "cons" => Eager, Host(Pure), Exact(2), cons;
+    "first" => Eager, Host(Pure), Exact(1), first;
+    "last" => Eager, Host(Pure), Range { min: 1, max: 2 }, last;
+    "append" => Eager, Host(Pure), Exact(2), append;
+    "concat" => Eager, Host(Pure), AtLeast(0), concat;
+    "rest" => Eager, Host(Pure), Exact(1), rest;
+    "keys" => Eager, Host(Pure), Exact(1), keys;
+    "string->list" => Eager, Host(Pure), Exact(1), string_to_list;
+    "list->string" => Eager, Host(Pure), Exact(1), list_to_string;
+    "type-of" => Eager, Host(Pure), Exact(1), type_of;
+    "fresh-id" => Eager, Host(Impure), Exact(0), fresh_id;
+    "now-ms" => Eager, Host(Impure), Exact(0), now_ms;
+    "read" => Eager, Host(Pure), Exact(1), parse;
+    "print" => Eager, Host(Pure), Exact(1), render;
+    "uneval" => Eager, Host(Pure), Exact(1), uneval;
+    "clave/external-query" => Eager, Host(Pure), Exact(2), external_query;
+    "clave/external-mutation" => Eager, Host(Pure), Exact(2), external_mutation;
 }
 
 // r[impl kernel.initial]
@@ -181,6 +159,26 @@ async fn quote(_: Call<'_>, mut args: Vec<Value>) -> Step<Value> {
     Ok(args.remove(0))
 }
 
+// r[impl eval.parameter-validation]
+fn parameters(args: &mut dyn Iterator<Item = &Value>) -> Result<(), Error> {
+    let Some(Value::List(params)) = args.next() else {
+        return Err(Error::InvalidArguments("expected a parameter list"));
+    };
+    validate(params)
+}
+
+// r[impl scope.let-value]
+fn binding_names(args: &mut dyn Iterator<Item = &Value>) -> Result<(), Error> {
+    let mut names = HashSet::new();
+    for key in args.step_by(2) {
+        let key = name(key)?;
+        if !names.insert(key) {
+            return Err(Error::DuplicateBinding(key.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 // r[impl function.arguments]
 // r[impl form.bindings]
 async fn lambda(call: Call<'_>, args: Vec<Value>, is_macro: bool) -> Step<Value> {
@@ -188,7 +186,6 @@ async fn lambda(call: Call<'_>, args: Vec<Value>, is_macro: bool) -> Step<Value>
     let Some(Value::List(params)) = args.next() else {
         unreachable!()
     };
-    validate(&params)?;
     Ok(function(
         params,
         args.collect(),
@@ -206,15 +203,9 @@ async fn bindings(mut call: Call<'_>, pairs: Vec<Value>) -> Step<Value> {
     if call.scope.inspect && !pairs.is_empty() {
         return Err(Error::ReadOnly("binding in read-only evaluation").into());
     }
-    if pairs.len() % 2 != 0 {
-        return Err(Error::InvalidArguments("let expects name/value pairs").into());
-    }
     let mut bound = OrdMap::new();
     for pair in pairs.as_chunks::<2>().0 {
         let key = name(&pair[0])?.to_owned();
-        if bound.contains_key(&Value::sym(&key)) {
-            return Err(Error::DuplicateBinding(key).into());
-        }
         let value = call.eval(&pair[1]).await?;
         if call.scope.local_frame {
             call.scope.locals.insert(key.clone(), value.clone());
@@ -399,17 +390,15 @@ native!(subtract, settled, |_scope, args| {
 });
 // r[impl builtin.logic]
 native!(eq, settled, |_scope, args| {
-    let [a, b] = args.as_slice() else {
-        return Err(Error::InvalidArguments("= expects two values"));
-    };
-    Ok(Value::sym(if a == b { "true" } else { "false" }))
+    Ok(Value::sym(if args[0] == args[1] {
+        "true"
+    } else {
+        "false"
+    }))
 });
 // r[impl builtin.logic]
 native!(less, settled, |_scope, args| {
-    let [a, b] = args.as_slice() else {
-        return Err(Error::InvalidArguments("< expects two values"));
-    };
-    Ok(Value::sym(if a.cmp(b) == Ordering::Less {
+    Ok(Value::sym(if args[0].cmp(&args[1]) == Ordering::Less {
         "true"
     } else {
         "false"
@@ -523,17 +512,11 @@ native!(parse, settled, |_scope, args| {
 });
 // r[impl primitive.serialization]
 native!(render, settled, |_scope, args| {
-    let [v] = args.as_slice() else {
-        return Err(Error::InvalidArguments("print expects one value"));
-    };
-    Ok(Value::String(crate::print(v)))
+    Ok(Value::String(crate::print(&args[0])))
 });
 // r[impl eval.uneval]
 native!(uneval, unchanged, |_scope, args| {
-    let [value] = args.as_slice() else {
-        return Err(Error::InvalidArguments("uneval expects one value"));
-    };
-    crate::source::uneval(value)
+    crate::source::uneval(&args[0])
 });
 // r[impl external.handle]
 fn external(args: &[Value], query: bool) -> Result<Value, Error> {
@@ -577,10 +560,7 @@ pub fn random_id() -> String {
 }
 
 // r[impl primitive.fresh-id]
-native!(fresh_id, unchanged, |_scope, args| {
-    if !args.is_empty() {
-        return Err(Error::InvalidArguments("fresh-id expects no arguments"));
-    }
+native!(fresh_id, unchanged, |_scope, _args| {
     Ok(Value::String(random_id()))
 });
 
@@ -593,10 +573,7 @@ pub fn now() -> u128 {
 }
 
 // r[impl primitive.clock]
-native!(now_ms, unchanged, |_scope, args| {
-    if !args.is_empty() {
-        return Err(Error::InvalidArguments("now-ms expects no arguments"));
-    }
+native!(now_ms, unchanged, |_scope, _args| {
     Ok(Value::num(now() as f64))
 });
 
@@ -642,10 +619,7 @@ native!(list_to_string, settled, |_scope, args| {
 });
 // r[impl primitive.text]
 native!(type_of, unchanged, |_scope, args| {
-    let [value] = args.as_slice() else {
-        return Err(Error::InvalidArguments("type-of expects one value"));
-    };
-    Ok(Value::sym(match value {
+    Ok(Value::sym(match &args[0] {
         Value::Number(_) => "number",
         Value::Symbol(_) => "symbol",
         Value::String(_) => "string",
