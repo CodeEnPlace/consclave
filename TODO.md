@@ -5,7 +5,8 @@
    - [ ] Sequence in the current scope with `do`. Remove `begin`; migrate disposable scopes to `((fn () …))`.
    - [ ] Remove `first` and `last`; use `get` at 0 and -1. Default missing keys and indexes to `()`. Add native `len` for maps and lists.
    - [ ] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.
-   - [ ] Evaluate Lisp-space `filter` with proper tail calls; check long lists, predicate effects and evaluation order.
+   - [ ] Move `filter` into Lisp. Check long lists, predicate effects and evaluation order.
+   - [ ] Keep `read`. Preserve hand results as Lisp values through inference transcripts and TUI rendering; print only at text boundaries.
 2. [ ] Define functions as Lisp source plus lexical captures.
    - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
 3. [ ] Choose a performance escape hatch.
@@ -21,6 +22,8 @@
    - [ ] Keep cheap root copies for [isolated reads](crates/clave-lang/tests/threads.rs#L52) and tentative writes. Reject stale writes. Pending aliases share live samples.
 8. [ ] Freeze the agreed kernel as the reference model.
    - [ ] Differential state-machine PBT against the optimized kernel. Generate calls, conflicts, samples and restarts. Compare observable results, state and effects.
-9. [ ] Fast-path list and map equality in the optimized kernel.
+9. [ ] Extend model tests and optimize the kernel.
+   - [ ] Make model reader/writer stack bytes and evaluation depth configurable for larger PBT cases.
+   - [ ] Fast-path list and map equality in the optimized kernel.
    - [ ] Reuse `im::Vector::ptr_eq` and `im::OrdMap::ptr_eq`. Maps require shared entries and owners. Otherwise retain structural comparison.
    - [ ] PBT against model equality and ordering with shared, separately allocated, edited and differently locked values.
