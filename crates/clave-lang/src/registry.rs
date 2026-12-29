@@ -106,38 +106,6 @@ pub fn stock(name: &str) -> Option<&'static Value> {
     VALUES.get(name)
 }
 
-// r[impl snapshot.values]
-// Native references saved before indexed get may occur anywhere in a closure or collection.
-pub fn restored_native(name: &str) -> Option<Value> {
-    // r[impl snapshot.values]
-    static FIRST: Primitive = Primitive::function("first", Pure, |call, args| {
-        legacy_end(call, args, false).boxed()
-    })
-    .with_arity(Exact(1));
-    // r[impl snapshot.values]
-    static LAST: Primitive = Primitive::function("last", Pure, |call, args| {
-        legacy_end(call, args, true).boxed()
-    })
-    .with_arity(Range { min: 1, max: 2 });
-    match name {
-        "first" => Some(Value::Native(&FIRST)),
-        "last" => Some(Value::Native(&LAST)),
-        "assoc" => stock("set").cloned(),
-        _ => stock(name).cloned(),
-    }
-}
-
-// r[impl snapshot.values]
-async fn legacy_end(call: Call<'_>, args: Vec<Value>, last: bool) -> Step<Value> {
-    let Value::List(xs) = outer(args[0].clone(), call.inspecting()).await? else {
-        return Err(Error::TypeMismatch("expected a list").into());
-    };
-    Ok(if last { xs.back() } else { xs.front() }
-        .or_else(|| args.get(1))
-        .cloned()
-        .ok_or(Error::EmptyList)?)
-}
-
 // r[impl kernel.initial]
 // r[impl eval.list-traversal]
 fn stock_filter() -> Value {
@@ -145,15 +113,7 @@ fn stock_filter() -> Value {
     static FORM: LazyLock<Value> = LazyLock::new(|| {
         crate::read(include_str!("filter.cl")).expect("valid stock filter source")
     });
-    // Saved aliases can be restored into roots whose authors never installed list or concat.
-    let scope = crate::Scope {
-        locals: ["list", "concat"]
-            .into_iter()
-            .map(|name| (name.to_owned(), VALUES[name].clone()))
-            .collect(),
-        ..Default::default()
-    };
-    crate::evaluate(scope, &FORM)
+    crate::evaluate(crate::Scope::default(), &FORM)
         .now_or_never()
         .expect("constructing a function does not suspend")
         .expect("valid stock filter definition")

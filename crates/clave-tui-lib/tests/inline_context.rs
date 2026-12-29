@@ -22,20 +22,7 @@ fn context_is_editable_and_expands_only_free_references_in_caller_scope() {
                     .unwrap();
                 let peer = Endpoint::bind(presets::N0).await.unwrap();
                 let conn = wire::connect(&peer, kernel.addr()).await.unwrap();
-                wire::once(&conn, Op::Eval, include_bytes!("../src/previous.cl"))
-                    .await
-                    .unwrap();
                 lisp::install(&conn).await.unwrap();
-                assert_eq!(
-                    wire::once(
-                        &conn,
-                        Op::Query,
-                        b"(tui/context-binds '(do (let tui/current-mind 8)))"
-                    )
-                    .await
-                    .unwrap(),
-                    b"(let tui/current-mind 8)"
-                );
                 for (expr, expected) in [
                     (
                         "(list tui/current-mind 'tui/current-mind)",

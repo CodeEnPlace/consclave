@@ -12,7 +12,7 @@ r[kernel.initial]
 A fresh kernel starts with its native primitives and the stock Lisp binding for `filter`. On restart, clients see the bindings in the saved root, including any library they installed.
 
 r[kernel.list-upgrade]
-When a saved root contains the native `list` binding, restart supplies missing list access, ID, clock and inspection primitives and the stock Lisp `filter`. Historical native references to `filter` resolve to one Lisp closure per restored root. Existing bindings keep their values and owners.
+When a saved root contains the native `list` binding, restart supplies missing stock bindings for `uneval`, `append`, `concat`, `fresh-id`, `now-ms` and `type-of`. Existing bindings keep their values and owners.
 
 r[server.durability]
 The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. A clean shutdown saves the latest root. After a crash, changes since the last save can be lost.

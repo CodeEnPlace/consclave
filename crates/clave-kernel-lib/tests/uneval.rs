@@ -49,12 +49,6 @@ fn uneval_recovers_function_syntax_over_the_query_protocol() {
     let local = tokio::task::LocalSet::new();
     let dir = tempfile::tempdir().unwrap();
     let (kernel, _client, connection) = local.block_on(&runtime, async {
-        // A pre-upgrade store with the stock list binding and no uneval binding.
-        std::fs::write(
-            dir.path().join("state.clave"),
-            "(restore-value ((map 'list list '+ + 'assoc assoc 'get get)) (ref 0))",
-        )
-        .unwrap();
         let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
             .await
             .unwrap();

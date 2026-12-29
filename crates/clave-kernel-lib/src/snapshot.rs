@@ -1,7 +1,10 @@
 //! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
 use crate::pending::Call;
-use clave_lang::source::{function_form, quoted, tagged};
 use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
+use clave_lang::{
+    source::{function_form, quoted, tagged},
+    stock,
+};
 use std::collections::HashMap;
 
 // r[impl writer.source]
@@ -170,28 +173,20 @@ fn integer(v: &Value) -> Result<u64, String> {
 }
 
 // r[impl snapshot.values]
-struct Restored {
-    nodes: Vec<Option<Value>>,
-    stock: std::cell::LazyCell<Object, fn() -> Object>,
-}
-
-// r[impl snapshot.values]
 // r[impl writer.host-symbol]
-fn expr(v: &Value, defs: &Restored) -> Result<Value, String> {
+fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
-        Value::Symbol(s) => clave_lang::restored_native(match s.as_str() {
-            // Historical names occur here as native references. Quoted symbols and closure source remain data.
-            "begin" => "do",
+        Value::Symbol(s) => stock(match s.as_str() {
+            // Stored native references predate the namespaced external constructors.
             "external-query" => "clave/external-query",
             "external-mutation" => "clave/external-mutation",
             name => name,
         })
-        .or_else(|| defs.stock.entries.get(v).cloned())
+        .cloned()
         .ok_or_else(|| format!("unknown native {s}")),
         Value::List(_) => match list(v)?.as_slice() {
             [Value::Symbol(tag), v] if tag == "quote" => Ok(v.clone()),
             [Value::Symbol(tag), i] if tag == "ref" => defs
-                .nodes
                 .get(integer(i)? as usize)
                 .and_then(Clone::clone)
                 .ok_or_else(|| "invalid object reference".into()),
@@ -201,7 +196,7 @@ fn expr(v: &Value, defs: &Restored) -> Result<Value, String> {
     }
 }
 // r[impl snapshot.values]
-fn map(fields: &[Value], defs: &Restored) -> Result<Object, String> {
+fn map(fields: &[Value], defs: &[Option<Value>]) -> Result<Object, String> {
     if fields.len() % 2 != 0 {
         return Err("incomplete map".into());
     }
@@ -221,7 +216,7 @@ fn map(fields: &[Value], defs: &Restored) -> Result<Object, String> {
 // r[impl writer.identity]
 // r[impl snapshot.values]
 // r[impl volatile.snapshot]
-fn definition(v: &Value, defs: &Restored) -> Result<Value, String> {
+fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     let fields = list(v)?;
     let [Value::Symbol(tag), args @ ..] = fields.as_slice() else {
         return Err("invalid definition".into());
@@ -307,26 +302,14 @@ pub fn load(text: &str) -> Result<Object, String> {
         return Err("expected restore-value".into());
     }
     let nodes = list(nodes)?;
-    // A legacy native filter alias may be decoded before a closure with the same numeric rank as the next free ID.
-    for node in &nodes {
-        if let Value::List(fields) = node
-            && fields.front() == Some(&Value::sym("closure"))
-            && let Some(rank) = fields.get(1)
-        {
-            clave_lang::reserve_function_id(integer(rank)?)?;
-        }
-    }
-    let mut defs = Restored {
-        nodes: vec![None; nodes.len()],
-        stock: std::cell::LazyCell::new(clave_lang::initial),
-    };
+    let mut defs = vec![None; nodes.len()];
     let mut visiting = vec![false; nodes.len()];
     let mut indices = std::collections::HashSet::new();
     for start in 0..nodes.len() {
         let mut work = vec![(start, false)];
         while let Some((i, ready)) = work.pop() {
             let node = nodes.get(i).ok_or("invalid object reference")?;
-            if defs.nodes[i].is_some() {
+            if defs[i].is_some() {
                 continue;
             }
             if ready {
@@ -336,7 +319,7 @@ pub fn load(text: &str) -> Result<Object, String> {
                 {
                     return Err("duplicate closure rank".into());
                 }
-                defs.nodes[i] = Some(value);
+                defs[i] = Some(value);
                 visiting[i] = false;
                 continue;
             }
@@ -349,21 +332,7 @@ pub fn load(text: &str) -> Result<Object, String> {
         }
     }
     match expr(root, &defs)? {
-        Value::Map(mut root) => {
-            // r[impl kernel.list-upgrade]
-            if matches!(root.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
-            {
-                for (key, value) in &defs.stock.entries {
-                    if matches!(key, Value::Symbol(name) if matches!(name.as_str(), "filter" | "uneval" | "len" | "set" | "get-deep" | "set-deep" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))
-                    {
-                        root.entries
-                            .entry(key.clone())
-                            .or_insert_with(|| value.clone());
-                    }
-                }
-            }
-            Ok(root)
-        }
+        Value::Map(o) => Ok(o),
         _ => Err("expected root object".into()),
     }
 }
@@ -389,35 +358,6 @@ fn references(v: &Value, work: &mut Vec<(usize, bool)>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // r[verify kernel.list-upgrade]
-    // r[verify writer.identity]
-    #[test]
-    fn legacy_filter_aliases_share_one_lisp_callable_and_preserve_stored_ranks_and_overrides() {
-        for (binding, overridden) in [("", false), ("'filter 17", true)] {
-            let src = format!(
-                "(restore-value ((list filter filter) (closure 901 '(fn () 1) () ()) (map 'callbacks (ref 0) 'other (ref 1) 'list list {binding})) (ref 2))"
-            );
-            let root = load(&src).unwrap();
-            for root in [root.clone(), load(&save(&root).unwrap()).unwrap()] {
-                let Value::List(callbacks) = &root.entries[&Value::sym("callbacks")] else {
-                    panic!()
-                };
-                assert!(matches!(callbacks[0], Value::Function { id, .. } if id > 901));
-                assert_eq!(callbacks[0], callbacks[1]);
-                assert!(matches!(
-                    root.entries[&Value::sym("other")],
-                    Value::Function { id: 901, .. }
-                ));
-                let expected = if overridden {
-                    Value::num(17.)
-                } else {
-                    callbacks[0].clone()
-                };
-                assert_eq!(root.entries[&Value::sym("filter")], expected);
-            }
-        }
-    }
 
     // r[verify volatile.snapshot]
     // r[verify writer.source]

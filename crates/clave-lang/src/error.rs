@@ -34,8 +34,6 @@ pub enum Error {
     },
     #[error("missing key")]
     MissingKey,
-    #[error("empty list")]
-    EmptyList,
     #[error("evaluation nesting limit exceeded")]
     NestingLimit,
     #[error("function id overflow")]

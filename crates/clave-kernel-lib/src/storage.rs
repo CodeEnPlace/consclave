@@ -1,5 +1,5 @@
 use crate::{snapshot, wire::message};
-use clave_lang::Object;
+use clave_lang::{Object, Value};
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -35,7 +35,23 @@ impl Storage {
             .map_err(message)?;
         lock.try_lock().map_err(message)?;
         let root = match fs::read_to_string(dir.join("state.clave")) {
-            Ok(text) => snapshot::load(&text)?,
+            Ok(text) => {
+                // r[impl kernel.list-upgrade]
+                let mut saved = snapshot::load(&text)?;
+                if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
+                {
+                    for name in [
+                        "uneval", "append", "concat", "fresh-id", "now-ms", "type-of",
+                    ] {
+                        let native = clave_lang::stock(name).expect("stock native");
+                        saved
+                            .entries
+                            .entry(Value::sym(name))
+                            .or_insert_with(|| native.clone());
+                    }
+                }
+                saved
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => clave_lang::initial(),
             Err(e) => return Err(message(e)),
         };

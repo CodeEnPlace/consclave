@@ -7,7 +7,7 @@ pub use error::Error;
 mod eval;
 // r[impl eval.namespace]
 mod registry;
-pub use registry::{initial, now, random_id, restored_native, stock, stock_primitives};
+pub use registry::{initial, now, random_id, stock, stock_primitives};
 // r[impl eval.uneval]
 pub mod source;
 // r[impl function.arguments]
@@ -30,7 +30,7 @@ mod template;
 mod value;
 
 pub use eval::{evaluate, evaluate_read_only, force};
-pub use function::{reserve_function_id, restore_function};
+pub use function::restore_function;
 pub use object::{Authority, Object};
 pub use reader::{print, read};
 pub use scope::{Bindings, Host, Scope};

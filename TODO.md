@@ -27,7 +27,7 @@
    - [ ] Replace snapshot-only forms such as `ref`, or justify each. Restore captures, sharing, locks and interrupted calls without executing Lisp.
 11. [ ] Choose durable storage independently of the in-memory root.
    - [ ] Compare full checkpoints, an append-only log with checkpoints, and SQLite transactions. Define crash boundaries and recover without replaying external effects.
-12. [ ] Set runtime invariants. Compatibility can break until freeze.
+12. [ ] Set runtime invariants. Until freeze, target the current kernel only. Add deployment migrations only on explicit request.
    - [ ] Keep cheap root copies for [isolated reads](crates/clave-lang/tests/threads.rs#L52) and tentative writes. Reject stale writes. Pending aliases share live samples.
 13. [ ] Freeze the agreed kernel as the reference model.
    - [ ] Differential state-machine PBT against the optimized kernel. Generate calls, conflicts, samples and restarts. Compare observable results, state and effects.

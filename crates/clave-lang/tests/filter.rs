@@ -20,19 +20,6 @@ fn stock_filter_is_an_ordinary_rebindable_lisp_callable() {
     .unwrap();
     let (_, value) = block_on(evaluate(scope, &read("(filter 1 2)").unwrap())).unwrap();
     assert_eq!(value, Value::sym("replaced"));
-    let mut isolated = Scope::default();
-    isolated
-        .bind_global(
-            "select",
-            clave_lang::initial().entries[&Value::sym("filter")].clone(),
-        )
-        .unwrap();
-    let (_, value) = block_on(evaluate(
-        isolated,
-        &read("(select (fn (x) x) '(false kept))").unwrap(),
-    ))
-    .unwrap();
-    assert_eq!(value, read("(kept)").unwrap());
 }
 
 // r[verify eval.list-traversal]

@@ -156,7 +156,10 @@ pub fn restore_function(
     is_macro: bool,
 ) -> Result<Value, Error> {
     validate(&parameters)?;
-    reserve_function_id(id)?;
+    NEXT_FUNCTION.fetch_max(
+        id.checked_add(1).ok_or(Error::IdentityOverflow)?,
+        Ordering::Relaxed,
+    );
     Ok(Value::Function {
         id,
         parameters,
@@ -164,14 +167,4 @@ pub fn restore_function(
         captures,
         is_macro,
     })
-}
-
-// r[impl value.callable-order]
-/// Reserve all saved ranks before loading a graph that may also need freshly constructed Lisp functions.
-pub fn reserve_function_id(id: u64) -> Result<(), Error> {
-    NEXT_FUNCTION.fetch_max(
-        id.checked_add(1).ok_or(Error::IdentityOverflow)?,
-        Ordering::Relaxed,
-    );
-    Ok(())
 }

@@ -11,8 +11,6 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 
 `do` evaluates forms left to right in the current scope. `let` binds alternating names and values, also left to right. At the root, successful bindings persist across requests. `((fn () …))` opens a local frame and returns its last result. A function captures its locals and looks up globals when called. A missing required argument produces a wrapper closure that calls the original function. Optional defaults run once enough required arguments arrive. A final `& name` collects the remaining arguments.
 
-When upgrading stored Lisp, rename sequencing calls from `begin` to `do`. Replace a former local `(do forms…)` with `((fn () forms…))` where its bindings must stay local. Review saved functions and macros, including forms they generate. Quoted data can contain the same symbols without naming an operation.
-
 | Form | Rule |
 | --- | --- |
 | `(quote form)`, `'form` | Return the form as data. |
