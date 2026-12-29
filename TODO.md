@@ -17,3 +17,6 @@
    - [ ] Compare full checkpoints, an append-only log with checkpoints, and SQLite transactions. Define crash boundaries and recover without replaying external effects.
 8. [ ] Freeze the agreed kernel as the reference model.
    - [ ] Differential state-machine PBT against the optimized kernel. Generate calls, conflicts, samples and restarts. Compare observable results, state and effects.
+9. [ ] Fast-path list and map equality in the optimized kernel.
+   - [ ] Reuse `im::Vector::ptr_eq` and `im::OrdMap::ptr_eq`. Maps require shared entries and owners. Otherwise retain structural comparison.
+   - [ ] PBT against model equality and ordering with shared, separately allocated, edited and differently locked values.
