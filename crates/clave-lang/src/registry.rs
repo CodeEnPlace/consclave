@@ -1,7 +1,7 @@
 //! Each stock definition declares its calling convention, effects, operand requirements and handler.
 use crate::{
     Arity::{AtLeast, Exact, MultipleOf, Range},
-    Call, Error, NativeEffect,
+    Authority, Call, Error, NativeEffect,
     NativeEffect::{Impure, Pure},
     Object, Primitive, Value,
     analysis::{self, Property, Rule},
@@ -67,10 +67,11 @@ stock! {
     "<" => Eager, Host(Pure), Exact(2), less;
     "list" => Eager, Host(Pure), AtLeast(0), list;
     "get" => Eager, Host(Pure), Range { min: 2, max: 3 }, get;
-    "assoc" => Eager, Host(Pure), Exact(3), assoc;
+    "get-deep" => Eager, Host(Pure), Range { min: 2, max: 3 }, get_deep;
+    "set" => Eager, Host(Pure), Exact(3), set;
+    "set-deep" => Eager, Host(Pure), Exact(3), set_deep;
+    "len" => Eager, Host(Pure), Exact(1), len;
     "cons" => Eager, Host(Pure), Exact(2), cons;
-    "first" => Eager, Host(Pure), Exact(1), first;
-    "last" => Eager, Host(Pure), Range { min: 1, max: 2 }, last;
     "append" => Eager, Host(Pure), Exact(2), append;
     "concat" => Eager, Host(Pure), AtLeast(0), concat;
     "rest" => Eager, Host(Pure), Exact(1), rest;
@@ -103,6 +104,36 @@ pub fn stock_primitives() -> &'static [Primitive] {
 // r[impl kernel.initial]
 pub fn stock(name: &str) -> Option<&'static Value> {
     VALUES.get(name)
+}
+
+// r[impl snapshot.values]
+// Native references saved before indexed get may occur anywhere in a closure or collection.
+pub fn restored_native(name: &str) -> Option<Value> {
+    static FIRST: Primitive = Primitive::function("first", Pure, |call, args| {
+        legacy_end(call, args, false).boxed()
+    })
+    .with_arity(Exact(1));
+    static LAST: Primitive = Primitive::function("last", Pure, |call, args| {
+        legacy_end(call, args, true).boxed()
+    })
+    .with_arity(Range { min: 1, max: 2 });
+    match name {
+        "first" => Some(Value::Native(&FIRST)),
+        "last" => Some(Value::Native(&LAST)),
+        "assoc" => stock("set").cloned(),
+        _ => stock(name).cloned(),
+    }
+}
+
+// r[impl snapshot.values]
+async fn legacy_end(call: Call<'_>, args: Vec<Value>, last: bool) -> Step<Value> {
+    let Value::List(xs) = outer(args[0].clone(), call.inspecting()).await? else {
+        return Err(Error::TypeMismatch("expected a list").into());
+    };
+    Ok(if last { xs.back() } else { xs.front() }
+        .or_else(|| args.get(1))
+        .cloned()
+        .ok_or(Error::EmptyList)?)
 }
 
 // r[impl kernel.initial]
@@ -395,53 +426,136 @@ native!(less, settled, |_scope, args| {
     }))
 });
 // r[impl primitive.list-access]
-fn list_index(key: &Value, len: usize) -> Result<usize, Error> {
+fn index(key: &Value, len: usize) -> Result<Option<usize>, Error> {
     let Value::Number(n) = key else {
         return Err(Error::TypeMismatch("expected an integer list index"));
     };
     if n.0.fract() != 0.0 {
         return Err(Error::TypeMismatch("expected an integer list index"));
     }
-    let index = if n.0 < 0.0 { len as f64 + n.0 } else { n.0 };
-    if index < 0.0 || index >= len as f64 {
-        return Err(Error::InvalidArguments("list index out of range"));
-    }
-    Ok(index as usize)
+    let n = if n.0 < 0.0 { len as f64 + n.0 } else { n.0 };
+    Ok((n >= 0.0 && n < len as f64).then_some(n as usize))
 }
+
 // r[impl primitive.collection]
 // r[impl primitive.list-access]
-native!(get, object_args, |_scope, args| {
-    match args.as_slice() {
-        [Value::Map(o), key] => o.entries.get(key).cloned().ok_or(Error::MissingKey),
-        [Value::Map(o), key, fallback] => Ok(o.entries.get(key).unwrap_or(fallback).clone()),
-        [Value::List(xs), key] => Ok(xs[list_index(key, xs.len())?].clone()),
-        [Value::List(xs), key, fallback] => match list_index(key, xs.len()) {
-            Ok(i) => Ok(xs[i].clone()),
-            Err(Error::InvalidArguments(_)) => Ok(fallback.clone()),
-            Err(reason) => Err(reason),
-        },
-        _ => Err(Error::TypeMismatch("get expects a collection and key")),
+fn entry<'a>(collection: &'a Value, key: &Value) -> Result<Option<&'a Value>, Error> {
+    match collection {
+        Value::Map(map) => Ok(map.entries.get(key)),
+        Value::List(xs) => Ok(index(key, xs.len())?.and_then(|i| xs.get(i))),
+        _ => Err(Error::TypeMismatch("expected a list or object")),
     }
-});
+}
+
 // r[impl primitive.collection]
 // r[impl primitive.list-access]
-native!(assoc, object_args, |scope, args| {
-    match args.as_slice() {
-        [Value::Map(o), key, v] => {
-            let mut o = o.clone();
-            o.set(key.clone(), v.clone(), scope.authority())?;
-            Ok(Value::Map(o))
+fn replace(
+    mut collection: Value,
+    key: Value,
+    mut value: Value,
+    who: Authority,
+) -> Result<Value, Error> {
+    match &mut collection {
+        Value::Map(map) => map.set(key, value, who)?,
+        Value::List(xs) => {
+            let i =
+                index(&key, xs.len())?.ok_or(Error::InvalidArguments("list index out of range"))?;
+            crate::object::preserve(&xs[i], &mut value, who)?;
+            xs.set(i, value);
         }
-        [Value::List(xs), key, v] => {
-            let mut xs = xs.clone();
-            xs.set(list_index(key, xs.len())?, v.clone());
-            Ok(Value::List(xs))
-        }
-        _ => Err(Error::TypeMismatch(
-            "assoc expects a collection, key and value",
-        )),
+        _ => return Err(Error::TypeMismatch("expected a list or object")),
     }
-});
+    Ok(collection)
+}
+
+// r[impl volatile.demand]
+async fn outer(value: Value, preview: bool) -> Result<Value, Error> {
+    match value {
+        Value::Volatile(call) => call.read(preview).await,
+        v => Ok(v),
+    }
+}
+
+// r[impl primitive.collection]
+// r[impl primitive.list-access]
+async fn get(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let collection = outer(args[0].clone(), call.inspecting()).await?;
+    let key = force(args[1].clone(), call.inspecting()).await?;
+    Ok(entry(&collection, &key)?
+        .or_else(|| args.get(2))
+        .cloned()
+        .unwrap_or_else(|| Value::list([])))
+}
+
+// r[impl primitive.collection]
+// r[impl primitive.list-access]
+async fn set(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let collection = outer(args[0].clone(), call.inspecting()).await?;
+    let key = force(args[1].clone(), call.inspecting()).await?;
+    Ok(replace(collection, key, args[2].clone(), call.authority())?)
+}
+
+// r[impl primitive.collection]
+async fn len(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let len = match outer(args[0].clone(), call.inspecting()).await? {
+        Value::Map(map) => map.entries.len(),
+        Value::List(xs) => xs.len(),
+        _ => return Err(Error::TypeMismatch("len expects a list or object").into()),
+    };
+    Ok(Value::num(len as f64))
+}
+
+// r[impl primitive.collection]
+async fn get_deep(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let Value::List(path) = outer(args[1].clone(), call.inspecting()).await? else {
+        return Err(Error::TypeMismatch("expected a path list").into());
+    };
+    let mut value = args[0].clone();
+    for key in path {
+        let collection = outer(value, call.inspecting()).await?;
+        let key = force(key, call.inspecting()).await?;
+        let Some(child) = entry(&collection, &key)? else {
+            return Ok(args.get(2).cloned().unwrap_or_else(|| Value::list([])));
+        };
+        value = child.clone();
+    }
+    Ok(value)
+}
+
+// r[impl primitive.collection]
+// r[impl locks.entries]
+async fn set_deep(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let Value::List(path) = outer(args[1].clone(), call.inspecting()).await? else {
+        return Err(Error::TypeMismatch("expected a path list").into());
+    };
+    let mut collection = args[0].clone();
+    let mut replacement = args[2].clone();
+    let who = call.authority();
+    if path.is_empty() {
+        crate::object::preserve(&collection, &mut replacement, who)?;
+        return Ok(replacement);
+    }
+    let mut parents = Vec::with_capacity(path.len());
+    let mut keys = path.into_iter().peekable();
+    while let Some(key) = keys.next() {
+        collection = outer(collection, call.inspecting()).await?;
+        let key = force(key, call.inspecting()).await?;
+        if keys.peek().is_none() {
+            replacement = replace(collection, key, replacement, who)?;
+            break;
+        }
+        let child = entry(&collection, &key)?
+            .cloned()
+            .ok_or(Error::MissingKey)?;
+        parents.push((collection, key));
+        collection = child;
+    }
+    for (parent, key) in parents.into_iter().rev() {
+        replacement = replace(parent, key, replacement, who)?;
+    }
+    Ok(replacement)
+}
+
 // r[impl primitive.list-access]
 native!(append, collection_arg, |_scope, args| {
     let [Value::List(xs), value] = args.as_slice() else {
@@ -451,16 +565,6 @@ native!(append, collection_arg, |_scope, args| {
     xs.push_back(value.clone());
     Ok(Value::List(xs))
 });
-// r[impl primitive.list-access]
-native!(last, collection_arg, |_scope, args| {
-    match args.as_slice() {
-        [Value::List(xs)] => xs.back().cloned().ok_or(Error::EmptyList),
-        [Value::List(xs), fallback] => Ok(xs.back().unwrap_or(fallback).clone()),
-        _ => Err(Error::TypeMismatch(
-            "last expects a list and optional fallback",
-        )),
-    }
-});
 // r[impl primitive.list]
 native!(cons, unchanged, |_scope, args| {
     let [v, Value::List(tail)] = args.as_slice() else {
@@ -469,13 +573,6 @@ native!(cons, unchanged, |_scope, args| {
     let mut xs = tail.clone();
     xs.push_front(v.clone());
     Ok(Value::List(xs))
-});
-// r[impl primitive.list]
-native!(first, object_args, |_scope, args| {
-    let [Value::List(xs)] = args.as_slice() else {
-        return Err(Error::TypeMismatch("first expects a list"));
-    };
-    xs.front().cloned().ok_or(Error::EmptyList)
 });
 // r[impl primitive.list]
 native!(rest, object_args, |_scope, args| {

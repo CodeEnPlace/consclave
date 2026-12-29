@@ -23,10 +23,10 @@ async fn plain_queries_can_select_and_format_long_collections() {
             let form = format!("(let xs '({values}))");
             wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap();
             for (form, expected) in [
-                ("(last (map (fn (x) (+ x 1)) xs))", "512"),
+                ("(get (map (fn (x) (+ x 1)) xs) -1)", "512"),
                 ("(filter (fn (x) (< 508 x)) xs)", "(509 510 511)"),
                 (
-                    "(find (fn (x) (if (= x 3) (get {} 'error) (= x 2))) xs false)",
+                    "(find (fn (x) (if (= x 3) (get () 'error) (= x 2))) xs false)",
                     "2",
                 ),
                 ("(find (fn (x) false) xs 'absent)", "absent"),
@@ -68,6 +68,9 @@ async fn plain_queries_can_select_and_format_long_collections() {
             }
             for name in [
                 "string-append",
+                "assoc",
+                "first",
+                "last",
                 "string-lines",
                 "string-prefix?",
                 "symbol->string",

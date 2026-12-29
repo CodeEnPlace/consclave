@@ -13,12 +13,12 @@ pub(crate) fn entries(mind: &str) -> String {
 /// The expression whose value changes exactly when a new entry lands.
 ///
 /// r[minds.scheduler] re-checks on attachment and whenever the last entry ID changes, so this is what the
-/// driver subscribes to with `Op::Watch`. It projects one identifier and forces nothing: `last` and `get`
+/// driver subscribes to with `Op::Watch`. It projects one identifier. Indexed reads
 /// settle only a volatile first argument, never nested values. The fallback keeps an empty transcript
 /// watchable rather than faulting the subscription.
 // r[impl minds.scheduler]
 pub(crate) fn tail_form(mind: &str) -> String {
-    format!("(get (last {} '(\"\")) 0)", entries(mind))
+    format!("(get (get {} -1 '(\"\")) 0)", entries(mind))
 }
 
 // r[impl tui.history-replay]
@@ -100,12 +100,11 @@ pub(crate) async fn claim_tool(
     let list = entries(mind);
     let item = format!("(get {list} {index})");
     let fields = format!("(get {item} 3)");
-    let claim =
-        format!("(assoc {list} {index} (assoc {item} 3 (assoc {fields} 'status 'running)))");
+    let claim = format!("(set {list} {index} (set {item} 3 (set {fields} 'status 'running)))");
     let next = history.entries.len();
     let form = format!(
-        "(if (= (list (first {item}) (get {fields} 'status) (get (get {list} {next} '()) 0 false)) '({} queued false))
-        (do (let minds (assoc minds \"{mind}\" (assoc {} 'transcript {claim}))) true) false)",
+        "(if (= (list (get {item} 0) (get {fields} 'status) (get (get {list} {next} '()) 0 false)) '({} queued false))
+        (do (let minds (set minds \"{mind}\" (set {} 'transcript {claim}))) true) false)",
         print(&Value::String(id.into())),
         record(mind)
     );
@@ -127,12 +126,12 @@ pub(crate) async fn open(
     entry: &str,
 ) -> Result<bool, String> {
     let next = format!(
-        "(assoc (assoc {} 'transcript (append {} {entry})) 'active-index {index})",
+        "(set (set {} 'transcript (append {} {entry})) 'active-index {index})",
         record(mind),
         entries(mind)
     );
     let form = format!(
-        "(if (= (list {} (get {} 'forked-from false)) (list {} '{})) (do (let minds (assoc minds \"{mind}\" {next})) true) false)",
+        "(if (= (list {} (get {} 'forked-from false)) (list {} '{})) (do (let minds (set minds \"{mind}\" {next})) true) false)",
         tail_form(mind),
         record(mind),
         print(&Value::String(tail.into())),
@@ -166,8 +165,8 @@ pub(crate) async fn complete(
     // Input arrived during inference. Keep this response with the input that started it.
     loop {
         let list = entries(mind);
-        let cleaned = format!("(assoc {list} {index} {settled})");
-        let projected = format!("(list (first (get {list} {index})) {cleaned})");
+        let cleaned = format!("(set {list} {index} {settled})");
+        let projected = format!("(list (get (get {list} {index}) 0) {cleaned})");
         let projected = branch.map_or_else(
             || projected.clone(),
             |b| on_branch(mind, b, &projected, "false"),
@@ -195,12 +194,12 @@ pub(crate) async fn complete(
         }
         updated.append(suffix);
         let next = format!(
-            "(assoc (assoc {} 'transcript '{}) 'active-index false)",
+            "(set (set {} 'transcript '{}) 'active-index false)",
             record(mind),
             print(&Value::List(updated))
         );
         let check = format!(
-            "(if (= {projected} '{}) (do (let minds (assoc minds \"{mind}\" {next})) true) false)",
+            "(if (= {projected} '{}) (do (let minds (set minds \"{mind}\" {next})) true) false)",
             print(&Value::List(pair))
         );
         if mutate(connection, &check).await? == Value::sym("true") {
@@ -214,20 +213,20 @@ fn commit_form(mind: &str, tail: &str, replacement: Option<&str>, appends: &[Str
     // Index -1 addresses the last element, so an active streaming entry is rewritten without touching,
     // or forcing, anything before it.
     let mut transcript = match replacement {
-        Some(entry) => format!("(assoc {} -1 {entry})", entries(mind)),
+        Some(entry) => format!("(set {} -1 {entry})", entries(mind)),
         None => entries(mind),
     };
     for entry in appends {
         transcript = format!("(append {transcript} {entry})");
     }
-    let next = format!("(assoc {} 'transcript {transcript})", record(mind));
+    let next = format!("(set {} 'transcript {transcript})", record(mind));
     let next = if replacement.is_some() {
-        format!("(assoc {next} 'active-index false)")
+        format!("(set {next} 'active-index false)")
     } else {
         next
     };
     format!(
-        "(if (= {} {}) (do (let minds (assoc minds \"{mind}\" {next})) 'ok) 'stale)",
+        "(if (= {} {}) (do (let minds (set minds \"{mind}\" {next})) 'ok) 'stale)",
         tail_form(mind),
         print(&Value::String(tail.into())),
     )
@@ -263,7 +262,7 @@ mod tests {
         let mind = mind();
         assert_eq!(
             tail_form(&mind),
-            format!("(get (last (get (get minds \"{mind}\") 'transcript) '(\"\")) 0)"),
+            format!("(get (get (get (get minds \"{mind}\") 'transcript) -1 '(\"\")) 0)"),
             "watching the whole transcript would force the active entry's own invocation"
         );
     }
@@ -285,7 +284,7 @@ mod tests {
         );
         assert!(
             form.starts_with(&format!(
-                "(if (= (get (last (get (get minds \"{mind}\") 'transcript) '(\"\")) 0) \"aaaaaaaa\")"
+                "(if (= (get (get (get (get minds \"{mind}\") 'transcript) -1 '(\"\")) 0) \"aaaaaaaa\")"
             )),
             "guard must compare a string, not a list: {form}"
         );
@@ -310,9 +309,9 @@ mod tests {
             )],
         );
         let replace = form
-            .find("(assoc (get (get minds")
+            .find("(set (get (get minds")
             .expect("replacement present");
-        let append = form.find("(append (assoc").expect("append present");
+        let append = form.find("(append (set").expect("append present");
         assert!(
             append < replace,
             "the append must wrap the replacement so the rewrite happens first: {form}"

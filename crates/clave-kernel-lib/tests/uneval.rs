@@ -101,7 +101,7 @@ fn uneval_recovers_function_syntax_over_the_query_protocol() {
             ("(uneval (+ 1 2))", "3"),
             ("(uneval +)", "+"),
             (
-                "((eval (get (eval (uneval (assoc {} 'f (fn (x) x)))) 'f)) 7)",
+                "((eval (get (eval (uneval (set {} 'f (fn (x) x)))) 'f)) 7)",
                 "7",
             ),
         ] {

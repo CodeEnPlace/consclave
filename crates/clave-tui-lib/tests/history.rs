@@ -13,7 +13,7 @@ use tokio::{sync::mpsc, task::LocalSet};
 /// A settled conversation: a prompt, a question, an answer that called a tool, the call, its result and the
 /// closing answer. Nothing here is live, so every entry is inert quoted data.
 // r[verify tui.history-edit]
-const SEED: &str = r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'label "Scribe") 'transcript '(
+const SEED: &str = r#"(do (let minds (set minds "aaaaaaaa" (set (set {} 'label "Scribe") 'transcript '(
   ("e1" 1 startup {system "policy" context ""})
   ("e2" 2 statement {role user text "add two numbers"})
   ("e3" 3 statement {role assistant text "calling out" request_id "r1"})
@@ -24,7 +24,7 @@ const SEED: &str = r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'l
 
 /// The same conversation with its tool result missing: the call was claimed and never answered.
 // r[verify tui.history-edit]
-const CLAIMED: &str = r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript '(
+const CLAIMED: &str = r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript '(
   ("e1" 1 startup {system "policy" context ""})
   ("e2" 2 statement {role user text "add two numbers"})
   ("e4" 4 tool_call {tool "clave" status running source "(+ 1 2)" request_id "r1"})
@@ -181,7 +181,7 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
                     wire::once(
                         &conn,
                         Op::Query,
-                        br#"(first (get (get minds "aaaaaaaa") 'fork-startup))"#
+                        br#"(get (get (get minds "aaaaaaaa") 'fork-startup) 0)"#
                     )
                     .await
                     .unwrap()
@@ -482,7 +482,8 @@ async fn a_cut_may_leave_an_unmatched_call_or_nothing_at_all() {
                     wire::once(
                         &conn,
                         Op::Query,
-                        format!("(map first (get {saved} 'transcript))").as_bytes()
+                        format!("(map (fn (entry) (get entry 0)) (get {saved} 'transcript))")
+                            .as_bytes()
                     )
                     .await
                     .unwrap()
@@ -542,7 +543,7 @@ async fn a_call_still_waiting_for_its_result_blocks_a_change_unless_it_is_retain
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'fork-tail "e4"))) 'ok)"#,
+                br#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'fork-tail "e4"))) 'ok)"#,
             )
             .await
             .unwrap();
@@ -593,7 +594,7 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
                 request
             });
             let entry = format!(
-                r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "e7" 7 'stream (assoc (assoc (assoc {{}} 'request_id "r2") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "r2"))))))))) 'ok)"#,
+                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "e7" 7 'stream (set (set (set {{}} 'request_id "r2") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "r2"))))))))) 'ok)"#,
                 provider.id()
             );
             wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();
@@ -633,7 +634,7 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'active-index 5))) 'ok)"#,
+                br#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'active-index 5))) 'ok)"#,
             )
             .await
             .unwrap();

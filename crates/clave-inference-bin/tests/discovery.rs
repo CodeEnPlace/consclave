@@ -55,7 +55,7 @@ async fn only_registry_ids_start_minds_and_invalid_entries_do_not_block_discover
             wire::once(
                 &connection,
                 Op::Eval,
-                br#"(do (let minds (assoc (assoc minds "../escape" {}) "z4v1x0j7" {})) true)"#,
+                br#"(do (let minds (set (set minds "../escape" {}) "z4v1x0j7" {})) true)"#,
             )
             .await
             .unwrap();
@@ -101,7 +101,7 @@ async fn inserting_a_registry_entry_from_a_mind_starts_the_child_without_a_clien
                 br#"(do
             (let minds/default-model '(test tool none)
                  minds/AGENTS.md (fn (id) (if (= id "r5h6b3qm")
-                    "(do (let minds (assoc minds \"p7a6w2dk\" {})) true)"
+                    "(do (let minds (set minds \"p7a6w2dk\" {})) true)"
                     "(+ 19 23)"))
                  minds {"r5h6b3qm" {}}) true)"#,
             )

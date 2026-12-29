@@ -1,6 +1,6 @@
 (fn (mind id action text)
   ; r[impl tui.history-edit]
-  (let history-refuse (fn (reason) (do (eval reason) (get {} reason))))
+  (let history-refuse (fn (reason) (do (eval reason) (get () (list reason)))))
 
   ; r[impl tui.history-edit]
   (let history-record (fn (mind)
@@ -29,12 +29,12 @@
     (filter (fn (i) (history-list? (get entries i false))) (history-indices history-indices entries '(0) 1))))
   ; r[impl tui.history-edit]
   (let history-position (fn (entries positions id)
-    (find (fn (i) (= (first (get entries i)) id)) positions false)))
+    (find (fn (i) (= (get (get entries i) 0) id)) positions false)))
 
   ; r[impl tui.history-edit]
   (let history-entry (fn (mind id)
-    (if (history-known? id (map first (history-entries mind)))
-        (find (fn (entry) (= (first entry) id)) (history-entries mind) false)
+    (if (history-known? id (map (fn (entry) (get entry 0)) (history-entries mind)))
+        (find (fn (entry) (= (get entry 0) id)) (history-entries mind) false)
         (history-refuse 'tui/history-unknown-event))))
   ; r[impl tui.history-edit]
   (let history-statement? (fn (entry)
@@ -66,21 +66,21 @@
   ; r[impl tui.history-edit]
   (let history-unmatched (fn (entries)
     ((fn (calls results) (find (fn (id) (if (history-known? id results) false true)) calls false))
-     (map first (filter (fn (entry) (= (get entry 2) 'tool_call)) entries))
+     (map (fn (entry) (get entry 0)) (filter (fn (entry) (= (get entry 2) 'tool_call)) entries))
      (map (fn (entry) (get (get entry 3) 'call_id ""))
           (filter (fn (entry) (= (get entry 2) 'tool_result)) entries)))))
 
   ; r[impl tui.history-edit]
   ; r[impl tui.history-replay]
   (let history-next (fn (entries positions cut id action replacement)
-    (if (= action 'edit) (map (fn (entry) (if (= (first entry) id) replacement entry)) entries)
-    (if (= action 'delete) (filter (fn (entry) (if (= (first entry) id) false true)) entries)
+    (if (= action 'edit) (map (fn (entry) (if (= (get entry 0) id) replacement entry)) entries)
+    (if (= action 'delete) (filter (fn (entry) (if (= (get entry 0) id) false true)) entries)
     (if (= action 'truncate)
         (map (fn (i) (get entries i)) (filter (fn (i) (< i cut)) positions))
         (history-refuse 'tui/history-unknown-action))))))
 
   ; r[impl tui.history-replay]
-  (let history-tail (fn (entries) (get (last entries '(false)) 0)))
+  (let history-tail (fn (entries) (get (get entries -1 '(false)) 0)))
   ; r[impl tui.history-replay]
   (let history-startup (fn (record entries)
     ((fn (found) (if (history-list? found) found (get record 'fork-startup false)))
@@ -90,7 +90,7 @@
   ; r[impl tui.history-replay]
   ; The archive retains the replay boundary and startup prompts for a restored branch.
   (let history-backup (fn (record entries at)
-    (assoc (assoc (assoc (assoc (assoc {} 'at at) 'transcript entries)
+    (set (set (set (set (set {} 'at at) 'transcript entries)
              'forked-from (get record 'forked-from false))
            'fork-tail (get record 'fork-tail false))
          'fork-startup (get record 'fork-startup false))))
@@ -116,16 +116,16 @@
       true)
   (let next (history-next entries positions (history-position entries positions id) id action
               (if (= action 'edit)
-                  (list event (get entry 1) (get entry 2) (assoc (get entry 3) 'text text))
+                  (list event (get entry 1) (get entry 2) (set (get entry 3) 'text text))
                   false)))
   `(do
-     (let minds (assoc minds ,mind
-       (assoc
-         (assoc
-           (assoc
-             (assoc
-               (assoc (get minds ,mind) 'archive
-                 (assoc (get (get minds ,mind) 'archive {}) ,backup ',(history-backup record entries at)))
+     (let minds (set minds ,mind
+       (set
+         (set
+           (set
+             (set
+               (set (get minds ,mind) 'archive
+                 (set (get (get minds ,mind) 'archive {}) ,backup ',(history-backup record entries at)))
                'forked-from ,backup)
              'fork-startup ',(history-startup record entries))
            'fork-tail ,(history-tail next))

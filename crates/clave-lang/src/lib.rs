@@ -7,7 +7,7 @@ pub use error::Error;
 mod eval;
 // r[impl eval.namespace]
 mod registry;
-pub use registry::{initial, now, random_id, stock, stock_primitives};
+pub use registry::{initial, now, random_id, restored_native, stock, stock_primitives};
 // r[impl eval.uneval]
 pub mod source;
 // r[impl function.arguments]

@@ -56,13 +56,13 @@ async fn exchange() {
     assert_eq!(output.next_line().await.unwrap().as_deref(), Some("ready"));
     clave_tui_lib::lisp::install(&conn).await.unwrap();
     let mid = "tui01abc";
-    let create = format!(r#"(do (let minds (assoc minds "{mid}" {{}})) true)"#);
+    let create = format!(r#"(do (let minds (set minds "{mid}" {{}})) true)"#);
     wire::once(&conn, Op::Eval, create.as_bytes())
         .await
         .unwrap();
     assert!(output.next_line().await.unwrap().unwrap().starts_with(mid));
     let events = clave_tui_lib::actions::event_ids(mid);
-    let tail = format!(r#"(get (last (get (get minds "{mid}") 'transcript)) 2)"#);
+    let tail = format!(r#"(get (get (get (get minds "{mid}") 'transcript) -1) 2)"#);
     let mut ended = wire::request(&conn, Op::Watch, tail.as_bytes())
         .await
         .unwrap();
@@ -149,7 +149,7 @@ async fn exchange() {
     );
     assert!(!history.contains("tool_call"), "{history}");
     // r[verify tui.history-replay]
-    let first = wire::once(&conn, Op::Query, format!("(first {events})").as_bytes())
+    let first = wire::once(&conn, Op::Query, format!("(get {events} 0)").as_bytes())
         .await
         .unwrap();
     let Value::String(first) = read(std::str::from_utf8(&first).unwrap()).unwrap() else {

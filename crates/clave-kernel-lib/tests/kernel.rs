@@ -22,13 +22,36 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
             wire::once(&a, Op::Eval, b"(do (let m {a 1 b 2}) (lock m a))")
                 .await
                 .unwrap();
-            wire::once(&b, Op::Eval, b"(let n (assoc m 'b 3))")
+            wire::once(&b, Op::Eval, b"(let n (set m 'b 3))")
                 .await
                 .unwrap();
             assert!(
-                wire::once(&b, Op::Eval, b"(let n (assoc n 'a 4))")
+                wire::once(&b, Op::Eval, b"(let n (set n 'a 4))")
                     .await
                     .is_err()
+            );
+            for source in [
+                "(set-deep m '(a) 9)",
+                "(set-deep m '() {})",
+                "(set-deep (list m) '() '())",
+                "(set (list m) 0 {})",
+            ] {
+                assert!(
+                    wire::once(&b, Op::Query, source.as_bytes()).await.is_err(),
+                    "{source}"
+                );
+            }
+            assert_eq!(
+                wire::once(&a, Op::Query, b"(get (set-deep m '(a) 9) 'a)")
+                    .await
+                    .unwrap(),
+                b"9"
+            );
+            assert_eq!(
+                wire::once(&a, Op::Query, b"(set-deep m '() {})")
+                    .await
+                    .unwrap(),
+                b"{}"
             );
             assert_eq!(wire::once(&a, Op::Eval, b"(get n 'b)").await.unwrap(), b"3");
             assert_eq!(
@@ -300,16 +323,26 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
                     "(true 1 -3 6 true false)",
                 ),
                 (
-                    "(list (first (cons 7 '())) (rest '(1 2)) (rest '()))",
+                    "(list (get (cons 7 '()) 0) (rest '(1 2)) (rest '()))",
                     "(7 (2) ())",
                 ),
                 (
-                    "(list (keys (assoc {b 2} 'a 1)) (get {a 1} 'a))",
+                    "(list (keys (set {b 2} 'a 1)) (get {a 1} 'a))",
                     "((a b) 1)",
                 ),
                 ("(list (get {a false} 'a 17) (get {} 'a 17))", "(false 17)"),
+                ("(list (get {} 'x) (get '(a b) -3) (get '(a b) 2))", "(() () ())"),
+                ("(list (len '()) (len {a 1 b 2}) (len '(7 8)))", "(0 2 2)"),
+                ("(get-deep '{(a b) (c d)} '((a b) -1))", "d"),
+                ("(get-deep {} '(missing nested))", "()"),
+                ("(list (get-deep {a ()} '(a) 9) (get-deep {a false} '(a) 9))", "(() false)"),
+                ("(get-deep {} '(missing nested) 'fallback)", "fallback"),
+                ("(get-deep 'x '())", "x"),
+                ("(set-deep '{(a b) (c d)} '((a b) -1) 3)", "{(a b) (c 3)}"),
+                ("(set-deep {a {}} '(a b) 2)", "{a {b 2}}"),
+                ("(set-deep '(a) '() 3)", "3"),
                 ("(read (print '(missing 1)))", "(missing 1)"),
-                ("(list (get '(a b) 0) (get '(a b) -2) (last (append '(a) 'b)) (last '() false) (assoc '(a b) -1 'c))", "(a a b false (a c))"),
+                ("(list (get '(a b) 0) (get '(a b) -2) (get (append '(a) 'b) -1) (get '() -1 false) (set '(a b) -1 'c))", "(a a b false (a c))"),
             ] {
                 assert_eq!(
                     wire::once(&conn, Op::Query, source.as_bytes())
@@ -325,11 +358,11 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
             assert!(wire::once(&conn, Op::Query, b"(fresh-id)").await.is_err());
             for invalid in [
                 "(+ 1 'a)",
-                "(get {} 'missing)",
-                "(first '())",
-                "(last '())",
-                "(get '(a b) -3)",
-                "(assoc '(a b) 2 'x)",
+                "(get {} 'a 'b 'extra)",
+                "(get-deep {a ()} '(a b))",
+                "(set-deep {} '(missing nested) 1)",
+                "(get-deep {} 'not-a-path)",
+                "(set '(a b) 2 'x)",
                 "(get '(a b) 0.5)",
                 "(= 1)",
                 "(< 1)",

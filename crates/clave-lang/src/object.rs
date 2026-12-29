@@ -104,7 +104,7 @@ impl Object {
 
 // An ancestor replacement cannot silently drop a descendant's lock.
 // r[impl locks.entries]
-fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
+pub(crate) fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
     if old == new {
         return Ok(());
     }

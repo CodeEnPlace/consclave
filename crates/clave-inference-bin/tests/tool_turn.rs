@@ -44,7 +44,7 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
         // r[minds.discovery]: an empty registry starts no minds, so nothing may be announced before one is added.
         assert!(timeout(Duration::from_secs(1), lines.next_line()).await.is_err(), "a mind started without a record");
         let id = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
-        let register = format!(r#"(do (let minds (assoc minds "{id}" {{}})) true)"#);
+        let register = format!(r#"(do (let minds (set minds "{id}" {{}})) true)"#);
         wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
         let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
         assert_eq!(attached, format!("{id} minds/{id}/invocation"));
@@ -73,7 +73,7 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
             panic!("transcript subscription closed");
         }).await.expect("model did not answer with the tool result");
         // r[verify minds.model-history]
-        let configure = format!(r#"(do (let minds (assoc minds "{id}" (assoc {record} 'model '(test echo low)))) true)"#);
+        let configure = format!(r#"(do (let minds (set minds "{id}" (set {record} 'model '(test echo low)))) true)"#);
         wire::once(&conn, Op::Eval, configure.as_bytes()).await.unwrap();
         timeout(Duration::from_secs(6), async {
             while let wire::Frame::Sample(bytes) = wire::frame(&mut history).await.unwrap() {
@@ -82,9 +82,9 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
             panic!("transcript subscription closed");
         }).await.expect("idle mind omitted the configured tuple");
         let update = format!(r#"(do
-            (let minds/ceilings (assoc minds/ceilings "{id}" '(test echo none)))
-            (let minds (assoc minds "{id}" (assoc
-                (assoc {record} 'model '(anthropic claude-opus-4-7 max))
+            (let minds/ceilings (set minds/ceilings "{id}" '(test echo none)))
+            (let minds (set minds "{id}" (set
+                (set {record} 'model '(anthropic claude-opus-4-7 max))
                 'transcript (append {form}
                     '("nextuser" 2 statement {{role user text "(+ 50 7)"}})))))
             true)"#);
@@ -98,8 +98,8 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
             panic!("transcript subscription closed");
         }).await.expect("the running mind did not use the admin's new echo ceiling");
         let unavailable = format!(r#"(do
-            (let minds/ceilings (assoc minds/ceilings "{id}" '(anthropic claude-opus-4-7 max)))
-            (let minds (assoc minds "{id}" (assoc {record} 'transcript
+            (let minds/ceilings (set minds/ceilings "{id}" '(anthropic claude-opus-4-7 max)))
+            (let minds (set minds "{id}" (set {record} 'transcript
                 (append {form} '("lastuser" 3 statement {{role user text "try again"}})))))
             true)"#);
         wire::once(&conn, Op::Eval, unavailable.as_bytes()).await.unwrap();
@@ -139,7 +139,7 @@ async fn input_during_streaming_preserves_both_answers() {
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), "ready");
         let mind = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
-        let register = format!(r#"(do (let minds (assoc minds "{mind}" {{}})) true)"#);
+        let register = format!(r#"(do (let minds (set minds "{mind}" {{}})) true)"#);
         wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
         let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
         assert_eq!(attached, format!("{mind} minds/{mind}/invocation"));
@@ -167,7 +167,7 @@ async fn input_during_streaming_preserves_both_answers() {
             }
             panic!("preview subscription closed");
         }).await.expect("no partial response observed");
-        let add = format!(r#"(do (let minds (assoc minds "{mind}" (assoc {record} 'transcript
+        let add = format!(r#"(do (let minds (set minds "{mind}" (set {record} 'transcript
             (append {transcript} '("incoming" 2 statement {{role user text "second message"}}))))) true)"#);
         wire::once(&conn, Op::Eval, add.as_bytes()).await.unwrap();
         let mut history = wire::request(&conn, Op::Watch, transcript.as_bytes()).await.unwrap();
@@ -205,7 +205,7 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
         let mut lines = BufReader::new(first.stdout.take().unwrap()).lines();
         assert_eq!(timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap(), "ready");
         let mind = iroh::SecretKey::generate().public().to_string()[..8].to_owned();
-        let register = format!(r#"(do (let minds (assoc minds "{mind}" {{}})) true)"#);
+        let register = format!(r#"(do (let minds (set minds "{mind}" {{}})) true)"#);
         wire::once(&conn, Op::Eval, register.as_bytes()).await.unwrap();
         let attached = timeout(Duration::from_secs(15), lines.next_line()).await.unwrap().unwrap().unwrap();
         assert_eq!(attached, format!("{mind} minds/{mind}/invocation"));
@@ -222,7 +222,7 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
                 }
             }
         }).await.expect("response never became live");
-        let stream_id = wire::once(&conn, Op::Query, format!("(first (last {transcript}))").as_bytes()).await.unwrap();
+        let stream_id = wire::once(&conn, Op::Query, format!("(get (get {transcript} -1) 0)").as_bytes()).await.unwrap();
         first.kill().await.unwrap();
         kernel.shutdown().await.unwrap();
         let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), directory.path()).await.unwrap();
@@ -250,7 +250,7 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
                 }
             }
         }).await.expect("driver did not close the stranded response");
-        assert_eq!(wire::once(&conn, Op::Query, format!("(first (get {transcript} 1))").as_bytes()).await.unwrap(), stream_id);
+        assert_eq!(wire::once(&conn, Op::Query, format!("(get (get {transcript} 1) 0)").as_bytes()).await.unwrap(), stream_id);
         let history = wire::once(&conn, Op::Query, transcript.as_bytes()).await.unwrap();
         assert!(!std::str::from_utf8(&history).unwrap().contains("role assistant"));
         again.kill().await.unwrap();

@@ -4,7 +4,7 @@
   ; r[impl tui.discovery]
   (let tui/prefix-points? (fn (prefix points)
     (if (= prefix '()) true
-      (if (= (first prefix) (get points 0 false))
+      (if (= (get prefix 0) (get points 0 false))
         (tui/prefix-points? (rest prefix) (rest points)) false))))
   ; r[impl tui.discovery]
   (let tui/prefix? (fn (prefix text) (tui/prefix-points? (string->list prefix) (string->list text))))
@@ -18,14 +18,14 @@
          (if (= n 0) 0 (+ 1 (get ends (- n 1))))
          ((fn (end) (if (= (get points end false) 10)
              (if (= (get points (- end 1) false) 13) (- end 1) end) end)) (get ends n)))))
-      (if (get rows 5 false) (list 0 1 'ellipsis (get rows -2) (last rows)) rows))))
+      (if (get rows 5 false) (list 0 1 'ellipsis (get rows -2) (get rows -1)) rows))))
   ; r[impl tui.hand-output]
   (let tui/output-lines (fn (text)
     ((fn (points)
        ((fn (indices)
           ((fn (breaks)
              ((fn (ends) (tui/output-preview points indices ends (tui/indices ends '(0) 1)))
-               (if (= points '()) '() (if (= (last points) 10) breaks (append breaks (+ 1 (last indices)))))))
+               (if (= points '()) '() (if (= (get points -1) 10) breaks (append breaks (+ 1 (get indices -1)))))))
            (filter (fn (i) (= (get points i) 10)) indices)))
         (tui/indices points '(0) 1)))
      (string->list text))))

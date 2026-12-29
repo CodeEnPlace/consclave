@@ -29,7 +29,7 @@ When upgrading stored Lisp, rename sequencing calls from `begin` to `do`. Replac
 
 Rust callers can use `evaluate_read_only(&scope, &form)` to evaluate a persistent snapshot. Reaching a `let` binding, lock change, external mutation or impure native aborts immediately, including in a local frame. An untaken branch can contain a write. An ordinary function call can still bind its parameters.
 
-The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(assoc m 'b 3)`. Both objects retain Alice’s lock on `a`. Replacing an ancestor checks its protected descendants. Owner identity comes from the authenticated caller.
+The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(set m 'b 3)`. Both objects retain Alice’s lock on `a`. Replacing an ancestor checks its protected descendants. Owner identity comes from the authenticated caller.
 
 ## Read the implementation
 

@@ -9,7 +9,7 @@ use tokio::{sync::mpsc, task::LocalSet};
 
 /// One mind whose transcript holds every kind of entry a reader can meet, as inert quoted data.
 // r[verify tui.messages]
-const TRANSCRIPT: &str = r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'label "Scribe") 'transcript '(
+const TRANSCRIPT: &str = r#"(do (let minds (set minds "aaaaaaaa" (set (set {} 'label "Scribe") 'transcript '(
   ("entry001" 1 startup {system "policy" context ""})
   ("entry002" 2 statement {role user text "add two numbers"})
   ("entry003" 3 thinking {text "arithmetic"})
@@ -191,7 +191,7 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
                 panic!("expected the queued call")
             };
             assert_eq!(live, br#"(live yellow "(+ 1 2)")"#);
-            wire::once(&conn, Op::Eval, br#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
+            wire::once(&conn, Op::Eval, br#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
             let Frame::Sample(settled) = wire::frame(&mut watch).await.unwrap() else {
                 panic!("expected the completed call")
             };
@@ -263,7 +263,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
                 request
             });
             let entry = format!(
-                r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (assoc (assoc (assoc {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
+                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (set (set (set {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
                 provider.id()
             );
             wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();

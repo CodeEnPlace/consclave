@@ -140,7 +140,7 @@ impl Active {
 // r[impl minds.stream-volatile]
 /// The form that creates the streaming entry.
 ///
-/// Built with `list` and `assoc` around a called `clave/external-mutation` handle, so the kernel runs the
+/// Built with `list` and `set` around a called `clave/external-mutation` handle, so the kernel runs the
 /// invocation and stores the resulting Volatile under this entry's stable ID. The path carries only the
 /// agreed route and the request ID, so a caller cannot address anything else in the driver and nothing in it
 /// ever becomes a filesystem path.
@@ -152,7 +152,7 @@ pub(crate) fn entry_form(
     request: &str,
 ) -> String {
     format!(
-        "(list \"{id}\" {at} 'stream (assoc (assoc (assoc {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"{route}\" \"{request}\")))))"
+        "(list \"{id}\" {at} 'stream (set (set (set {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"{route}\" \"{request}\")))))"
     )
 }
 
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(
             form,
             format!(
-                "(list \"aaaaaaaa\" 1700000000000 'stream (assoc (assoc (assoc {{}} 'request_id \"req00001\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"mind\" \"req00001\")))))"
+                "(list \"aaaaaaaa\" 1700000000000 'stream (set (set (set {{}} 'request_id \"req00001\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"mind\" \"req00001\")))))"
             ),
             "a quoted handle is inert data and an uncalled handle is a reference: only the call stores a Volatile"
         );

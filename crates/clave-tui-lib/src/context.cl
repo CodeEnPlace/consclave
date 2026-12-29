@@ -6,7 +6,7 @@
       ((fn (name value tail)
          (cons name (cons (tui/context-form value mind)
            (if (= name 'tui/current-mind) tail (tui/context-pairs tail mind)))))
-       (first pairs) (get pairs 1) (rest (rest pairs))))))
+       (get pairs 0) (get pairs 1) (rest (rest pairs))))))
 
   ; r[impl tui.inline-context]
   (let tui/context-binds (fn (form)
@@ -17,29 +17,29 @@
       false)))
   ; r[impl tui.inline-context]
   (let tui/context-bound-pair (fn (pairs)
-    (if (= pairs '()) false (if (= (first pairs) 'tui/current-mind) true
+    (if (= pairs '()) false (if (= (get pairs 0) 'tui/current-mind) true
       (tui/context-bound-pair (rest (rest pairs)))))))
   ; r[impl tui.inline-context]
   (let tui/context-sequence (fn (forms mind)
     (if (find tui/context-binds forms false)
-      (cons (tui/context-form (first forms) mind)
-        (if (tui/context-binds (first forms)) (rest forms) (tui/context-sequence (rest forms) mind)))
+      (cons (tui/context-form (get forms 0) mind)
+        (if (tui/context-binds (get forms 0)) (rest forms) (tui/context-sequence (rest forms) mind)))
       (map (fn (x) (tui/context-form x mind)) forms))))
   ; r[impl tui.inline-context]
-  (let tui/context-param (fn (p) (if (= (type-of p) 'list) (first p) p)))
+  (let tui/context-param (fn (p) (if (= (type-of p) 'list) (get p 0) p)))
   ; r[impl tui.inline-context]
   (let tui/context-params (fn (params mind)
     (if (= params '()) '()
       ((fn (p tail)
-         (cons (if (= (type-of p) 'list) (list (first p) (tui/context-form (get p 1) mind)) p)
+         (cons (if (= (type-of p) 'list) (list (get p 0) (tui/context-form (get p 1) mind)) p)
            (if (= (tui/context-param p) 'tui/current-mind) tail (tui/context-params tail mind))))
-       (first params) (rest params)))))
+       (get params 0) (rest params)))))
 
   ; r[impl tui.inline-context]
   (let tui/context-map (fn (keys-left source result transform)
     (if (= keys-left '()) result
       ((fn (k) (tui/context-map (rest keys-left) source
-        (assoc result (transform k) (transform (get source k))) transform)) (first keys-left)))))
+        (set result (transform k) (transform (get source k))) transform)) (get keys-left 0)))))
   ; r[impl tui.inline-context]
   (let tui/context-template (fn (form mind depth)
     (if (= (type-of form) 'map)

@@ -85,7 +85,7 @@ async fn recover_claimed_calls() {
             (mail/send "b6f9a3ec" "post001a" "first")
             (mail/send "b6f9a3ec" "post001b" "next")
             (mail/take "b6f9a3ec" "post001a")
-            (let minds (assoc minds "b6f9a3ec" (assoc {record} 'transcript '{}))) true)"#,
+            (let minds (set minds "b6f9a3ec" (set {record} 'transcript '{}))) true)"#,
         print(&Value::List(entries))
     );
     wire::once(&conn, Op::Eval, save.as_bytes()).await.unwrap();
@@ -113,7 +113,7 @@ async fn recover_claimed_calls() {
         br#""post001b""#
     );
     let unsafe_call = format!(
-        r#"(do (let minds (assoc minds "b6f9a3ec" (assoc {record} 'transcript
+        r#"(do (let minds (set minds "b6f9a3ec" (set {record} 'transcript
             (append {transcript} '("call001b" 101 tool_call {{request_id "call001b" origin terminal tool "clave" status running source "(let unexpected true)"}}))))) true)"#
     );
     wire::once(&conn, Op::Eval, unsafe_call.as_bytes())

@@ -62,7 +62,7 @@ impl Deployment {
         let mut output = BufReader::new(driver.stdout.take().unwrap()).lines();
         assert_eq!(output.next_line().await.unwrap().as_deref(), Some("ready"));
         clave_tui_lib::lisp::install(&connection).await.unwrap();
-        let create = format!(r#"(do (let minds (assoc minds "{mind}" {{}})) true)"#);
+        let create = format!(r#"(do (let minds (set minds "{mind}" {{}})) true)"#);
         wire::once(&connection, Op::Eval, create.as_bytes())
             .await
             .unwrap();
@@ -180,12 +180,14 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
         .run_until(timeout(Duration::from_secs(45), async {
             let deployment = Deployment::start("halt0001").await;
             let words = "alpha beta gamma delta epsilon zeta eta theta";
-            deployment
-                .eval(&actions::send("halt0001", words))
-                .await;
+            deployment.eval(&actions::send("halt0001", words)).await;
             await_live(&deployment).await;
-            deployment.eval(r#"(do (let minds (assoc minds "halt0001" (assoc (get minds "halt0001") 'transcript
-                (append (tui/transcript "halt0001") '("stop0001" 1 terminate {}))))) true)"#).await;
+            deployment
+                .eval(
+                    r#"(do (let minds (set minds "halt0001" (set (get minds "halt0001") 'transcript
+                (append (tui/transcript "halt0001") '("stop0001" 1 terminate {}))))) true)"#,
+                )
+                .await;
             deployment.await_transcript("reason halted").await;
             let history = deployment.transcript().await;
             assert!(
@@ -290,7 +292,7 @@ async fn a_halt_abandons_a_tool_call_that_has_not_started() {
             let deployment = Deployment::start("halt0003").await;
             // A handed-off call and the halt land in one write, so the driver only ever sees them together.
             let batch = format!(
-                r#"(do (let minds (assoc minds "halt0003" (assoc (get minds "halt0003") 'transcript
+                r#"(do (let minds (set minds "halt0003" (set (get minds "halt0003") 'transcript
                     (append (append (append (append {}
                         '("hsay0001" 1 statement {{role user text "run it"}}))
                         '("hcall001" 2 tool_call {{tool "clave" status queued
@@ -337,14 +339,14 @@ async fn halt_only_appends_a_terminate_event_even_without_an_attached_driver() {
             let connection = wire::connect(&client, kernel.addr()).await.unwrap();
             clave_tui_lib::lisp::install(&connection).await.unwrap();
             // The terminal can record the event before a driver attaches.
-            let legacy = r#"(do (let minds (assoc minds "legacy01"
+            let legacy = r#"(do (let minds (set minds "legacy01"
                 {transcript (("aaaaaaaa" 1 statement {role user text "hello"}))})) true)"#;
             wire::once(&connection, Op::Eval, legacy.as_bytes())
                 .await
                 .unwrap();
             let id = wire::once(&connection, Op::Eval, actions::halt("legacy01").as_bytes()).await.unwrap();
             let value = wire::once(&connection, Op::Query, br#"(list (keys (get minds "legacy01"))
-                (map first (tui/transcript "legacy01")) (get (last (tui/transcript "legacy01")) 2))"#).await.unwrap();
+                (map (fn (entry) (get entry 0)) (tui/transcript "legacy01")) (get (get (tui/transcript "legacy01") -1) 2))"#).await.unwrap();
             assert_eq!(String::from_utf8(value).unwrap(), format!(r#"((transcript) ("aaaaaaaa" {}) terminate)"#, String::from_utf8(id).unwrap()));
             kernel.shutdown().await.unwrap();
         }))

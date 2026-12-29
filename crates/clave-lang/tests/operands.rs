@@ -176,7 +176,7 @@ fn valid_stock_count(name: &str, count: usize) -> bool {
         | "clave/is-plain"
         | "clave/is-external"
         | "clave/is-volatile"
-        | "first"
+        | "len"
         | "rest"
         | "keys"
         | "string->list"
@@ -185,17 +185,16 @@ fn valid_stock_count(name: &str, count: usize) -> bool {
         | "read"
         | "print"
         | "uneval" => count == 1,
-        "map"
-        | "filter"
+        "filter"
+        | "map"
         | "="
         | "<"
         | "cons"
         | "append"
         | "clave/external-query"
         | "clave/external-mutation" => count == 2,
-        "if" | "find" | "assoc" => count == 3,
-        "last" => (1..=2).contains(&count),
-        "get" => (2..=3).contains(&count),
+        "if" | "find" | "set" | "set-deep" => count == 3,
+        "get" | "get-deep" => (2..=3).contains(&count),
         _ => panic!("record the operand contract for {name}"),
     }
 }

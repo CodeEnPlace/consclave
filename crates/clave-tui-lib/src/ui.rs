@@ -961,9 +961,9 @@ mod tests {
                 let history = r#"(get (get minds "aaaaaaaa") 'transcript)"#;
                 let saved = client.query(history).await.unwrap();
                 assert!(clave_lang::print(&saved).contains("before 22 after aaaaaaaa"));
-                s.draft.text = "keep ((get {} 'missing))".into();
+                s.draft.text = "keep ((get () 'missing))".into();
                 submit(&mut s, &client).await;
-                assert_eq!(s.draft.text, "keep ((get {} 'missing))");
+                assert_eq!(s.draft.text, "keep ((get () 'missing))");
                 assert_eq!(saved, client.query(history).await.unwrap());
                 k.shutdown().await.unwrap();
             })

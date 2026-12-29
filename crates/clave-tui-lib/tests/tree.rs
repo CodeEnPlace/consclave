@@ -179,7 +179,7 @@ async fn a_mind_discovered_after_the_order_was_saved_appears_inside_its_group() 
             run(
                 &conn,
                 Op::Eval,
-                r#"(do (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
+                r#"(do (let minds (set minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
             )
             .await
             .unwrap();
@@ -238,7 +238,7 @@ async fn a_move_computed_against_a_tree_that_has_moved_on_is_refused_and_writes_
             run(
                 &conn,
                 Op::Eval,
-                r#"(do (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
+                r#"(do (let minds (set minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
             )
             .await
             .unwrap();
@@ -427,10 +427,10 @@ async fn stock_sidebar_reads_hidden_transcript_fields_independently_and_moves_pe
         let form = tree(&conn, Some("aaaaaaaa"), 0).await.reorder_form('K').unwrap();
         run(&conn, Op::Eval, &form).await.unwrap();
         assert_eq!(run(&conn, Op::Query, "(tui/ordered-sidebar)").await.unwrap(), r#"((group "(\"Lab\")" "Lab" ((chat "aaaaaaaa" "Alder") (chat "bbbbbbbb" "Bee"))))"#);
-        assert_eq!(run(&conn, Op::Query, r#"(get (last (tui/transcript "aaaaaaaa")) 2)"#).await.unwrap(), "sidebar");
+        assert_eq!(run(&conn, Op::Query, r#"(get (get (tui/transcript "aaaaaaaa") -1) 2)"#).await.unwrap(), "sidebar");
         assert!(run(&conn, Op::Eval, &form).await.is_err());
         assert_eq!(
-            run(&conn, Op::Query, r#"(first (last (tui/transcript "bbbbbbbb")))"#).await.unwrap(),
+            run(&conn, Op::Query, r#"(get (get (tui/transcript "bbbbbbbb") -1) 0)"#).await.unwrap(),
             r#""meta0003""#,
             "moving one chat between distinct positions leaves its neighbor's history untouched"
         );

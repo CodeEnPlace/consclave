@@ -321,10 +321,10 @@ impl Tree {
         }
         Some(format!(
             "(if (= ((fn (walk) (walk walk (tui/ordered-sidebar)))
-                (fn (walk nodes) (map (fn (node) (if (= (first node) 'group)
+                (fn (walk nodes) (map (fn (node) (if (= (get node 0) 'group)
                     (list 'group (get node 1) (walk walk (get node 3)))
                     (list 'chat (get node 1)))) nodes))) '{})
-               (if (tui/stock-tree?) {} (do (let tui/order '{}) 'ok)) (get {{}} 'sidebar-moved-under-the-edit))",
+               (if (tui/stock-tree?) {} (do (let tui/order '{}) 'ok)) (get () 'sidebar-moved-under-the-edit))",
             print(&skeleton(&self.roots)),
             placement_form(&roots, self.selected.as_ref()?),
             print(&skeleton(&roots))

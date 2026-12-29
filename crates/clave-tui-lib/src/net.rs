@@ -395,7 +395,7 @@ mod tests {
     async fn rendering(client: &Client, mind: &str, id: &str, marker: &str, text: &str) {
         client
             .run(&format!(
-                "(do (let renderings (assoc renderings (list \"{mind}\" \"{id}\") \
+                "(do (let renderings (set renderings (list \"{mind}\" \"{id}\") \
                  (quote ({marker} blue \"{text}\")))) 'ok)"
             ))
             .await
@@ -507,7 +507,7 @@ mod tests {
                 let id = client.send("aaaaaaaa", r#"a "quoted" (form)"#).await.unwrap();
                 let ids = client.query(&event_ids("aaaaaaaa")).await.unwrap();
                 assert_eq!(ids, Value::list([Value::String(id)]));
-                assert_eq!(client.query(r#"(get (get (last (get (get minds "aaaaaaaa") 'transcript)) 3) 'text)"#)
+                assert_eq!(client.query(r#"(get (get (get (get (get minds "aaaaaaaa") 'transcript) -1) 3) 'text)"#)
                     .await.unwrap(), Value::String(r#"a "quoted" (form)"#.into()));
                 assert!(client.send("missing", "hello").await.is_err());
                 // r[verify tui.inline-completion] the helper is consulted read-only, so completing cannot bind.
@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(sidebar(), "(tui/ordered-sidebar)");
         assert_eq!(
             event_ids("aaaaaaaa"),
-            r#"(map first (get (get minds "aaaaaaaa" {}) 'transcript '()))"#
+            r#"(map (fn (entry) (get entry 0)) (get (get minds "aaaaaaaa" {}) 'transcript '()))"#
         );
         assert_eq!(
             render_event("aaaaaaaa", "e1"),

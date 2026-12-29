@@ -33,7 +33,7 @@ const SYSTEM_PROMPT: &str = "You are a Clave mind. You act with your own endpoin
 // r[impl minds.startup]
 const AGENTS_PROMPT: &str = "Read your transcript and continue the work it describes.";
 
-/// Whether a read-only form resolves. Only a genuinely absent name or key answers `false`; every other failure,
+/// Whether a read-only form resolves. Only an unbound name answers `false`; every other failure,
 /// a dropped connection included, propagates rather than being read as absence.
 ///
 /// The probe discards the value it reached, because a prompt hook or any other non-plain value cannot cross the
@@ -43,9 +43,7 @@ pub(super) async fn present(connection: &Connection, form: &str) -> Result<bool,
     let probe = format!("(do {form} 'ok)");
     match wire::once(connection, Op::Query, probe.as_bytes()).await {
         Ok(_) => Ok(true),
-        Err(reason) if reason.contains("unbound symbol") || reason.contains("missing key") => {
-            Ok(false)
-        }
+        Err(reason) if reason.contains("unbound symbol") => Ok(false),
         Err(reason) => Err(reason),
     }
 }
@@ -208,12 +206,18 @@ async fn seed_ceiling(peer: &str, relay_url: Option<&str>, mind: &str) -> Result
 async fn seed_ceiling_on(connection: &Connection, mind: &str) -> Result<(), String> {
     let key = key(mind);
     let entry = format!("{CEILINGS} {key}");
-    if !present(connection, &format!("(get {CEILINGS} {key})")).await? {
+    if query(
+        connection,
+        &format!("(find (fn (k) (= k {key})) (keys {CEILINGS}) false)"),
+    )
+    .await?
+        == Value::sym("false")
+    {
         concede(
             mutate(
                 connection,
                 &format!(
-                    "(do (let {CEILINGS} (assoc {CEILINGS} {key} {DEFAULT_MODEL})) (lock {entry}) 'ok)"
+                    "(do (let {CEILINGS} (set {CEILINGS} {key} {DEFAULT_MODEL})) (lock {entry}) 'ok)"
                 ),
             )
             .await,
@@ -247,8 +251,9 @@ pub(super) async fn registration(
             ))
         };
     };
-    let legacy =
-        super::legacy(id) && id == owner && !present(connection, &endpoint_field(id)).await?;
+    let legacy = super::legacy(id)
+        && id == owner
+        && matches!(&keys, Value::List(names) if !names.contains(&Value::sym("endpoint")));
     if !legacy && query(connection, &endpoint_field(id)).await? != Value::String(owner.clone()) {
         return Err(format!("mind {id} endpoint differs from its owner"));
     }
@@ -289,7 +294,7 @@ pub(super) async fn ensure(
             mutate(
                 connection,
                 &format!(
-                    "(do (let {MINDS} (assoc {MINDS} {} (assoc {} 'endpoint {}))) 'ok)",
+                    "(do (let {MINDS} (set {MINDS} {} (set {} 'endpoint {}))) 'ok)",
                     key(mind),
                     record(mind),
                     print(&Value::String(expected.clone()))
@@ -303,8 +308,8 @@ pub(super) async fn ensure(
         let key = key(mind);
         let record = record(mind);
         let form = format!(
-            "(if (= (keys {record}) '()) (do (let {MINDS} (assoc {MINDS} {key}
-             (assoc (assoc (assoc (assoc {record} 'transcript '({entry})) 'observed-model (get {CEILINGS} {key})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
+            "(if (= (keys {record}) '()) (do (let {MINDS} (set {MINDS} {key}
+             (set (set (set (set {record} 'transcript '({entry})) 'observed-model (get {CEILINGS} {key})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
              (lock {MINDS} {key}) true) false)"
         );
         if mutate(connection, &form).await? != Value::sym("true") {

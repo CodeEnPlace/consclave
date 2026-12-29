@@ -35,13 +35,13 @@ r[builtin.logic]
 `=` tests equality and `<` tests strict ordering. Both take exactly two values of any kinds and return a boolean according to Clave’s total value order.
 
 r[primitive.list]
-`list` returns its arguments in order. `cons` prepends an element. `first` returns the head and faults on an empty list. `rest` returns the tail, including an empty list for empty input. `concat` joins lists in order without demanding their elements.
+`list` returns its arguments in order. `cons` prepends an element. `rest` returns the tail, including an empty list for empty input. `concat` joins lists in order without demanding their elements.
 
 r[primitive.collection]
-`get` returns the value at an object key. A missing key returns the optional fallback or faults when none is supplied. `assoc` returns a new object with the requested binding when the caller has authority to change that entry. `keys` returns the object’s keys in ascending order.
+`get` returns the value at an object key, including a list-valued key. A missing key returns the optional fallback or `()`. `set` produces a new object with the requested binding. `len` counts list elements or map entries. `keys` returns map keys in ascending order. `get-deep` walks a list of keys or indexes; any missing step returns its optional fallback or `()`. `set-deep` replaces the leaf via `set` and requires existing intermediate collections. An empty path selects or replaces the root. Replacement preserves locked descendants, and updating a path requires authority over all its locked ancestors.
 
 r[primitive.list-access]
-On lists, `get` reads and `assoc` replaces an element by integer index. Zero selects the first and −1 the last. Out-of-range reads return the optional fallback or fault. `append` adds one element at the end. `last` reads the tail element or, on an empty list, returns its optional fallback or faults. Other elements stay undemanded.
+On lists, `get` reads and `set` replaces an element by integer index. Zero selects the first and −1 the last. Out-of-range reads return the optional fallback or `()`; out-of-range writes and noninteger indexes fault. `append` adds one element at the end. Collection operations leave unrelated elements undemanded.
 
 r[primitive.serialization]
 `read` turns a string containing one form into data and faults on invalid input. `print` returns a value’s printed representation as a string.

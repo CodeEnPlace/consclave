@@ -68,9 +68,9 @@ async fn watch_model(connection: &Connection, mind: &str) -> Result<(), String> 
         // The persisted baseline makes reconnects idempotent; older records acquire their baseline silently.
         let update = format!(
             "(if (= (get {record} 'observed-model false) '{tuple}) true
-            (do (let minds (assoc minds \"{mind}\" (assoc
+            (do (let minds (set minds \"{mind}\" (set
                 (if (get {record} 'observed-model false)
-                    (assoc {record} 'transcript (append {} {entry})) {record})
+                    (set {record} 'transcript (append {} {entry})) {record})
                 'observed-model '{tuple}))) true))",
             state::entries(mind)
         );
@@ -235,9 +235,8 @@ async fn run_tool(
 
 // r[impl minds.stream-volatile]
 async fn recover(connection: &Connection, mind: &str) -> Result<(), String> {
-    let field = format!("(get {} 'active-index)", mind::record(mind));
+    let field = format!("(get {} 'active-index false)", mind::record(mind));
     let index = match mind::query(connection, &field).await {
-        Err(reason) if reason == "missing key" => return Ok(()),
         Ok(Value::Symbol(s)) if s == "false" => return Ok(()),
         Ok(Value::Number(n)) if n.0 >= 0.0 && n.0.fract() == 0.0 => n.0 as usize,
         Ok(_) => return Err("invalid active transcript index".into()),
@@ -245,7 +244,7 @@ async fn recover(connection: &Connection, mind: &str) -> Result<(), String> {
     };
     // Read the envelope even when the saved invocation inside parts has faulted.
     let entry = format!("(get {} {index})", state::entries(mind));
-    let clean = format!("(assoc {entry} 3 (assoc (get {entry} 3) 'parts {{}}))");
+    let clean = format!("(set {entry} 3 (set (get {entry} 3) 'parts {{}}))");
     let value = mind::query(connection, &clean).await?;
     let envelope = turn::Entry::read(&value).ok_or("invalid interrupted entry")?;
     let request = envelope

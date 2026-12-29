@@ -1,10 +1,7 @@
 //! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
 use crate::pending::Call;
+use clave_lang::source::{function_form, quoted, tagged};
 use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
-use clave_lang::{
-    source::{function_form, quoted, tagged},
-    stock,
-};
 use std::collections::HashMap;
 
 // r[impl writer.source]
@@ -176,14 +173,13 @@ fn integer(v: &Value) -> Result<u64, String> {
 // r[impl writer.host-symbol]
 fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
-        Value::Symbol(s) => stock(match s.as_str() {
+        Value::Symbol(s) => clave_lang::restored_native(match s.as_str() {
             // Historical names occur here as native references. Quoted symbols and closure source remain data.
             "begin" => "do",
             "external-query" => "clave/external-query",
             "external-mutation" => "clave/external-mutation",
             name => name,
         })
-        .cloned()
         .ok_or_else(|| format!("unknown native {s}")),
         Value::List(_) => match list(v)?.as_slice() {
             [Value::Symbol(tag), v] if tag == "quote" => Ok(v.clone()),

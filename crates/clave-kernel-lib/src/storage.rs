@@ -41,7 +41,7 @@ impl Storage {
                 if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
                 {
                     for (key, native) in clave_lang::initial().entries {
-                        if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "uneval" | "last" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))
+                        if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "uneval" | "len" | "set" | "get-deep" | "set-deep" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))
                         {
                             saved.entries.entry(key).or_insert(native);
                         }

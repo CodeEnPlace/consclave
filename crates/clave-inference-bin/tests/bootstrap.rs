@@ -45,7 +45,7 @@ async fn add_record(conn: &Connection, id: &str) {
     }
     eval(
         conn,
-        &format!("(do (let minds (assoc minds \"{id}\" (quote {{}}))) 'ok)"),
+        &format!("(do (let minds (set minds \"{id}\" (quote {{}}))) 'ok)"),
     )
     .await
     .unwrap();
@@ -406,8 +406,7 @@ async fn a_second_mind_reads_the_first_transcript_but_cannot_write_it() {
                 .unwrap();
             let (entry_id, _) = startup_entry(&mind_conn, &first).await;
             assert_eq!(entry_id.len(), 8);
-            let cross_write =
-                format!("(do (let minds (assoc minds \"{first}\" (quote {{}}))) 'ok)");
+            let cross_write = format!("(do (let minds (set minds \"{first}\" (quote {{}}))) 'ok)");
             let refusal = eval(&mind_conn, &cross_write)
                 .await
                 .expect_err("one mind must not overwrite another's record");
@@ -437,7 +436,7 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
             );
             let endpoint = endpoint_of(&fixture.conn, &id).await;
             let raise = format!(
-                "(do (let minds/ceilings (assoc minds/ceilings \"{id}\" (quote (test echo low)))) 'ok)"
+                "(do (let minds/ceilings (set minds/ceilings \"{id}\" (quote (test echo low)))) 'ok)"
             );
 
             // The ceiling entry was written and locked by a throwaway key, so the mind itself is refused.

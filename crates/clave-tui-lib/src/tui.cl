@@ -11,13 +11,13 @@
   (let tui/field (fn (entry key fallback) (get (get entry 3) key fallback)))
   ; r[impl tui.tool-renderer]
   (let tui/parts-text (fn (parts)
-    (apply tui/join (map (fn (key) (if (= (first key) 'text) (get parts key) "")) (keys parts)))))
+    (apply tui/join (map (fn (key) (if (= (get key 0) 'text) (get parts key) "")) (keys parts)))))
   ; r[impl tui.inference-events]
   (let tui/live-parts (fn (parts)
     ((fn (thinking answer)
        (if (= thinking "") (list 'live 'blue answer 'markdown)
          (list 'live 'ansi7 (tui/join "Thinking: " thinking (if (= answer "") "" (tui/join "\n\n" answer))))))
-     (apply tui/join (map (fn (key) (if (= (first key) 'thinking) (get parts key) "")) (keys parts)))
+     (apply tui/join (map (fn (key) (if (= (get key 0) 'thinking) (get parts key) "")) (keys parts)))
      (tui/parts-text parts))))
   ; A completed stream and the adjacent assistant statement describe the same answer.
   ; r[impl tui.tool-renderer]
@@ -59,7 +59,7 @@
              (if (find (fn (r) (= role r)) '(user assistant) false) 'markdown 'plain)))
          (tui/field entry 'role 'system))
     (if (= kind 'stream) (tui/stream entry)
-    (if (= kind 'tool_call) (tui/tool entry (tui/result-for mind (first entry)))
+    (if (= kind 'tool_call) (tui/tool entry (tui/result-for mind (get entry 0)))
     (if (= kind 'model_change) (list 'final 'yellow (tui/join "Model: " (print (tui/field entry 'model '()))))
     (if (= kind 'thinking) (list 'final 'ansi7 (tui/join "Thinking: " (tui/field entry 'text "")))
     (if (= kind 'tool_completion) (list 'final 'white (tui/field entry 'text ""))
@@ -67,7 +67,7 @@
   ; r[impl tui.tool-renderer]
   (let tui/render-event (fn (mind id)
     ((fn (entry) (if (= (get entry 2) 'sidebar) false (tui/row mind entry (get entry 2))))
-     (find (fn (entry) (= (first entry) id)) (tui/transcript mind) false))))
+     (find (fn (entry) (= (get entry 0) id)) (tui/transcript mind) false))))
 
   ; r[impl tui.inline-completion]
   (let tui/discovery '(tui/current-mind mail/send minds/SYSTEM.md minds/AGENTS.md

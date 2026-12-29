@@ -16,7 +16,7 @@ async fn restored_list_root_acquires_missing_operations_and_preserves_overrides(
             let dir = tempfile::tempdir().unwrap();
             fs::write(
                 dir.path().join("state.clave"),
-                "(restore-value ((map 'list list 'last 17)) (ref 0))",
+                "(restore-value ((map 'list list 'last 17 'head first 'tail last 'write assoc)) (ref 0))",
             )
             .unwrap();
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
@@ -35,6 +35,11 @@ async fn restored_list_root_acquires_missing_operations_and_preserves_overrides(
                     .await
                     .unwrap(),
                 b"number"
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(list (head '(5 3)) (tail '() 1) (get-deep (write {} 'a '(3)) '(a 0)) (len (set {} 'a 4)))")
+                    .await.unwrap(),
+                b"(5 1 3 1)"
             );
             let before = clave_kernel_lib::now();
             let result = wire::once(&conn, Op::Eval, b"(now-ms)").await.unwrap();

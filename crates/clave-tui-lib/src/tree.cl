@@ -9,25 +9,25 @@
   ; r[impl tui.tree-order]
   (let tui/flat (fn (nodes)
     (apply concat '() (map (fn (node)
-      (if (= (first node) 'group)
+      (if (= (get node 0) 'group)
           (concat (list (list 'group (get node 1) (get node 2) (get node 3))) (tui/flat (get node 3)))
           (list (list 'chat (get node 1) (get node 2) '()))))
       nodes))))
   ; r[impl tui.tree-order]
   (let tui/lookup (fn (flat tag id)
-    (find (fn (entry) (if (= (first entry) tag) (= (get entry 1) id) false)) flat false)))
+    (find (fn (entry) (if (= (get entry 0) tag) (= (get entry 1) id) false)) flat false)))
 
   ; Every (tag id) the saved order names, at any depth.
   ; r[impl tui.tree-order]
   (let tui/order-ids (fn (order)
     (apply concat '() (map (fn (node)
-      (if (= (first node) 'group)
+      (if (= (get node 0) 'group)
           (concat (list (list 'group (get node 1))) (tui/order-ids (get node 2)))
           (list (list 'chat (get node 1)))))
       order))))
   ; r[impl tui.tree-order]
   (let tui/placed? (fn (placed node)
-    (if (= false (find (fn (id) (= id (list (first node) (get node 1)))) placed false)) false true)))
+    (if (= false (find (fn (id) (= id (list (get node 0) (get node 1)))) placed false)) false true)))
 
   ; Base nodes the order says nothing about, keeping their own nesting. A placed node contributes nothing
   ; here: it is emitted at the position the order gives it, and must not also appear at its original one.
@@ -35,7 +35,7 @@
   (let tui/unplaced (fn (nodes placed)
     (apply concat '() (map (fn (node)
       (if (tui/placed? placed node) '()
-        (list (if (= (first node) 'group)
+        (list (if (= (get node 0) 'group)
                   (list 'group (get node 1) (get node 2) (tui/unplaced (get node 3) placed))
                   node))))
       nodes))))
@@ -48,13 +48,13 @@
     (apply concat '() (map (fn (node)
       ((fn (base)
          (if (= base false)
-           (if (= (first node) 'group) (tui/compose (get node 2) flat placed) '())
-           (if (= (first node) 'group)
+           (if (= (get node 0) 'group) (tui/compose (get node 2) flat placed) '())
+           (if (= (get node 0) 'group)
                (list (list 'group (get node 1) (get base 2)
                        (concat (tui/compose (get node 2) flat placed)
                                (tui/unplaced (get base 3) placed))))
                (list (list 'chat (get node 1) (get base 2))))))
-       (tui/lookup flat (first node) (get node 1))))
+       (tui/lookup flat (get node 0) (get node 1))))
       order))))
 
   ; r[impl tui.tree-order]
@@ -70,7 +70,7 @@
       (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/label id))) (keys minds))))))))
   ; r[impl tui.sidebar-metadata]
   (let tui/metadata-field (fn (events key expected fallback)
-    (get (last (filter (fn (fields) (= (type-of (get fields key false)) expected)) events) {}) key fallback)))
+    (get (get (filter (fn (fields) (= (type-of (get fields key false)) expected)) events) -1 {}) key fallback)))
   ; r[impl tui.sidebar-metadata]
   (let tui/mind-row (fn (node path)
     ((fn (events)
@@ -83,7 +83,7 @@
   ; r[impl tui.sidebar-metadata]
   (let tui/mind-rows (fn (nodes path)
     (apply concat '() (map (fn (node)
-      (if (= (first node) 'chat) (list (tui/mind-row node path))
+      (if (= (get node 0) 'chat) (list (tui/mind-row node path))
         (tui/mind-rows (get node 3) (append path (get node 1))))) nodes))))
   ; Doubling keeps traversal depth logarithmic for long shell output.
   ; r[impl tui.hand-output]
@@ -95,20 +95,20 @@
   (let tui/stock-rows (fn (base)
     ((fn (rows)
        (map (fn (i)
-         ((fn (r) (if (= (first r) 'unplaced) (assoc r 0 i) r)) (get rows i)))
+         ((fn (r) (if (= (get r 0) 'unplaced) (set r 0 i) r)) (get rows i)))
          (tui/indices rows '(0) 1)))
      (tui/mind-rows base '()))))
   ; Choose a pivot near the middle without walking one stack frame per mind.
   ; r[impl tui.sidebar-metadata]
   (let tui/pivot (fn (rows n)
-    (if (get rows (* 2 n) false) (tui/pivot rows (* 2 n)) (first (get rows n)))))
+    (if (get rows (* 2 n) false) (tui/pivot rows (* 2 n)) (get (get rows n) 0))))
   ; r[impl tui.sidebar-metadata]
   (let tui/sort-rows (fn (rows)
     (if (get rows 1 false)
       ((fn (pivot)
-         (concat (tui/sort-rows (filter (fn (r) (< (first r) pivot)) rows))
-                 (filter (fn (r) (= (first r) pivot)) rows)
-                 (tui/sort-rows (filter (fn (r) (< pivot (first r))) rows))))
+         (concat (tui/sort-rows (filter (fn (r) (< (get r 0) pivot)) rows))
+                 (filter (fn (r) (= (get r 0) pivot)) rows)
+                 (tui/sort-rows (filter (fn (r) (< pivot (get r 0))) rows))))
        (tui/pivot rows 1))
       rows)))
   ; r[impl tui.sidebar-metadata]

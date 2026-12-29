@@ -57,7 +57,7 @@ async fn mail_sent_while_a_mind_is_busy_is_taken_in_order_and_its_body_stays_ine
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(do (let minds (assoc minds "q4m8r2tz" {})) true)"#,
+                br#"(do (let minds (set minds "q4m8r2tz" {})) true)"#,
             )
             .await
             .unwrap();
