@@ -160,8 +160,10 @@ pub(crate) fn check_call(scope: &Scope, callee: &Value, form: &Value, ctx: Conte
     if matches!(callee, Value::Native(p) if p.syntax_rule().is_some()) {
         return Ok(());
     }
-    if ctx.peeking {
-        check_pure(scope, callee, form)?;
+    if ctx.peeking
+        && !crate::analysis::inspect_value(scope, callee).satisfies(crate::analysis::Property::Pure)
+    {
+        return Err(Stop::Impure(Box::new(form.clone())));
     }
     if scope.inspect {
         match callee {
@@ -175,15 +177,6 @@ pub(crate) fn check_call(scope: &Scope, callee: &Value, form: &Value, ctx: Conte
         }
     }
     Ok(())
-}
-
-// r[impl peek.dependencies]
-pub(crate) fn check_pure(scope: &Scope, callee: &Value, form: &Value) -> Step<()> {
-    if crate::analysis::inspect_value(scope, callee).satisfies(crate::analysis::Property::Pure) {
-        Ok(())
-    } else {
-        Err(Stop::Impure(Box::new(form.clone())))
-    }
 }
 
 // r[impl host.native]

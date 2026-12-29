@@ -91,31 +91,6 @@ mod tests {
     use super::*;
     use clave_lang::{Scope, evaluate, read};
 
-    // r[verify eval.filter-preview]
-    // r[verify peek.observation]
-    #[tokio::test]
-    async fn filter_peek_uses_live_samples_for_predicates_and_selected_items() {
-        let (samples, item, _) = Call::channel();
-        let (results, result, _) = Call::channel();
-        let mut scope = Scope::default();
-        scope.bind_global("items", Value::list([item])).unwrap();
-        scope.bind_global("result", result).unwrap();
-        samples.send_replace(Sample::Preview(Value::num(8.)));
-        for (accepts, expected) in [("true", "(8)"), ("false", "()")] {
-            results.send_replace(Sample::Preview(Value::sym(accepts)));
-            for source in [
-                "(filter-peek (fn (x) result) items)",
-                "(peek (filter-peek (fn (x) result) items))",
-            ] {
-                let (_, value) = evaluate(scope.clone(), &read(source).unwrap())
-                    .now_or_never()
-                    .expect("preview does not require settlement")
-                    .unwrap();
-                assert_eq!(value, read(expected).unwrap());
-            }
-        }
-    }
-
     // r[verify eval.list-traversal]
     // r[verify volatile.demand]
     #[tokio::test]

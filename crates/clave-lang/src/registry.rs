@@ -5,7 +5,7 @@ use crate::{
     NativeEffect::{Impure, Pure},
     Object, Primitive, Value,
     analysis::{self, Property, Rule},
-    eval::{Context, Step, Stop, arguments, check_call, check_pure, force, invoke, name, sequence},
+    eval::{Context, Step, Stop, arguments, check_call, expression, force, invoke, name, sequence},
     function::{function, validate},
     primitive::Mode::{Eager, Expand, Raw},
 };
@@ -50,8 +50,7 @@ stock! {
     "macro" => Raw, Reserved(Rule::Literal), AtLeast(2) => parameters, lambda(true);
     "let" => Raw, Reserved(Rule::Bind), MultipleOf(NonZeroUsize::new(2).unwrap()) => binding_names, bindings;
     "if" => Raw, Reserved(Rule::Sequence), Exact(3), conditional;
-    "peek" => Raw, Reserved(Rule::Literal), Exact(1), peek(Preview::Expression);
-    "filter-peek" => Raw, Reserved(Rule::Literal), Exact(2), peek(Preview::Filter);
+    "peek" => Raw, Reserved(Rule::Literal), Exact(1), peek;
     "map" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Map);
     "find" => Raw, Reserved(Rule::Traversal), Exact(3), traversal(Traversal::Find);
     "apply" => Raw, Reserved(Rule::Apply), AtLeast(2), apply;
@@ -244,29 +243,14 @@ async fn conditional(mut call: Call<'_>, args: Vec<Value>) -> Step<Value> {
 }
 
 // r[impl peek.dependencies]
-enum Preview {
-    Expression,
-    Filter,
-}
-
-// r[impl peek.dependencies]
-// r[impl eval.filter-preview]
-async fn peek(call: Call<'_>, args: Vec<Value>, operation: Preview) -> Step<Value> {
-    let mut scope = call.scope.clone();
-    scope.inspect = true;
-    let mut preview = Call {
-        scope: &mut scope,
-        form: call.form,
-        ctx: Context {
-            peeking: true,
-            ..call.ctx
-        },
+async fn peek(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let mut preview = call.scope.clone();
+    preview.inspect = true;
+    let inner = Context {
+        peeking: true,
+        ..call.ctx
     };
-    let result = match operation {
-        Preview::Expression => preview.eval(&args[0]).await,
-        Preview::Filter => traversal(preview, args, Traversal::FilterPeek).await,
-    };
-    match result {
+    match expression(&mut preview, &args[0], inner).await {
         Ok(value) => Ok(force(value, true).await?),
         Err(Stop::Impure(form)) => Ok(*form),
         Err(error) => Err(error),
@@ -277,19 +261,13 @@ async fn peek(call: Call<'_>, args: Vec<Value>, operation: Preview) -> Step<Valu
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Traversal {
     Map,
-    FilterPeek,
     Find,
 }
 
 // r[impl eval.list-traversal]
-// r[impl eval.filter-preview]
 async fn traversal(mut call: Call<'_>, args: Vec<Value>, operation: Traversal) -> Step<Value> {
     let callee = call.eval(&args[0]).await?;
-    if operation == Traversal::FilterPeek {
-        check_pure(call.scope, &callee, call.form)?;
-    } else {
-        check_call(call.scope, &callee, call.form, call.ctx)?;
-    }
+    check_call(call.scope, &callee, call.form, call.ctx)?;
     let items = call.eval(&args[1]).await?;
     let items = match items {
         Value::Volatile(pending) => pending.read(call.inspecting()).await?,
@@ -311,10 +289,7 @@ async fn traversal(mut call: Call<'_>, args: Vec<Value>, operation: Traversal) -
         if operation == Traversal::Map {
             output.push_back(value);
         } else if force(value, call.inspecting()).await? != Value::sym("false") {
-            if operation == Traversal::Find {
-                return Ok(item);
-            }
-            output.push_back(item);
+            return Ok(item);
         }
     }
     match args.get(2) {

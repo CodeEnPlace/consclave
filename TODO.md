@@ -6,7 +6,7 @@
    - [x] Sequence in the current scope with `do`. Remove `begin`; migrate disposable scopes to `((fn () …))`.
    - [x] Remove `first` and `last`; use `get` at 0 and -1. Default missing keys and indexes to `()`. Add native `len` for maps and lists.
    - [x] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.
-   - [x] Move `filter` into Lisp. Add `filter-peek` for read-only preview. Verify long lists, effects and evaluation order.
+   - [x] Move `filter` into Lisp. Verify long lists, effects and evaluation order.
 2. [ ] Keep `read` as the native Lisp parser.
 3. [ ] Store each successful Lisp tool result as its original value in the inference transcript.
 4. [ ] Render transcript values directly in the TUI.

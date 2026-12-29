@@ -192,6 +192,3 @@ The first authenticated writer creates and locks `clave/admin-keys`, a list of d
 
 r[eval.list-traversal]
 `map` and the ordinary eager Lisp function `filter` apply a callable to each list element in order. `find` returns the first element accepted by its callable or the supplied fallback. Only `false` rejects an element. Each invocation validates the target with one argument. An empty traversal makes no invocation. Traversing a longer list does not increase evaluation nesting.
-
-r[eval.filter-preview]
-`filter-peek` previews a predicate and collection in a read-only snapshot. It checks the predicate before evaluating the collection. An impure predicate returns the original call with its unevaluated operands. A reached impure operand expression returns that expression. A pure predicate selects elements in order, sampling pending results under the usual preview rules. Direct and nested preview share these semantics. The ordinary `(peek (filter …))` follows the same conservative purity check as other higher-order Lisp calls.

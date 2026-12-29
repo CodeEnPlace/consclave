@@ -185,8 +185,7 @@ fn valid_stock_count(name: &str, count: usize) -> bool {
         | "read"
         | "print"
         | "uneval" => count == 1,
-        "filter-peek"
-        | "map"
+        "map"
         | "="
         | "<"
         | "cons"
