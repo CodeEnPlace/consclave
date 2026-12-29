@@ -44,7 +44,7 @@ fn unary_peek_is_pure_even_when_its_operand_is_impure() {
         ("(clave/is-unwindable (peek 1 2))", "false"),
         (
             "(begin (let peek (fn () 1)) (clave/is-pure (peek)))",
-            "true",
+            "false",
         ),
     ] {
         let (_, v) = block_on(evaluate(scope.clone(), &read(source).unwrap())).unwrap();

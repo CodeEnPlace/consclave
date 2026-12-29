@@ -133,21 +133,32 @@ fn reads_require_declared_purity_and_host_approval_before_evaluating_arguments()
 
 // r[verify eval.namespace]
 #[test]
-fn reserved_syntax_only_precedes_a_binding_when_its_operand_shape_matches() {
-    let (_, result) = block_on(evaluate(
+fn malformed_reserved_calls_fault_despite_an_accepting_local_binding() {
+    let (scope, _) = block_on(evaluate(
         Scope::default(),
-        &read("(do (let if (fn () 6)) (if true (if) missing))").unwrap(),
+        &read("(let if (fn (& xs) 6))").unwrap(),
     ))
     .unwrap();
-    assert_eq!(result, Value::num(6.));
+    let result = block_on(evaluate(
+        scope,
+        &read("(do (let if (fn () 7)) (if))").unwrap(),
+    ));
+    assert!(matches!(
+        result,
+        Err(Error::PrimitiveOperands {
+            name: "if",
+            count: 0,
+            ..
+        })
+    ));
 }
 
 // r[verify inspect.effects]
 #[test]
-fn malformed_syntax_uses_the_bound_call_for_effect_inspection() {
+fn malformed_reserved_forms_do_not_inherit_an_accepting_bindings_purity() {
     for form in [
-        "(begin (let quote (fn () (let changed 1))) (clave/is-pure (quote)))",
-        "(begin (let fn (fn () (let changed 1))) (clave/is-pure (fn)))",
+        "(begin (let quote (fn () 1)) (clave/is-pure (quote)))",
+        "(begin (let fn (fn () 1)) (clave/is-pure (fn)))",
     ] {
         assert_eq!(
             block_on(evaluate(Scope::default(), &read(form).unwrap()))

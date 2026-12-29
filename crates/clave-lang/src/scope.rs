@@ -84,8 +84,9 @@ impl Scope {
     // r[impl function.capture]
     // r[impl function.late]
     pub fn lookup(&self, name: &str) -> Option<&Value> {
-        self.locals
-            .get(name)
+        crate::stock(name)
+            .filter(|value| matches!(value, Value::Native(p) if p.syntax_rule().is_some()))
+            .or_else(|| self.locals.get(name))
             .or_else(|| self.globals.entries.get(&Value::sym(name)))
     }
 }

@@ -146,9 +146,7 @@ use clave_lang::Error;
 impl Host for Calls {
     // r[impl kernel.initial]
     fn pure_native(&self, name: &str) -> bool {
-        crate::natives::NATIVES
-            .iter()
-            .any(|primitive| primitive.name == name)
+        clave_lang::stock(name).is_some()
     }
 
     // r[impl external.invocation]

@@ -6,7 +6,10 @@ pub use error::Error;
 // r[impl eval.transaction]
 mod eval;
 // r[impl eval.namespace]
-mod forms;
+mod registry;
+pub use registry::{initial, now, random_id, stock, stock_primitives};
+// r[impl eval.uneval]
+pub mod source;
 // r[impl function.arguments]
 mod function;
 // r[impl host.native]
@@ -14,7 +17,7 @@ mod primitive;
 pub use eval::{Step, Stop};
 pub use primitive::{Call, Handler, NativeEffect, Primitive};
 // r[impl value.predicate-inspection]
-mod inspect;
+mod analysis;
 // r[impl locks.entries]
 mod object;
 // r[impl reader.form]
@@ -36,3 +39,11 @@ pub use value::*;
 // r[impl interpreter.readers]
 mod interpreter;
 pub use interpreter::Interpreter;
+
+#[cfg(any(test, feature = "proptest"))]
+// r[verify value.variants]
+pub mod arbitrary;
+#[cfg(test)]
+#[path = "../tests/lookup/properties.rs"]
+// r[verify eval.namespace]
+mod lookup_properties;

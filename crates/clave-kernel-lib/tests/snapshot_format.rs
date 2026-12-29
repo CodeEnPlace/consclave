@@ -78,3 +78,66 @@ async fn legacy_native_references_save_in_the_current_portable_format() {
         })
         .await;
 }
+
+// r[verify eval.namespace]
+// r[verify writer.host-symbol]
+#[tokio::test(flavor = "current_thread")]
+async fn reserved_alias_restores_as_the_same_callable_after_restart() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            assert_eq!(
+                wire::once(
+                    &conn,
+                    Op::Eval,
+                    b"(begin (let if (fn () 0) choose if) true)"
+                )
+                .await
+                .unwrap(),
+                b"true"
+            );
+            kernel.shutdown().await.unwrap();
+
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(choose false missing 7)")
+                    .await
+                    .unwrap(),
+                b"7"
+            );
+            for source in ["(choose)", "(apply choose '())", "(if)"] {
+                assert_eq!(
+                    wire::once(&conn, Op::Query, source.as_bytes())
+                        .await
+                        .unwrap_err(),
+                    "if expects 3 operands, got 0"
+                );
+            }
+            let select = format!(
+                r#"((clave/external-query "{}" '("if")) true 6 7)"#,
+                kernel.addr().id
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Query, select.as_bytes())
+                    .await
+                    .unwrap(),
+                b"6"
+            );
+            assert_eq!(
+                wire::once(&conn, Op::Query, b"(apply choose '(true 9 missing))")
+                    .await
+                    .unwrap(),
+                b"9"
+            );
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
+}

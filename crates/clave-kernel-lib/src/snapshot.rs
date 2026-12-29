@@ -1,136 +1,11 @@
 //! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
-use crate::{natives, pending::Call};
+use crate::pending::Call;
 use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
+use clave_lang::{
+    source::{function_form, quoted, tagged},
+    stock,
+};
 use std::collections::HashMap;
-
-// r[impl writer.source]
-fn tagged(tag: &str, fields: impl IntoIterator<Item = Value>) -> Value {
-    Value::list(std::iter::once(Value::sym(tag)).chain(fields))
-}
-// r[impl writer.source]
-fn quoted(v: Value) -> Value {
-    tagged("quote", [v])
-}
-
-// r[impl eval.uneval]
-// r[impl writer.closures]
-fn function_form(
-    parameters: &im::Vector<Value>,
-    body: &im::Vector<Value>,
-    is_macro: bool,
-) -> Value {
-    tagged(
-        if is_macro { "macro" } else { "fn" },
-        std::iter::once(Value::List(parameters.clone())).chain(body.iter().cloned()),
-    )
-}
-
-// r[impl eval.uneval]
-pub(crate) fn uneval(value: &Value) -> Result<Value, clave_lang::Error> {
-    // A shared closure graph can expand exponentially when rendered as an editable tree.
-    // r[impl eval.uneval]
-    fn visit(
-        value: &Value,
-        depth: usize,
-        remaining: &mut usize,
-    ) -> Result<Value, clave_lang::Error> {
-        if depth == 128 {
-            return Err(clave_lang::Error::NestingLimit);
-        }
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or(clave_lang::Error::InvalidArguments("uneval form too large"))?;
-        let mut child = |v: &Value| visit(v, depth + 1, remaining);
-        Ok(match value {
-            Value::Number(_) | Value::String(_) | Value::Blob(_) => value.clone(),
-            Value::Symbol(_) => quoted(value.clone()),
-            Value::Native(native) => Value::sym(native.name),
-            Value::List(xs) => tagged(
-                "list",
-                xs.iter().map(&mut child).collect::<Result<Vec<_>, _>>()?,
-            ),
-            Value::Map(obj) => {
-                let mut template = Object::default();
-                let mut locks = Vec::new();
-                for (index, (k, v)) in obj.entries.iter().enumerate() {
-                    let key = child(k)?;
-                    if let Some(owner) = obj.owners.get(k) {
-                        locks.push(Value::list([key.clone(), Value::String(owner.to_string())]));
-                    }
-                    // Distinct function keys can have identical source forms.
-                    let unique_key = tagged("begin", [Value::num(index as f64), key]);
-                    template.entries.insert(
-                        tagged("unquote", [unique_key]),
-                        tagged("unquote", [child(v)?]),
-                    );
-                }
-                let map = tagged("quasiquote", [Value::Map(template)]);
-                if locks.is_empty() {
-                    map
-                } else {
-                    tagged("locked-map", [map, Value::list(locks)])
-                }
-            }
-            Value::ExternalQuery(peer, path) | Value::ExternalMutation(peer, path) => tagged(
-                if matches!(value, Value::ExternalQuery(..)) {
-                    "clave/external-query"
-                } else {
-                    "clave/external-mutation"
-                },
-                [
-                    Value::String(peer.to_string()),
-                    quoted(Value::list(path.iter().cloned().map(Value::String))),
-                ],
-            ),
-            Value::Function {
-                parameters,
-                body,
-                captures,
-                is_macro,
-                ..
-            } => {
-                let form = function_form(parameters, body, *is_macro);
-                let form = if form.is_plain() {
-                    form
-                } else {
-                    tagged("eval", [child(&form)?])
-                };
-                if captures.is_empty() {
-                    form
-                } else {
-                    let params = Value::list(captures.keys().map(Value::sym));
-                    let wrapper = tagged("fn", [params, form]);
-                    Value::list(
-                        std::iter::once(wrapper).chain(
-                            captures
-                                .values()
-                                .map(child)
-                                .collect::<Result<Vec<_>, _>>()?,
-                        ),
-                    )
-                }
-            }
-            Value::Volatile(call) => {
-                if !call.finished() {
-                    tagged(
-                        "volatile",
-                        [Value::String(call.id().to_string()), Value::sym("pending")],
-                    )
-                } else {
-                    match call.sample() {
-                        Err(error) => tagged("fault", [Value::String(error.to_string())]),
-                        Ok(Some(v)) => child(&v)?,
-                        Ok(None) => tagged(
-                            "volatile",
-                            [Value::String(call.id().to_string()), Value::sym("finished")],
-                        ),
-                    }
-                }
-            }
-        })
-    }
-    visit(value, 0, &mut 262_144)
-}
 
 // r[impl writer.source]
 #[derive(Default)]
@@ -301,16 +176,14 @@ fn integer(v: &Value) -> Result<u64, String> {
 // r[impl writer.host-symbol]
 fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
-        Value::Symbol(s) => natives::initial()
-            .entries
-            .get(&Value::sym(match s.as_str() {
-                // Stored native references predate the namespaced external constructors.
-                "external-query" => "clave/external-query",
-                "external-mutation" => "clave/external-mutation",
-                name => name,
-            }))
-            .cloned()
-            .ok_or_else(|| format!("unknown native {s}")),
+        Value::Symbol(s) => stock(match s.as_str() {
+            // Stored native references predate the namespaced external constructors.
+            "external-query" => "clave/external-query",
+            "external-mutation" => "clave/external-mutation",
+            name => name,
+        })
+        .cloned()
+        .ok_or_else(|| format!("unknown native {s}")),
         Value::List(_) => match list(v)?.as_slice() {
             [Value::Symbol(tag), v] if tag == "quote" => Ok(v.clone()),
             [Value::Symbol(tag), i] if tag == "ref" => defs
@@ -528,7 +401,7 @@ mod inspection {
                 Value::sym("pending"),
             ],
         );
-        assert_eq!(uneval(&call).unwrap(), expected);
+        assert_eq!(clave_lang::source::uneval(&call).unwrap(), expected);
         assert!(matches!(
             requests.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -537,7 +410,7 @@ mod inspection {
             "failed".into(),
         ))));
         assert_eq!(
-            uneval(&call).unwrap(),
+            clave_lang::source::uneval(&call).unwrap(),
             tagged("fault", [Value::String("failed".into())])
         );
     }

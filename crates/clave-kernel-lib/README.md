@@ -33,7 +33,7 @@ Administrators are the public keys in the global `clave/admin-keys` list. To ini
 
 Snapshots persist the registry and its lock. A saved root without the registry starts with no administrators. If an older snapshot has an unlocked binding named `clave/admin-keys`, startup rejects it. Rename that binding in the offline snapshot before initializing the registry.
 
-The kernel starts with arithmetic, comparison, list, object, source-text and external-constructor natives. See the [binding table](src/natives.rs) and the [language definition](../clave-lang/README.md). A common way to install a function is `(begin (let f (fn (x) (+ x 1))) 'ok)`. This returns a plain acknowledgement. A normal evaluation publishes bindings before waiting for the final external sample. If a suspended writer observes a concurrent root change, its commit fails and its effects are never automatically replayed.
+The kernel starts with arithmetic, comparison, list, object, source-text and external-constructor natives. See the [primitive registry](../clave-lang/src/registry.rs) and the [language definition](../clave-lang/README.md). A common way to install a function is `(begin (let f (fn (x) (+ x 1))) 'ok)`. This returns a plain acknowledgement. A normal evaluation publishes bindings before waiting for the final external sample. If a suspended writer observes a concurrent root change, its commit fails and its effects are never automatically replayed.
 
 ## External providers
 

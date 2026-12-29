@@ -133,20 +133,26 @@ impl State {
             return Err(Error::TypeMismatch("invalid external call"));
         }
         let scope = self.scope(peer, query);
-        let mut target = Value::Map(scope.globals.clone());
-        for part in path {
+        let mut parts = path.iter();
+        let Some(Value::String(first)) = parts.next() else {
+            return Err(Error::TypeMismatch("invalid callable path"));
+        };
+        let mut target = scope
+            .lookup(first)
+            .ok_or_else(|| Error::UnboundSymbol(first.clone()))?;
+        for part in parts {
             let (Value::String(name), Value::Map(object)) = (part, target) else {
                 return Err(Error::TypeMismatch("invalid callable path"));
             };
             target = object
                 .entries
                 .get(&Value::sym(name))
-                .cloned()
                 .ok_or_else(|| Error::UnboundSymbol(name.clone()))?;
         }
         let quote = |v| Value::list([Value::sym("quote"), v]);
-        let form =
-            Value::list(std::iter::once(quote(target)).chain(args.iter().cloned().map(quote)));
+        let form = Value::list(
+            std::iter::once(quote(target.clone())).chain(args.iter().cloned().map(quote)),
+        );
         if query {
             let read = self.interpreter.borrow().read(scope, form, false);
             let result = read.await?;
@@ -240,10 +246,12 @@ impl State {
                         }
                     }
                     Op::Eval => {
-                        let inspect = matches!(&form,Value::List(xs) if xs.front()==Some(&Value::sym("peek")));
-                        let scope = self.scope(peer, inspect);
-                        if inspect {
-                            let read = self.interpreter.borrow().read(scope, form, true);
+                        let scope = self.scope(peer, false);
+                        if preview_call(&scope, &form) {
+                            let read =
+                                self.interpreter
+                                    .borrow()
+                                    .read(self.scope(peer, true), form, true);
                             return plain(read.await?);
                         }
                         let before = scope.globals.clone();
@@ -258,13 +266,24 @@ impl State {
                                 .borrow_mut()
                                 .insert(peer, r.connection.clone());
                         }
-                        plain(force(v, inspect).await?)
+                        plain(force(v, false).await?)
                     }
                     _ => unreachable!(),
                 }
             }
         }
     }
+}
+
+// r[impl peek.observation]
+fn preview_call(scope: &Scope, form: &Value) -> bool {
+    let Value::List(forms) = form else {
+        return false;
+    };
+    let Some(Value::Symbol(name)) = forms.front() else {
+        return false;
+    };
+    matches!(scope.lookup(name), Some(Value::Native(primitive)) if primitive.name == "peek")
 }
 
 // A plain mutation from another connection using the same key must preserve its live provider route.

@@ -9,27 +9,16 @@ use proptest::{
     test_runner::{Config, TestRunner},
 };
 
-// r[verify eval.uneval]
-fn form() -> impl Strategy<Value = Value> {
-    prop_oneof![
-        any::<i16>().prop_map(|n| Value::num(n.into())),
-        "[abc]{1,8}".prop_map(Value::sym),
-        "[λxy ]{0,12}".prop_map(Value::String),
-        Just(read("{a (1 2)}").unwrap()),
-    ]
-    .prop_recursive(4, 32, 4, |inner| {
-        prop::collection::vec(inner, 0..5).prop_map(Value::list)
-    })
-}
+use clave_lang::arbitrary::plain_value;
 
 // r[verify eval.uneval]
 fn function() -> impl Strategy<Value = Value> {
     (
         any::<bool>(),
         0..5usize,
-        prop::option::of(form()),
+        prop::option::of(plain_value()),
         any::<bool>(),
-        prop::collection::vec(form(), 1..5),
+        prop::collection::vec(plain_value(), 1..5),
     )
         .prop_map(|(mac, arity, default, rest, body)| {
             let mut params: Vec<_> = (0..arity).map(|i| Value::sym(format!("p{i}"))).collect();

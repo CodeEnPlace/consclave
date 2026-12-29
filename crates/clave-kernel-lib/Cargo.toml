@@ -4,7 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-fastrand = "2"
 blake3 = "1"
 tempfile = "3"
 clave-lang = { path = "../clave-lang" }
@@ -14,4 +13,5 @@ im = "15"
 futures = "0.3"
 
 [dev-dependencies]
+clave-lang = { path = "../clave-lang", features = ["proptest"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

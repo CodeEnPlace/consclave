@@ -1,4 +1,4 @@
-use crate::{natives, snapshot, wire::message};
+use crate::{snapshot, wire::message};
 use clave_lang::{Object, Value};
 use std::{
     fs::{self, File},
@@ -40,7 +40,7 @@ impl Storage {
                 let mut saved = snapshot::load(&text)?;
                 if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
                 {
-                    for (key, native) in natives::initial().entries {
+                    for (key, native) in clave_lang::initial().entries {
                         if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "uneval" | "last" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))
                         {
                             saved.entries.entry(key).or_insert(native);
@@ -49,7 +49,7 @@ impl Storage {
                 }
                 saved
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => natives::initial(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => clave_lang::initial(),
             Err(e) => return Err(message(e)),
         };
         root.validate_admin_keys().map_err(message)?;

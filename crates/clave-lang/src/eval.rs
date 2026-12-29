@@ -97,14 +97,9 @@ pub(crate) fn expression<'a>(
             Value::List(xs) if !xs.is_empty() => {
                 let head = &xs[0];
                 let args: Vec<_> = xs.iter().skip(1).cloned().collect();
-                let callee = if let Some(syntax) = crate::forms::resolve(xs) {
-                    Value::Native(&syntax.primitive)
-                } else {
-                    let callee =
-                        force(expression(scope, head, ctx.descend()).await?, scope.inspect).await?;
-                    check_call(scope, &callee, form, ctx)?;
-                    callee
-                };
+                let callee =
+                    force(expression(scope, head, ctx.descend()).await?, scope.inspect).await?;
+                check_call(scope, &callee, form, ctx)?;
                 let mode = match &callee {
                     Value::Function { is_macro: true, .. } => Mode::Expand,
                     Value::Native(primitive) => primitive.mode,
@@ -156,7 +151,13 @@ pub(crate) async fn sequence(scope: &mut Scope, forms: &[Value], ctx: Context) -
 // r[impl query.read-only]
 // r[impl peek.dependencies]
 pub(crate) fn check_call(scope: &Scope, callee: &Value, form: &Value, ctx: Context) -> Step<()> {
-    if ctx.peeking && !crate::inspect::pure_callable(scope, callee) {
+    // Reserved control forms guard reached operations themselves, including a branch selected by an alias.
+    if matches!(callee, Value::Native(p) if p.syntax_rule().is_some()) {
+        return Ok(());
+    }
+    if ctx.peeking
+        && !crate::analysis::inspect_value(scope, callee).satisfies(crate::analysis::Property::Pure)
+    {
         return Err(Stop::Impure(Box::new(form.clone())));
     }
     if scope.inspect {
@@ -202,45 +203,6 @@ pub(crate) async fn invoke(
         }
         Value::Function { .. } => crate::function::call(scope, callee, args, ctx).await,
         _ => Err(Error::TypeMismatch("expected a callable value").into()),
-    }
-}
-
-// r[impl eval.list-traversal]
-pub(crate) async fn traverse(
-    scope: &mut Scope,
-    operation: &str,
-    target: &Value,
-    items: &Value,
-    fallback: Option<&Value>,
-    form: &Value,
-    ctx: Context,
-) -> Step<Value> {
-    let callee = expression(scope, target, ctx).await?;
-    check_call(scope, &callee, form, ctx)?;
-    let items = expression(scope, items, ctx).await?;
-    let items = if let Value::Volatile(call) = items {
-        call.read(scope.inspect).await?
-    } else {
-        items
-    };
-    let Value::List(items) = items else {
-        return Err(Error::TypeMismatch("expected a list").into());
-    };
-    let mut output = Vector::new();
-    for item in items {
-        let value = invoke(scope, callee.clone(), vec![item.clone()], form, ctx).await?;
-        if operation == "map" {
-            output.push_back(value);
-        } else if force(value, scope.inspect).await? != Value::sym("false") {
-            if fallback.is_some() {
-                return Ok(item);
-            }
-            output.push_back(item);
-        }
-    }
-    match fallback {
-        Some(form) => expression(scope, form, ctx).await,
-        None => Ok(Value::List(output)),
     }
 }
 

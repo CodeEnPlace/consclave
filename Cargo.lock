@@ -457,7 +457,6 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "clave-lang",
- "fastrand",
  "futures",
  "im",
  "iroh",
@@ -470,10 +469,12 @@ dependencies = [
 name = "clave-lang"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "futures",
  "im",
  "iroh-base",
  "ordered-float",
+ "proptest",
  "thiserror 2.0.21",
  "tokio",
 ]

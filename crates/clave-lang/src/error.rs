@@ -26,6 +26,12 @@ pub enum Error {
     AdminRegistryLocked,
     #[error("missing caller identity")]
     MissingIdentity,
+    #[error("{name} expects {expected}, got {count}")]
+    PrimitiveOperands {
+        name: &'static str,
+        expected: &'static str,
+        count: usize,
+    },
     #[error("missing key")]
     MissingKey,
     #[error("empty list")]

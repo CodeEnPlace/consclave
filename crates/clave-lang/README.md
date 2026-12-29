@@ -31,7 +31,7 @@ The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(assoc m 'b 3)
 
 ## Read the implementation
 
-Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. [Reserved forms](src/forms.rs) declare operand shapes, handlers and inspection rules. [Evaluation](src/eval.rs) dispatches calls. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Inspection](src/inspect.rs) computes effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
+Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. The [primitive registry](src/registry.rs) defines every stock handler, operand convention and effect rule. Reserved names denote their built-in callable in every position. Other symbols select the nearest local binding, then the global binding. Validation checks the selected callable’s operands. [Evaluation](src/eval.rs) dispatches calls. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Analysis](src/analysis.rs) inspects values, calls and effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
 
 ## Concurrent evaluation
 
