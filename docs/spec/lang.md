@@ -56,7 +56,7 @@ r[limits.evaluation-depth]
 With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. Embedded callers supply the stack for direct evaluation. A default-sized host thread can overflow before the debug evaluator reaches the guard.
 
 r[eval.namespace]
-A reserved operator with matching operand shape invokes its built-in definition. Otherwise a name resolves to its nearest local binding, then its global binding, including in operator position. Effect inspection uses the same reserved-operator lookup. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
+Every lookup selects a single binding by name within its scope. A reserved operator selects its built-in definition in operator position. Other names resolve to their nearest local binding, then their global binding. Operand count and shape are checked after lookup. A malformed reserved call such as `(if)` faults even when a same-named local or global callable accepts those operands. Variadic calls and partial application use the selected callable's parameter rules. Effect inspection uses the same resolution as evaluation. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
 
 r[value.boolean]
 The booleans are the self-evaluating symbols `true` and `false`. Every value except `false` selects the true branch.
