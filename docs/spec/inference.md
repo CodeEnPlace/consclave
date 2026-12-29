@@ -25,10 +25,10 @@ r[minds.stream-volatile]
 A streaming response occupies one transcript entry with a stable ID. Its external invocation publishes cumulative provisional content. Completion leaves a plain final entry. An interrupted response faults without replaying the request.
 
 r[minds.remote]
-The driver supports test, OpenAI, Anthropic and Moonshot configurations. Each provider receives the mind's prompts, conversation and tool results in its own request format.
+The driver supports test, OpenAI, Anthropic and Moonshot configurations. Provider history carries successful tool outputs as Lisp values and faults as diagnostic strings. A text-only adapter prints a successful value as Clave source, including the quotes on a string. Anthropic sends a fault as a diagnostic with its error flag. OpenAI, Moonshot and the test provider render a fault as `(error "message")`.
 
 r[minds.tool]
-When a model requests a Lisp tool call, its form runs as that mind. The transcript retains the call and its result or fault. The model receives the tool outcome on its next turn.
+When a model requests a Lisp tool call, its form runs as that mind. The transcript retains the call and a tool_result whose output is its original settled Lisp value when status is ok, or a diagnostic string when status is error. Function identity, map entry locks and nested values survive tool completion. The model receives the tool outcome on its next turn.
 
 r[minds.terminal]
 At a terminal point the inferer calls minds/on-terminal(id) under the mind’s key. A change to the read-only minds/wake value wakes an idle mind. Busy minds finish pending work first. The hook may mutate state. Its return value is ignored. A no-op leaves the mind idle.
@@ -40,7 +40,7 @@ r[minds.mailbox]
 Sending mail appends data to the recipient’s FIFO mailbox. At a terminal point the default hooks schedule a call to take the head message. Taking a message records its receipt, so recovering the result cannot consume the next message. The message body is data.
 
 r[minds.tool-recovery]
-After interruption, a claimed tool call reports an unknown outcome. A synthetic call explicitly marked retry-safe may run again to recover its result.
+After interruption, a claimed tool call with a staged result resumes from that value without invoking the tool again. Without a staged result, the outcome is unknown unless the synthetic call is explicitly marked retry-safe and can run again.
 
 r[minds.hook-authority]
 The deployment can configure the terminal hooks and mailbox operations before startup. After initialization their bindings are protected from ordinary writers. Admins can replace them. Startup preserves existing definitions.

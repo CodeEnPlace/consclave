@@ -53,8 +53,7 @@ pub enum Message<'a> {
     Call(Call<'a>),
     Result {
         call: Call<'a>,
-        status: &'a str,
-        output: std::borrow::Cow<'a, str>,
+        output: Result<&'a clave_lang::Value, &'a str>,
     },
 }
 
@@ -169,14 +168,16 @@ impl InferenceProvider for Provider {
     }
 }
 
-/// Renders a tool result as Clave source. A fault becomes `(error "message")` so the model reads
-/// the failure as data in the same language it writes.
+/// Text-only providers receive Clave source. Their fault representation remains distinct from a successful string.
 // r[impl minds.tool]
-pub(crate) fn fault_text(output: &str) -> String {
-    format!(
-        "(error {})",
-        clave_lang::print(&clave_lang::Value::String(output.to_owned()))
-    )
+pub(crate) fn result_text(output: Result<&clave_lang::Value, &str>) -> String {
+    match output {
+        Ok(value) => clave_lang::print(value),
+        Err(message) => clave_lang::print(&clave_lang::Value::list([
+            clave_lang::Value::sym("error"),
+            clave_lang::Value::String(message.into()),
+        ])),
+    }
 }
 
 // r[verify minds.provider]
@@ -205,7 +206,7 @@ mod tests {
     // r[verify minds.tool]
     #[test]
     fn a_fault_renders_as_a_quoted_clave_form() {
-        assert_eq!(fault_text("boom"), r#"(error "boom")"#);
-        assert_eq!(fault_text(r#"say "hi""#), r#"(error "say \"hi\"")"#);
+        assert_eq!(result_text(Err("boom")), r#"(error "boom")"#);
+        assert_eq!(result_text(Err(r#"say "hi""#)), r#"(error "say \"hi\"")"#);
     }
 }

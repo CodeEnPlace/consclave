@@ -3,7 +3,7 @@
 mod stream;
 use super::{
     Emit, InferenceProvider, Message, ProviderCall, ProviderReplay, Request, Response, Usage,
-    fault_text,
+    result_text,
 };
 use crate::catalog::{ModelConfig, ThinkingApi};
 use serde_json::{Value as Json, json};
@@ -119,19 +119,14 @@ impl Provider {
                         }
                     }
                 }
-                Message::Result {
-                    call,
-                    status,
-                    output,
-                } => {
-                    let content = if status == "error" {
-                        fault_text(&output)
-                    } else {
-                        output.to_string()
+                Message::Result { call, output } => {
+                    let content = match (self, output) {
+                        (Self::Anthropic, Err(diagnostic)) => diagnostic.to_owned(),
+                        _ => result_text(output),
                     };
                     match self {
                         Self::OpenAi => messages.push(json!({"type":"function_call_output","call_id":call.wire_id,"output":content})),
-                        Self::Anthropic => blocks(&mut messages,"user")?.push(json!({"type":"tool_result","tool_use_id":call.wire_id,"is_error":status=="error","content":output})),
+                        Self::Anthropic => blocks(&mut messages,"user")?.push(json!({"type":"tool_result","tool_use_id":call.wire_id,"is_error":output.is_err(),"content":content})),
                         Self::Moonshot => messages.push(json!({"role":"tool","tool_call_id":call.wire_id,"content":content})),
                     }
                 }
@@ -846,6 +841,7 @@ mod tests {
             wire_id: response.calls[0].wire_id.as_deref().unwrap(),
             source: &response.calls[0].source,
         };
+        let numeric_result = clave_lang::Value::num(42.);
         request.messages.extend([
             Message::Call(call),
             Message::Replay {
@@ -855,8 +851,7 @@ mod tests {
             },
             Message::Result {
                 call,
-                status: "ok",
-                output: "42".into(),
+                output: Ok(&numeric_result),
             },
         ]);
         let next = provider.body(&request).unwrap();
@@ -909,13 +904,13 @@ mod tests {
             source: "(mail/take \"abcdefgh\" \"bbbbbbbb\")",
             retry_safe: true,
         };
+        let message = clave_lang::read("(message \"hello\")").unwrap();
         let exchange = [
             Message::Text("assistant", "done"),
             Message::Call(call),
             Message::Result {
                 call,
-                status: "ok",
-                output: "(message \"hello\")".into(),
+                output: Ok(&message),
             },
         ];
         let mut request = request(None, None);
@@ -958,5 +953,34 @@ mod tests {
                 {"role":"tool","tool_call_id":"bbbbbbbb","content":"(message \"hello\")"},
             ])
         );
+
+        let string = clave_lang::Value::String(r#"(message "hello")"#.into());
+        for (output, text, anthropic_text) in [
+            (
+                Ok(&string),
+                r#""(message \"hello\")""#,
+                r#""(message \"hello\")""#,
+            ),
+            (
+                Err("bad\nargument"),
+                r#"(error "bad\nargument")"#,
+                "bad\nargument",
+            ),
+        ] {
+            *request.messages.last_mut().unwrap() = Message::Result { call, output };
+            let anthropic = Provider::Anthropic.body(&request).unwrap();
+            assert_eq!(
+                anthropic["messages"][1]["content"][0]["content"],
+                anthropic_text
+            );
+            assert_eq!(
+                anthropic["messages"][1]["content"][0]["is_error"],
+                output.is_err()
+            );
+            let openai = Provider::OpenAi.body(&request).unwrap();
+            assert_eq!(openai["input"][3]["output"], text);
+            let moonshot = Provider::Moonshot.body(&request).unwrap();
+            assert_eq!(moonshot["messages"][2]["content"], text);
+        }
     }
 }

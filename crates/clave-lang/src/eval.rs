@@ -214,6 +214,9 @@ pub(crate) async fn invoke(
 // r[impl volatile.demand]
 pub fn force(value: Value, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
     async move {
+        if matches!(&value, Value::List(_) | Value::Map(_)) && value.is_plain() {
+            return Ok(value);
+        }
         match value {
             Value::Volatile(call) => call.read(preview).await,
             Value::List(items) => {

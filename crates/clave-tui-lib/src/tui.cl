@@ -31,15 +31,14 @@
           (tui/transcript mind) false)))
   ; r[impl tui.hand-output]
   (let tui/tool-result (fn (source ok output)
-    ((fn (value)
-       (if (= (list (type-of (get value 'exit-code false)) (type-of (get value 'output false))) '(number string))
-         ((fn (lines)
-            (list 'final (if (= (get value 'exit-code) 0) 'green 'red)
-              (apply tui/join source (map (fn (line) (tui/join "\n" line))
-                lines))))
-          (tui/output-lines (get value 'output)))
-         (list 'final (if ok 'green 'red) (if (= output "") source (tui/join source "\n" output)))))
-     (if ok (if (tui/prefix? "{exit-code " output) (read output) {}) {}))))
+    (if ok
+      (if (if (= (type-of output) 'map)
+            (= (list (type-of (get output 'exit-code false)) (type-of (get output 'output false))) '(number string))
+            false)
+        (list 'final (if (= (get output 'exit-code) 0) 'green 'red)
+          (apply tui/join source (map (fn (line) (tui/join "\n" line)) (tui/output-lines (get output 'output)))))
+        (list 'final 'green (tui/join source "\n" (print output))))
+      (list 'final 'red (if (= output "") source (tui/join source "\n" output))))))
   ; r[impl tui.tool-renderer]
   (let tui/tool (fn (entry result)
     (if (= (type-of result) 'list)

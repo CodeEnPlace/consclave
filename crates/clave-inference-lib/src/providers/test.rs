@@ -2,7 +2,7 @@
 //! starts from, so the driver's scheduler and interruption tests depend on their exact behaviour.
 use super::{
     CLAVE, Cost, Emit, InferenceProvider, Message, ProviderCall, Request, Response, Usage,
-    fault_text,
+    result_text,
 };
 use clave_lang::Value;
 
@@ -25,12 +25,7 @@ fn test_response(messages: &[Message<'_>]) -> (Vec<String>, Option<String>) {
     let outputs: Vec<_> = messages[user + 1..]
         .iter()
         .filter_map(|m| match m {
-            Message::Result {
-                status: "ok",
-                output,
-                ..
-            } => Some(output.to_string()),
-            Message::Result { output, .. } => Some(fault_text(output)),
+            Message::Result { output, .. } => Some(result_text(*output)),
             _ => None,
         })
         .collect();
@@ -195,21 +190,25 @@ mod tests {
             request_id: "abcdefgh",
             source: "(fail)",
         };
-        let turn = request(
-            vec![
-                Message::Text("user", "(+ 1 2)"),
-                Message::Result {
-                    call,
-                    status: "error",
-                    output: "boom".into(),
-                },
-            ],
-            "tool",
-        );
-        let reply = TestProvider.infer(&turn, &mut emit).await.unwrap();
-        assert!(reply.calls.is_empty());
-        assert_eq!(reply.reason, "end_turn");
-        assert_eq!(reply.answer.as_deref(), Some(r#"(error "boom")"#));
+        let string = Value::String("(a b)".into());
+        let list = clave_lang::read("(a b)").unwrap();
+        for (output, answer) in [
+            (Ok(&list), "(a b)"),
+            (Ok(&string), r#""(a b)""#),
+            (Err("boom"), r#"(error "boom")"#),
+        ] {
+            let turn = request(
+                vec![
+                    Message::Text("user", "run"),
+                    Message::Result { call, output },
+                ],
+                "tool",
+            );
+            let reply = TestProvider.infer(&turn, &mut emit).await.unwrap();
+            assert!(reply.calls.is_empty());
+            assert_eq!(reply.reason, "end_turn");
+            assert_eq!(reply.answer.as_deref(), Some(answer));
+        }
     }
 
     // r[verify minds.stream-volatile]

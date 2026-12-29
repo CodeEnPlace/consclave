@@ -96,7 +96,7 @@ async fn recover_claimed_calls() {
     timeout(Duration::from_secs(15), async {
         while let wire::Frame::Sample(bytes) = wire::frame(&mut watch).await.unwrap() {
             let s = std::str::from_utf8(&bytes).unwrap();
-            if s.contains(r#"output "\"first\"" request_id "call001a" status ok"#)
+            if s.contains(r#"output "first" request_id "call001a" status ok"#)
                 && s.matches(" finish ").count() >= 2
             {
                 return;

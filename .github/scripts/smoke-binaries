@@ -86,7 +86,7 @@ IFS= read -r line < inference.ready
 # Registering an empty record under a random ID is what starts a mind; the inferer then announces it.
 mind=$(openssl rand -hex 4)
 [[ $mind =~ ^[a-z0-9]{8}$ ]]
-run "$bin/clave-repl" --peer "$peer" mutation "(do (let minds (assoc minds \"$mind\" {})) true)"
+run "$bin/clave-repl" --peer "$peer" mutation "(do (let minds (set minds \"$mind\" {})) true)"
 ready "$inference_pid" inference.ready 2
 IFS=' ' read -r id invocation < <(sed -n 2p inference.ready)
 [[ $id == "$mind" ]]

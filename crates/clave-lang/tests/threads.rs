@@ -88,3 +88,26 @@ fn readers_use_distinct_threads_and_keep_their_snapshot_across_publication() {
         Err(Error::ReadOnly(_))
     ));
 }
+
+// r[verify volatile.demand]
+#[tokio::test]
+async fn demanding_plain_collections_preserves_their_persistent_storage() {
+    use clave_lang::{Value, force};
+    let list = Value::list((0..256).map(|i| Value::num(i as f64)));
+    let Value::List(original) = &list else {
+        unreachable!()
+    };
+    let Value::List(ready) = force(list.clone(), false).await.unwrap() else {
+        unreachable!()
+    };
+    assert!(original.ptr_eq(&ready));
+
+    let map = clave_lang::read("{a 1}").unwrap();
+    let Value::Map(original) = &map else {
+        unreachable!()
+    };
+    let Value::Map(ready) = force(map.clone(), false).await.unwrap() else {
+        unreachable!()
+    };
+    assert!(original.entries.ptr_eq(&ready.entries));
+}

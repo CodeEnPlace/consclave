@@ -1,6 +1,6 @@
 //! Authenticated transcript reads, guarded writes and recovery.
 use crate::mind::{mutate, query, record};
-use clave_lang::{Value, print, read};
+use clave_lang::{Value, print};
 use im::Vector;
 use iroh::endpoint::Connection;
 
@@ -33,10 +33,21 @@ pub(super) struct History {
 // r[impl tui.history-replay]
 pub(super) async fn transcript(connection: &Connection, mind: &str) -> Result<History, String> {
     let record = record(mind);
+    // Host values remain in the kernel. Only their source projection can travel in provider history.
+    let projection = format!(
+        "(map (fn (entry)
+        (if (= (get entry 2) 'tool_result)
+          ((fn (output) (if (clave/is-plain output) entry
+            (list (get entry 0) (get entry 1) 'tool_result
+              `{{call_id ,(get-deep entry '(3 call_id)) request_id ,(get-deep entry '(3 request_id))
+                status ,(get-deep entry '(3 status)) output ,(uneval output)}})))
+           (get-deep entry '(3 output)))
+          entry)) {})",
+        entries(mind)
+    );
     let form = format!(
         "(list (get {record} 'forked-from false) (get {record} 'fork-tail false)
-        (get {record} 'fork-startup false) {})",
-        entries(mind)
+        (get {record} 'fork-startup false) {projection})"
     );
     let Value::List(mut fields) = query(connection, &form).await? else {
         return Err("invalid mind history".into());
@@ -162,50 +173,93 @@ pub(crate) async fn complete(
     {
         return Ok(());
     }
-    // Input arrived during inference. Keep this response with the input that started it.
-    loop {
-        let list = entries(mind);
-        let cleaned = format!("(set {list} {index} {settled})");
-        let projected = format!("(list (get (get {list} {index}) 0) {cleaned})");
-        let projected = branch.map_or_else(
-            || projected.clone(),
-            |b| on_branch(mind, b, &projected, "false"),
-        );
-        let result = query(connection, &projected).await?;
-        if result == Value::sym("false") {
-            return Ok(());
-        }
-        let Value::List(pair) = result else {
-            return Err("invalid transcript".into());
-        };
-        if pair.front() != Some(&Value::String(stream_id.to_owned())) {
-            return Ok(());
-        }
-        let Some(Value::List(snapshot)) = pair.get(1) else {
-            return Err("invalid transcript".into());
-        };
-        let mut updated = snapshot.clone();
-        let suffix = updated.split_off(index + 1);
-        for form in following {
-            let Value::List(quoted) = read(form)? else {
-                return Err("expected a quoted transcript entry".into());
-            };
-            updated.push_back(quoted.get(1).ok_or("missing transcript entry")?.clone());
-        }
-        updated.append(suffix);
-        let next = format!(
-            "(set (set {} 'transcript '{}) 'active-index false)",
-            record(mind),
-            print(&Value::List(updated))
-        );
-        let check = format!(
-            "(if (= {projected} '{}) (do (let minds (set minds \"{mind}\" {next})) true) false)",
-            print(&Value::List(pair))
-        );
-        if mutate(connection, &check).await? == Value::sym("true") {
-            return Ok(());
-        }
-    }
+    // Splice against the live root. Historical entries may have identities or locks that cannot cross the wire.
+    let list = entries(mind);
+    let id = print(&Value::String(stream_id.into()));
+    let updated = splice(&list, &id, settled, following);
+    let next = format!(
+        "(set (set {} 'transcript {updated}) 'active-index false)",
+        record(mind)
+    );
+    let form = format!(
+        "(if (= (get (get {list} {index}) 0) {id})
+        (do (let minds (set minds \"{mind}\" {next})) true) false)"
+    );
+    let form = branch.map_or_else(|| form.clone(), |b| on_branch(mind, b, &form, "false"));
+    mutate(connection, &form).await?;
+    Ok(())
+}
+
+// r[impl minds.history-authority]
+fn splice(list: &str, id: &str, settled: &str, following: &[String]) -> String {
+    let following = following.join(" ");
+    format!(
+        "(apply concat (map (fn (entry) (if (= (get entry 0) {id})
+      (list {settled} {following}) (list entry))) {list}))"
+    )
+}
+
+// r[impl minds.tool-recovery]
+pub(super) fn tool_slot(mind: &str) -> String {
+    format!("(get {} 'tool-output '())", record(mind))
+}
+
+// r[impl minds.tool]
+// r[impl minds.tool-recovery]
+pub(super) async fn stage_tool(
+    connection: &Connection,
+    mind: &str,
+    branch: &Value,
+    id: &str,
+    source: &str,
+) -> Result<bool, String> {
+    let id = print(&Value::String(id.into()));
+    let source = print(&clave_lang::read(source)?);
+    // Evaluate the argument at top level so the tool keeps its normal binding authority. The closure
+    // holds the value without forcing a live external or acquiring ownership of locked descendants.
+    let slot = format!("(list {id} ((fn (value) (fn () value)) {source}))");
+    let form = format!(
+        "(do (let minds ((fn (slot)
+        (set minds \"{mind}\" (set {} 'tool-output slot))) {slot})) true)",
+        record(mind)
+    );
+    Ok(mutate(connection, &on_branch(mind, branch, &form, "false")).await? == Value::sym("true"))
+}
+
+// r[impl minds.tool]
+// r[impl minds.tool-recovery]
+pub(super) async fn finish_tool(
+    connection: &Connection,
+    mind: &str,
+    branch: &Value,
+    anchor: (usize, &str),
+    entry: &str,
+    staged_id: Option<&str>,
+) -> Result<(), String> {
+    let (index, anchor) = anchor;
+    let anchor = print(&Value::String(anchor.into()));
+    let list = entries(mind);
+    let spliced = splice(&list, &anchor, "entry", &[entry.to_owned()]);
+    let updated = format!(
+        "(if (= {} {anchor}) (append {list} {entry}) {spliced})",
+        tail_form(mind)
+    );
+    let next = format!("(set {} 'transcript {updated})", record(mind));
+    let (ready, next) = if let Some(id) = staged_id {
+        let id = print(&Value::String(id.into()));
+        (
+            format!("(= (get {} 0 false) {id})", tool_slot(mind)),
+            format!("(set {next} 'tool-output '())"),
+        )
+    } else {
+        ("true".into(), next)
+    };
+    let form = format!(
+        "(if (= (get (get {list} {index}) 0) {anchor})
+        (if {ready} (do (let minds (set minds \"{mind}\" {next})) true) false) false)"
+    );
+    mutate(connection, &on_branch(mind, branch, &form, "false")).await?;
+    Ok(())
 }
 
 // r[impl minds.history-authority]
@@ -250,6 +304,31 @@ pub(crate) fn data_entry(id: &str, at: u128, kind: &str, data: &Value) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // r[verify minds.history-authority]
+    // r[verify minds.stream-volatile]
+    #[tokio::test(flavor = "current_thread")]
+    async fn completing_a_stream_with_newer_input_preserves_historical_identity() {
+        use clave_kernel_lib::{Kernel, wire};
+        use iroh::{Endpoint, endpoint::presets};
+        tokio::task::LocalSet::new().run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path()).await.unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            mutate(&conn, r#"(do (let original (fn () 7) minds
+                (set {} "mind0001" (set {} 'transcript
+                  (list (list "result01" 1 'tool_result (set {} 'output original))
+                        '("stream01" 2 stream {status active}) '("latest01" 3 statement {}))))) true)"#).await.unwrap();
+            complete(&conn, "mind0001", 1, "stream01", None,
+                r#"'("stream01" 2 stream {status complete})"#, &[r#"'("finish01" 4 finish {})"#.into()]).await.unwrap();
+            let form = format!("((fn (history) (list (= (get-deep history '(0 3 output)) original)
+                (map (fn (entry) (get entry 0)) history))) {})", entries("mind0001"));
+            assert_eq!(query(&conn, &form).await.unwrap(),
+                clave_lang::read(r#"(true ("result01" "stream01" "finish01" "latest01"))"#).unwrap());
+            kernel.shutdown().await.unwrap();
+        }).await;
+    }
 
     // r[verify minds.history-authority]
     fn mind() -> String {

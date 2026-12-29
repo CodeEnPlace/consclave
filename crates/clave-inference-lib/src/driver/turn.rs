@@ -85,6 +85,17 @@ impl<'a> Entry<'a> {
         })
     }
 
+    // r[impl minds.tool]
+    fn result(&self, call: Call<'a>) -> Option<Message<'a>> {
+        let value = self.field("output")?;
+        let output = match symbol(self.field("status")?)? {
+            "ok" => Ok(value),
+            "error" => Err(text(value)?),
+            _ => return None,
+        };
+        Some(Message::Result { call, output })
+    }
+
     // r[impl minds.scheduler]
     pub fn field(&self, name: &str) -> Option<&'a Value> {
         self.data.get(&Value::sym(name))
@@ -271,15 +282,7 @@ impl<'a> Turn<'a> {
                     {
                         return None;
                     }
-                    let status = symbol(entry.field("status")?)?;
-                    if !matches!(status, "ok" | "error") {
-                        return None;
-                    }
-                    turn.messages.push(Message::Result {
-                        call,
-                        status,
-                        output: text(entry.field("output")?)?.into(),
-                    });
+                    turn.messages.push(entry.result(call)?);
                     if turn.calls.is_empty() {
                         handed_off = false;
                     }
@@ -407,11 +410,7 @@ impl<'a> Turn<'a> {
                 }
                 "tool_result" => {
                     if let Some(call) = calls.remove(text(entry.field("call_id")?)?) {
-                        turn.messages.push(Message::Result {
-                            call,
-                            status: symbol(entry.field("status")?)?,
-                            output: text(entry.field("output")?)?.into(),
-                        });
+                        turn.messages.push(entry.result(call)?);
                     }
                 }
                 _ => (),
@@ -477,9 +476,11 @@ mod tests {
         let cut = Turn::from_history(&history).unwrap();
         assert!(cut.calls.is_empty() && cut.halted && !cut.needs_inference());
         assert!(!cut.messages.iter().any(|m| matches!(m, Message::Call(_))));
-        history
-            .entries
-            .push_back(result("bbbbbbbb", "bbbbbbbb", "original result"));
+        history.entries.push_back(result(
+            "bbbbbbbb",
+            "bbbbbbbb",
+            Value::list([Value::sym("original"), Value::sym("result")]),
+        ));
         history.tail = string("cccccccc");
         history.entries.push_back(entry(
             "dddddddd",
@@ -490,7 +491,7 @@ mod tests {
         assert!(resumed.calls.is_empty() && resumed.needs_inference());
         assert!(
             resumed.messages.iter().any(
-                |m| matches!(m, Message::Result { output, .. } if output == "original result")
+                |m| matches!(m, Message::Result { output: Ok(value), .. } if **value == Value::list([Value::sym("original"), Value::sym("result")]))
             )
         );
     }
@@ -528,7 +529,7 @@ mod tests {
     }
 
     // r[verify minds.synthetic-tool]
-    fn result(call: &str, request: &str, output: &str) -> Value {
+    fn result(call: &str, request: &str, output: Value) -> Value {
         entry(
             "cccccccc",
             "tool_result",
@@ -536,9 +537,58 @@ mod tests {
                 ("call_id", string(call)),
                 ("request_id", string(request)),
                 ("status", Value::sym("ok")),
-                ("output", string(output)),
+                ("output", output),
             ]),
         )
+    }
+
+    // r[verify minds.tool]
+    // r[verify tui.history-replay]
+    #[test]
+    fn current_and_forked_histories_accept_only_string_faults() {
+        use super::super::state::History;
+        let mut prefix = idle();
+        let startup = prefix[0].clone();
+        prefix.push(synthetic(
+            "bbbbbbbb",
+            "running",
+            [
+                ("retry-safe", Value::sym("true")),
+                ("attempt", Value::num(1.)),
+            ],
+        ));
+        for output in [string("boom"), Value::num(3.)] {
+            let mut entries: Vector<_> = prefix.clone().into();
+            entries.push_back(entry(
+                "cccccccc",
+                "tool_result",
+                map([
+                    ("call_id", string("bbbbbbbb")),
+                    ("request_id", string("bbbbbbbb")),
+                    ("status", Value::sym("error")),
+                    ("output", output.clone()),
+                ]),
+            ));
+            let history = History {
+                entries,
+                branch: string("branch01"),
+                tail: string("cccccccc"),
+                startup: startup.clone(),
+            };
+            for turn in [Turn::read(&history.entries), Turn::from_history(&history)] {
+                if matches!(output, Value::String(_)) {
+                    assert!(matches!(
+                        turn.unwrap().messages.last(),
+                        Some(Message::Result {
+                            output: Err("boom"),
+                            ..
+                        })
+                    ));
+                } else {
+                    assert!(turn.is_none());
+                }
+            }
+        }
     }
 
     // r[verify tui.sidebar-metadata]
@@ -560,7 +610,7 @@ mod tests {
         let pending = Turn::read(&transcript).unwrap();
         assert_eq!(pending.calls.len(), 1);
         assert_eq!(pending.messages.len(), idle.messages.len() + 1);
-        entries.push(result("bbbbbbbb", "bbbbbbbb", "output"));
+        entries.push(result("bbbbbbbb", "bbbbbbbb", string("output")));
         let transcript = entries.into();
         let resolved = Turn::read(&transcript).unwrap();
         assert!(resolved.needs_inference());
@@ -594,7 +644,11 @@ mod tests {
         assert!(!turn.needs_inference());
         assert_eq!(turn.messages.last(), Some(&Message::Call(call)));
 
-        entries.push(result("bbbbbbbb", "bbbbbbbb", "(message \"hello\")"));
+        entries.push(result(
+            "bbbbbbbb",
+            "bbbbbbbb",
+            clave_lang::read("(message \"hello\")").unwrap(),
+        ));
         let transcript: Vector<Value> = entries.into();
         let turn = Turn::read(&transcript).expect("a completed terminal call is readable");
         assert!(turn.calls.is_empty());
@@ -605,8 +659,7 @@ mod tests {
                 Message::Call(call),
                 Message::Result {
                     call,
-                    status: "ok",
-                    output: "(message \"hello\")".into(),
+                    output: Ok(&clave_lang::read("(message \"hello\")").unwrap()),
                 },
             ]
         );
@@ -826,7 +879,7 @@ mod tests {
                 ]),
             ),
             halt("ffffffff"),
-            result("bbbbbbbb", "dddddddd", "3"),
+            result("bbbbbbbb", "dddddddd", Value::num(3.)),
         ]
         .into();
         let turn = Turn::read(&transcript).expect("a result landing after a halt is readable");
@@ -837,7 +890,7 @@ mod tests {
         );
         assert!(matches!(
             turn.messages.last(),
-            Some(Message::Result { output, .. }) if output == "3"
+            Some(Message::Result { output: Ok(value), .. }) if **value == Value::num(3.)
         ));
     }
 

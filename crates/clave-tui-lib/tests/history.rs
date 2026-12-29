@@ -18,7 +18,7 @@ const SEED: &str = r#"(do (let minds (set minds "aaaaaaaa" (set (set {} 'label "
   ("e2" 2 statement {role user text "add two numbers"})
   ("e3" 3 statement {role assistant text "calling out" request_id "r1"})
   ("e4" 4 tool_call {tool "clave" status running source "(+ 1 2)" request_id "r1"})
-  ("e5" 5 tool_result {call_id "e4" request_id "r1" status ok output "3"})
+  ("e5" 5 tool_result {call_id "e4" request_id "r1" status ok output 3})
   ("e6" 6 statement {role assistant text "three" request_id "r1"})
 )))) 'ok)"#;
 
@@ -50,11 +50,13 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             lisp::install(&conn).await.unwrap();
             wire::once(&conn, Op::Eval, SEED.as_bytes()).await.unwrap();
-            let before = text(
-                wire::once(&conn, Op::Query, br#"(get (get minds "aaaaaaaa") 'transcript)"#)
-                    .await
-                    .unwrap(),
-            );
+            wire::once(
+                &conn, Op::Eval,
+                br#"(do (let payload {answer 42}) (lock payload answer)
+                    (let original (fn () 42) minds (set-deep minds '("aaaaaaaa" transcript 4 3 output) (list original payload))) true)"#,
+            ).await.unwrap();
+            wire::once(&conn, Op::Eval, br#"(do (let before-edit (get-deep minds '("aaaaaaaa" transcript))) true)"#)
+                .await.unwrap();
 
             // The editor opens the stored text, not the rendered row.
             assert_eq!(
@@ -142,13 +144,20 @@ async fn an_edit_keeps_later_events_and_the_backup_holds_the_previous_transcript
                 print(&Value::String(backup.to_string()))
             );
             let saved = format!(r#"(get (get (get minds "aaaaaaaa") 'archive) "{backup}")"#);
+            for record in [r#"(get minds "aaaaaaaa")"#, &saved] {
+                let output = format!("(get-deep {record} '(transcript 4 3 output))");
+                assert_eq!(
+                    wire::once(&conn, Op::Query, format!("(= {output} (list original payload))").as_bytes()).await.unwrap(),
+                    b"true"
+                );
+            }
             assert_eq!(
                 text(
-                    wire::once(&conn, Op::Query, format!("(get {saved} 'transcript)").as_bytes())
+                    wire::once(&conn, Op::Query, format!("(= before-edit (get {saved} 'transcript))").as_bytes())
                         .await
                         .unwrap()
                 ),
-                before
+                "true"
             );
             assert_eq!(
                 text(

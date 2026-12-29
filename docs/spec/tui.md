@@ -16,7 +16,7 @@ r[tui.messages]
 An open conversation watches the IDs in the selected transcript directly, in order. A settled entry keeps its presentation for that ID. Publishing an edited version requires a fresh ID. Removing an ID removes its row. One empty line separates visible entries.
 
 r[tui.tool-renderer]
-(tui/render-event mind id) returns false, 'null or '() to hide an event and its spacer, or (live|final color "text" format) to show it. Format defaults to plain. The stock renderer uses markdown for user and assistant prose, including answer-only streams.
+(tui/render-event mind id) returns false, 'null or '() to hide an event and its spacer, or (live|final color "text" format) to show it. Format defaults to plain. The stock renderer uses markdown for user and assistant prose, including answer-only streams. A pending tool call shows its source until its result arrives. A successful generic result shows the Lisp printer’s representation of its value. A fault shows its diagnostic text.
 
 r[tui.event-cache]
 A visible entry is watched until its first final rendering. Redrawing, reordering, scrolling and switching chats reuse the settled rendering for the same mind and event ID. Live samples update the existing row.
@@ -73,4 +73,4 @@ r[tui.inference-events]
 Thinking text and its bar use ANSI palette index 7. Thinking is labeled separately from the answer. A model change shows the configured provider, model and thinking level in transcript order.
 
 r[tui.hand-output]
-A finished shell call shows its source and decoded output. Its bar is green for exit code zero and red otherwise. Up to five output lines appear in full. Longer output shows the first two lines, a literal `...` line, and the final two lines.
+A successful tool result containing a map with numeric exit-code and string output shows its source and the output lines. Its bar is green for exit code zero and red otherwise. Up to five output lines appear in full. Longer output shows the first two lines, a literal `...` line, and the final two lines.

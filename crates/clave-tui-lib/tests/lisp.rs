@@ -14,7 +14,7 @@ const TRANSCRIPT: &str = r#"(do (let minds (set minds "aaaaaaaa" (set (set {} 'l
   ("entry002" 2 statement {role user text "add two numbers"})
   ("entry003" 3 thinking {text "arithmetic"})
   ("entry004" 4 statement {role assistant text "calling out"})
-  ("entry005" 5 tool_call {tool "clave" status queued source "(+ 1 2)" request_id "request01"})
+  ("entry005" 5 tool_call {tool "clave" status queued source "(shell cmd)" request_id "request01"})
   ("entry007" 7 usage {input_tokens 10 request_id "request01"})
   ("entry008" 8 stream {request_id "request01" status complete parts {}})
   ("config01" 8 model_change {model (anthropic claude-sonnet-4-6 high)})
@@ -168,7 +168,7 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
                 ("entry003", r#"(final ansi7 "Thinking: arithmetic")"#),
                 ("config01", r#"(final yellow "Model: (anthropic claude-sonnet-4-6 high)")"#),
                 ("entry004", r#"(final blue "calling out" markdown)"#),
-                ("entry005", r#"(live yellow "(+ 1 2)")"#),
+                ("entry005", r#"(live yellow "(shell cmd)")"#),
                 ("entry008", r#"(final blue "")"#),
                 ("entry009", r#"(final red "provider_error: connection reset")"#),
             ] {
@@ -190,12 +190,12 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
             let Frame::Sample(live) = wire::frame(&mut watch).await.unwrap() else {
                 panic!("expected the queued call")
             };
-            assert_eq!(live, br#"(live yellow "(+ 1 2)")"#);
-            wire::once(&conn, Op::Eval, br#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
+            assert_eq!(live, br#"(live yellow "(shell cmd)")"#);
+            wire::once(&conn, Op::Eval, br#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output {exit-code 7 output "command failed"}}))))) 'ok)"#).await.unwrap();
             let Frame::Sample(settled) = wire::frame(&mut watch).await.unwrap() else {
                 panic!("expected the completed call")
             };
-            assert_eq!(settled, b"(final green \"(+ 1 2)\\n3\")");
+            assert_eq!(settled, br#"(final red "(shell cmd)\ncommand failed")"#);
             // An unknown event is an explicit fault, not an empty row.
             assert!(
                 wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"absent01\")")
@@ -224,11 +224,27 @@ async fn shell_results_use_exit_status_and_preview_decoded_lines() {
             (0, "one\n\n3\n4\n\n六", "green", "ls\none\n\n...\n\n六"),
         ] {
             let string = |text: &str| clave_lang::print(&clave_lang::Value::String(text.into()));
-            let result = string(&format!("{{exit-code {code} output {}}}", string(output)));
+            let result = format!("{{exit-code {code} output {}}}", string(output));
             let fixture = format!(r#"(do (let minds {{"aaaaaaaa" {{transcript (("call" 0 tool_call {{source "ls"}}) ("result" 1 tool_result {{call_id "call" status ok output {result}}}))}}}}) true)"#);
             wire::once(&conn, Op::Eval, fixture.as_bytes()).await.unwrap();
             let row = wire::once(&conn, Op::Query, br#"(tui/render-event "aaaaaaaa" "call")"#).await.unwrap();
             assert_eq!(String::from_utf8(row).unwrap(), format!("(final {color} {})", string(expected)));
+        }
+        for (status, value, color, display) in [
+            ("ok", "3", "green", "3"),
+            ("ok", r#""3""#, "green", r#""3""#),
+            ("ok", r#""""#, "green", r#""""#),
+            ("ok", r#""{exit-code broken""#, "green", r#""{exit-code broken""#),
+            ("ok", r#""{exit-code 7 output x}""#, "green", r#""{exit-code 7 output x}""#),
+            ("ok", r#"{exit-code 1 output 0}"#, "green", "{exit-code 1 output 0}"),
+            ("ok", "(a b)", "green", "(a b)"),
+            ("error", r#""{exit-code broken""#, "red", "{exit-code broken"),
+        ] {
+            let fixture = format!(r#"(let minds {{"aaaaaaaa" {{transcript (("call" 0 tool_call {{source "ls"}}) ("result" 1 tool_result {{call_id "call" status {status} output {value}}}))}}}})"#);
+            wire::once(&conn, Op::Eval, fixture.as_bytes()).await.unwrap();
+            let row = wire::once(&conn, Op::Query, br#"(tui/render-event "aaaaaaaa" "call")"#).await.unwrap();
+            let text = clave_lang::print(&clave_lang::Value::String(format!("ls\n{display}")));
+            assert_eq!(String::from_utf8(row).unwrap(), format!("(final {color} {text})"));
         }
         kernel.shutdown().await.unwrap();
     }).await;

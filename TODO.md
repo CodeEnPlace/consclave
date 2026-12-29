@@ -7,35 +7,36 @@
    - [x] Remove `first` and `last`; use `get` at 0 and -1. Default missing keys and indexes to `()`. Add native `len` for maps and lists.
    - [x] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.
    - [x] Move `filter` and short-circuiting `find` into Lisp. Verify long lists, effects, evaluation order and lazy fallback.
-2. [ ] Keep `read` as the native Lisp parser.
-3. [ ] Store each successful Lisp tool result as its original value in the inference transcript.
-4. [ ] Render transcript values directly in the TUI.
-5. [ ] Print tool results at the provider API boundary when text is required.
-6. [ ] Design a general result-size limit before transcript insertion.
+2. [x] Correct inferer tool handling.
+   - [x] Keep `read` as the native Lisp parser.
+   - [x] Store each successful Lisp tool result as its original value in the inference transcript.
+   - [x] Render transcript values directly in the TUI.
+   - [x] Print tool results at the provider API boundary when text is required.
+3. [ ] Design a general result-size limit before transcript insertion.
    - [ ] Test a call returning `minds` with several full transcripts.
    - [ ] Explore a printed-byte budget and subtree lookups such as `(get-deep minds '(ID index))`.
    - [ ] Recover original values after root changes and handle computed values without paths.
    - [ ] Distinguish generated lookups from identical literal lists.
-7. [ ] Define functions as Lisp source plus lexical captures.
+4. [ ] Define functions as Lisp source plus lexical captures.
    - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
-8. [ ] Choose a performance escape hatch.
+5. [ ] Choose a performance escape hatch.
    - [ ] Profile numeric and string workloads. Accelerate stock Lisp functions only while their definitions match. Compare externals with pure user-supplied WASM identified by blob and export.
    - [ ] For WASM, settle the value ABI, determinism, imports, fuel, memory limits and traps.
-9. [ ] Standardize wire envelopes across clients and externals.
+6. [ ] Standardize wire envelopes across clients and externals.
    - [ ] Distinguish samples, final values and faults immediately. Decide whose identity reaches a remote callee.
-10. [ ] Define the portable snapshot as data.
+7. [ ] Define the portable snapshot as data.
    - [ ] Replace snapshot-only forms such as `ref`, or justify each. Restore captures, sharing, locks and interrupted calls without executing Lisp.
-11. [ ] Choose durable storage independently of the in-memory root.
+8. [ ] Choose durable storage independently of the in-memory root.
    - [ ] Compare full checkpoints, an append-only log with checkpoints, and SQLite transactions. Define crash boundaries and recover without replaying external effects.
-12. [ ] Set runtime invariants. Until freeze, target the current kernel only. Add deployment migrations only on explicit request.
+9. [ ] Set runtime invariants. Until freeze, target the current kernel only. Add deployment migrations only on explicit request.
    - [ ] Keep cheap root copies for [isolated reads](crates/clave-lang/tests/threads.rs#L52) and tentative writes. Reject stale writes. Pending aliases share live samples.
-13. [ ] Freeze the agreed kernel as the reference model.
+10. [ ] Freeze the agreed kernel as the reference model.
    - [ ] Differential state-machine PBT against the optimized kernel. Generate calls, conflicts, samples and restarts. Compare observable results, state and effects.
-14. [ ] Extend model tests and optimize the kernel.
+11. [ ] Extend model tests and optimize the kernel.
    - [ ] Make model reader/writer stack bytes and evaluation depth configurable for larger PBT cases.
    - [ ] Fast-path list and map equality in the optimized kernel.
    - [ ] Reuse `im::Vector::ptr_eq` and `im::OrdMap::ptr_eq`. Maps require shared entries and owners. Otherwise retain structural comparison.
    - [ ] PBT against model equality and ordering with shared, separately allocated, edited and differently locked values.
-15. [ ] Spawn minds through an external mutation served by the inference process.
+12. [ ] Spawn minds through an external mutation served by the inference process.
    - [ ] Accept the child's initial provider, model and thinking level. Before creation, verify the tuple is at or below the requesting mind's effective configuration using the catalog order.
-   - [ ] Identify the requesting mind by its authenticated iroh public key. Extend the external invocation envelope from step 9 to carry the kernel-verified caller key if needed.
+   - [ ] Identify the requesting mind by its authenticated iroh public key. Extend the external invocation envelope from step 6 to carry the kernel-verified caller key if needed.

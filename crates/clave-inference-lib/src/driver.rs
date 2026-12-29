@@ -190,16 +190,36 @@ async fn run_tool(
         .ok_or("missing queued tool call")?;
     // r[impl minds.tool-recovery]
     // r[impl minds.halt]
-    let (status, output) = if let Some(detail) = turn::blocked(&call, turn.halted) {
-        ("error", detail.to_owned())
-    } else {
-        if !call.started && !state::claim_tool(connection, mind, index, call.id, history).await? {
-            return Ok(true);
+    let slot = state::tool_slot(mind);
+    let mut staged = call.started
+        && mind::query(connection, &format!("(get {slot} 0 false)")).await? == string(call.id);
+    let mut fault = None;
+    if !staged {
+        if let Some(reason) = turn::blocked(&call, turn.halted) {
+            fault = Some(reason.to_owned());
+        } else {
+            if !call.started
+                && !state::claim_tool(connection, mind, index, call.id, history).await?
+            {
+                return Ok(true);
+            }
+            match state::stage_tool(connection, mind, &history.branch, call.id, call.source).await {
+                Ok(false) => return Ok(true),
+                Ok(true) => staged = true,
+                Err(reason) => fault = Some(reason),
+            }
         }
-        match mind::mutate(connection, call.source).await {
-            Ok(value) => ("ok", print(&value)),
-            Err(fault) => ("error", fault),
+    }
+    let output = format!("((get {slot} 1))");
+    if staged {
+        // A mutation-mode demand waits for the terminal sample. This form writes no bindings, so concurrent input can commit.
+        if let Err(reason) = mind::mutate(connection, &format!("(if {output} true true)")).await {
+            fault = Some(reason);
         }
+    }
+    let (status, output) = match fault {
+        Some(reason) => ("error", print(&Value::String(reason))),
+        None => ("ok", format!("(eval (list 'quote {output}))")),
     };
     let entry = data_entry(
         &turn.fresh_id(),
@@ -210,24 +230,22 @@ async fn run_tool(
                 ("call_id", string(call.id)),
                 ("request_id", string(call.request_id)),
                 ("status", Value::sym(status)),
-                ("output", Value::String(output)),
             ])
             .into(),
         ),
     );
+    let entry = format!("(set-deep {entry} '(3 output) {output})");
     let index = turn.consumed - 1;
-    let anchor = &entries[index];
-    let id = turn::Entry::read(anchor)
+    let anchor = turn::Entry::read(&entries[index])
         .ok_or("missing tool result anchor")?
         .id;
-    state::complete(
+    state::finish_tool(
         connection,
         mind,
-        index,
-        id,
-        Some(&history.branch),
-        &format!("'{}", print(anchor)),
-        &[entry],
+        &history.branch,
+        (index, anchor),
+        &entry,
+        staged.then_some(call.id),
     )
     .await?;
     Ok(true)

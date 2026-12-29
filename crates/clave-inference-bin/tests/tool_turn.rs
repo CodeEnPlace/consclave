@@ -72,6 +72,9 @@ async fn initial_prompt_runs_lisp_as_the_mind_and_returns_the_answer_to_the_mode
             }
             panic!("transcript subscription closed");
         }).await.expect("model did not answer with the tool result");
+        let output = format!("(get-deep (find (fn (entry) (= (get entry 2) 'tool_result)) {form} false) '(3 output))");
+        assert_eq!(wire::once(&conn, Op::Query, format!("(type-of {output})").as_bytes()).await.unwrap(), b"number");
+
         // r[verify minds.model-history]
         let configure = format!(r#"(do (let minds (set minds "{id}" (set {record} 'model '(test echo low)))) true)"#);
         wire::once(&conn, Op::Eval, configure.as_bytes()).await.unwrap();
@@ -256,4 +259,84 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
         again.kill().await.unwrap();
         kernel.shutdown().await.unwrap();
     }).await;
+}
+
+// r[verify minds.tool]
+// r[verify minds.tool-recovery]
+// r[verify minds.history-authority]
+#[tokio::test(flavor = "current_thread")]
+async fn recovered_hand_results_settle_once_and_callable_results_keep_their_identity() {
+    LocalSet::new().run_until(timeout(Duration::from_secs(35), async {
+        let state = tempfile::tempdir().unwrap();
+        let keys = tempfile::tempdir().unwrap();
+        let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), state.path()).await.unwrap();
+        let addr = kernel.addr();
+        let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
+        let hand = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&hand, addr).await.unwrap();
+        let prompt = clave_lang::print(&clave_lang::Value::String(r#"(calls "(shell 1)" "(shell 2)" "(do (let ident (fn (x) x)) (list ident protected))")"#.into()));
+        let setup = format!(r#"(do (let clave/admin-keys '("{}") minds/default-model '(test tool none)
+            shell (clave/external-mutation "{}" '("run")) protected {{item 3}}
+            minds/AGENTS.md (fn (id) {prompt}) minds {{"mind000a" {{}}}})
+            (lock protected item) true)"#, hand.id(), hand.id());
+        wire::once(&conn, Op::Eval, setup.as_bytes()).await.unwrap();
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_clave-inference"));
+        cmd.args(["--peer", &peer, "--state"]).arg(keys.path()).kill_on_drop(true).stdout(Stdio::null());
+        let mut first = cmd.spawn().unwrap();
+        let (mut reply, mut request) = timeout(Duration::from_secs(8), conn.accept_bi())
+            .await.expect("first shell request").unwrap();
+        let mut mode = [0];
+        request.read_exact(&mut mode).await.unwrap();
+        assert_eq!(BufReader::new(request).lines().next_line().await.unwrap().unwrap(), r#"(("run") (1))"#);
+        reply.write_all(b"(volatile {output \"working\" exit-code ()})\n").await.unwrap();
+
+        let record = r#"(get minds "mind000a")"#;
+        let transcript = format!("(get {record} 'transcript)");
+        let staged = format!("(len (get {record} 'tool-output '()))");
+        let mut watch = wire::request(&conn, Op::Watch, staged.as_bytes()).await.unwrap();
+        loop {
+            match timeout(Duration::from_secs(8), wire::frame(&mut watch)).await.expect("tool output was not staged").unwrap() {
+                wire::Frame::Sample(bytes) if bytes == b"2" => break,
+                wire::Frame::Sample(_) => (),
+                wire::Frame::Done(_) => panic!("staging watch closed"),
+            }
+        }
+        let preview = format!("(get (peek ((get (get {record} 'tool-output) 1))) 'output)");
+        assert_eq!(wire::once(&conn, Op::Query, preview.as_bytes()).await.unwrap(), br#""working""#);
+        first.kill().await.unwrap();
+        let marker = format!(r#"(do (let minds (set minds "mind000a" (set {record} 'transcript
+            (append {transcript} '("side0001" 1 sidebar {{}}))))) true)"#);
+        wire::once(&conn, Op::Eval, marker.as_bytes()).await.unwrap();
+        let mut restarted = cmd.spawn().unwrap();
+        reply.write_all(b"(final {output \"done\" exit-code 0})\n").await.unwrap();
+        reply.finish().unwrap();
+        let (mut second, mut request) = timeout(Duration::from_secs(10), conn.accept_bi())
+            .await.expect("second shell request after recovery").unwrap();
+        request.read_exact(&mut mode).await.unwrap();
+        assert_eq!(BufReader::new(request).lines().next_line().await.unwrap().unwrap(), r#"(("run") (2))"#);
+        second.write_all(b"(error \"hand fault\")\n").await.unwrap();
+        second.finish().unwrap();
+
+        let results = format!("(filter (fn (e) (= (get e 2) 'tool_result)) {transcript})");
+        let finished = format!("(if (= (len {results}) 3) (= (get-deep {transcript} '(-1 3 reason)) 'end_turn) false)");
+        let mut ready = wire::request(&conn, Op::Watch, finished.as_bytes()).await.unwrap();
+        loop {
+            match timeout(Duration::from_secs(8), wire::frame(&mut ready)).await.expect("provider replay stalled").unwrap() {
+                wire::Frame::Sample(v) if v == b"true" => break,
+                wire::Frame::Sample(_) => (),
+                wire::Frame::Done(_) => panic!("watch ended before provider replay"),
+            }
+        }
+        let check = format!("(list {staged} (get-deep {results} '(0 3 output)) (type-of (get-deep {results} '(0 3 output)))
+            (get-deep {results} '(1 3 status)) (get-deep {results} '(1 3 output))
+            (= ident (get-deep {results} '(2 3 output 0))) (get-deep {results} '(2 3 output 1 item)))");
+        assert_eq!(wire::once(&conn, Op::Query, check.as_bytes()).await.unwrap(),
+            br#"(0 {exit-code 0 output "done"} map error "hand fault" true 3)"#);
+        let outsider = Endpoint::bind(presets::N0).await.unwrap();
+        let connection = wire::connect(&outsider, kernel.addr()).await.unwrap();
+        let denied = format!("(set-deep (get-deep {results} '(2 3 output)) '(1 item) 4)");
+        assert!(wire::once(&connection, Op::Query, denied.as_bytes()).await.unwrap_err().contains("locked"));
+        restarted.kill().await.unwrap();
+        kernel.shutdown().await.unwrap();
+    })).await.unwrap();
 }
