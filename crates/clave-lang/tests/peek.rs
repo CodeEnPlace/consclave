@@ -11,12 +11,12 @@ fn peek_returns_the_reached_impure_call_with_original_operands() {
     .unwrap();
     for (source, expected) in [
         ("(peek (if false (f missing) 7))", "7"),
-        ("(peek (begin (f missing) unreachable))", "(f missing)"),
+        ("(peek (do (f missing) unreachable))", "(f missing)"),
         ("(peek (apply f missing))", "(apply f missing)"),
         ("(peek (let y missing))", "(let y missing)"),
         ("(peek (lock missing key))", "(lock missing key)"),
-        ("(peek (begin (peek (f missing)) 8))", "8"),
-        ("(begin (peek (let y missing)) 9)", "9"),
+        ("(peek (do (peek (f missing)) 8))", "8"),
+        ("(do (peek (let y missing)) 9)", "9"),
     ] {
         let (_, v) = block_on(evaluate(scope.clone(), &read(source).unwrap())).unwrap();
         assert_eq!(v, read(expected).unwrap(), "{source}");
@@ -42,10 +42,7 @@ fn unary_peek_is_pure_even_when_its_operand_is_impure() {
         ("(peek (wrapper))", "(let x missing)"),
         ("(clave/is-pure (peek))", "false"),
         ("(clave/is-unwindable (peek 1 2))", "false"),
-        (
-            "(begin (let peek (fn () 1)) (clave/is-pure (peek)))",
-            "false",
-        ),
+        ("(do (let peek (fn () 1)) (clave/is-pure (peek)))", "false"),
     ] {
         let (_, v) = block_on(evaluate(scope.clone(), &read(source).unwrap())).unwrap();
         assert_eq!(v, read(expected).unwrap(), "{source}");

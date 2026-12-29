@@ -39,7 +39,7 @@ macro_rules! stock {
 // r[impl kernel.initial]
 // r[impl eval.namespace]
 stock! {
-    "begin" => Raw, Reserved(Rule::Sequence), AtLeast(0), begin;
+    "do" => Raw, Reserved(Rule::Sequence), AtLeast(0), sequence_forms;
     "lock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(true);
     "unlock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(false);
     "clave/locked-by" => Raw, Reserved(Rule::Literal), AtLeast(1), owner;
@@ -50,7 +50,6 @@ stock! {
     "macro" => Raw, Reserved(Rule::Literal), AtLeast(2) => parameters, lambda(true);
     "let" => Raw, Reserved(Rule::Bind), MultipleOf(NonZeroUsize::new(2).unwrap()) => binding_names, bindings;
     "if" => Raw, Reserved(Rule::Sequence), Exact(3), conditional;
-    "do" => Raw, Reserved(Rule::Local), AtLeast(0), local;
     "peek" => Raw, Reserved(Rule::Literal), Exact(1), peek;
     "map" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Map);
     "filter" => Raw, Reserved(Rule::Traversal), Exact(2), traversal(Traversal::Filter);
@@ -116,8 +115,8 @@ pub fn initial() -> Object {
         .into()
 }
 
-// r[impl form.begin]
-async fn begin(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+// r[impl form.do]
+async fn sequence_forms(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
     sequence(call.scope, &args, call.ctx).await
 }
 
@@ -226,15 +225,6 @@ async fn conditional(mut call: Call<'_>, args: Vec<Value>) -> Step<Value> {
         &args[1]
     })
     .await
-}
-
-// r[impl form.do]
-async fn local(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
-    let mut scope = call.scope.clone();
-    scope.local_frame = true;
-    let result = sequence(&mut scope, &args, call.ctx).await?;
-    call.scope.globals = scope.globals;
-    Ok(result)
 }
 
 // r[impl peek.dependencies]

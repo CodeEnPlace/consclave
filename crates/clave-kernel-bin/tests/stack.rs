@@ -26,7 +26,7 @@ async fn serving_kernel_returns_nesting_faults_and_accepts_the_next_request() {
         let peer = wire::address(&lines.next_line().await.unwrap().unwrap()).unwrap();
         let endpoint = bind_endpoint(None).await.unwrap();
         let conn = wire::connect(&endpoint, peer).await.unwrap();
-        let nested = format!("{}1{}", "(begin ".repeat(128), ")".repeat(128));
+        let nested = format!("{}1{}", "(do ".repeat(128), ")".repeat(128));
         for op in [Op::Query, Op::Eval] {
             assert_eq!(
                 wire::once(&conn, op, nested.as_bytes()).await.unwrap_err(),

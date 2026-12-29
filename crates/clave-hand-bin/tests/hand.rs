@@ -176,7 +176,7 @@ async fn commands_stream_cumulative_output_and_report_exit_status() {
             wire::once(
                 &conn,
                 Op::Eval,
-                format!("(begin (let waiting ({name} 'bash '(3 \"cat gate\"))) true)").as_bytes(),
+                format!("(do (let waiting ({name} 'bash '(3 \"cat gate\"))) true)").as_bytes(),
             )
             .await
             .unwrap();
@@ -306,7 +306,7 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
         .unwrap();
 
         let command = "cat payload; echo ignored >&2; touch started; while [ ! -e release ]; do sleep 0.05; done";
-        let form = format!("(begin (let job ({name} 'bash-blob '(15 \"{command}\"))) true)");
+        let form = format!("(do (let job ({name} 'bash-blob '(15 \"{command}\"))) true)");
         wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap();
         let mut peek = wire::request(&conn, Op::Query, b"(peek job)")
             .await

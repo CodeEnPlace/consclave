@@ -98,9 +98,8 @@ async fn publish(
     route: &str,
 ) -> Result<String, String> {
     let binding = format!("minds/{id}/invocation");
-    let registration = format!(
-        "(begin (let {binding} (clave/external-mutation \"{mind_key}\" '(\"{route}\"))) 'ok)"
-    );
+    let registration =
+        format!("(do (let {binding} (clave/external-mutation \"{mind_key}\" '(\"{route}\"))) 'ok)");
     let ack = wire::once(connection, wire::Op::Eval, registration.as_bytes()).await?;
     if ack != b"ok" {
         return Err("unexpected mind registration reply".into());

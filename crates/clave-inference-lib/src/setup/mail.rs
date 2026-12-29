@@ -10,7 +10,7 @@ use iroh::endpoint::Connection;
 pub(super) async fn seed(connection: &Connection) -> Result<(), String> {
     mutate(
         connection,
-        "(if (clave/is-pure minds/mail) true (begin (let minds/mail {}) true))",
+        "(if (clave/is-pure minds/mail) true (do (let minds/mail {}) true))",
     )
     .await?;
     for source in [include_str!("mail.cl"), include_str!("hooks.cl")] {
@@ -25,7 +25,7 @@ pub(super) async fn seed(connection: &Connection) -> Result<(), String> {
                 return Err("missing mail binding name".into());
             };
             if !present(connection, name).await? {
-                let install = format!("(begin {} (lock {name}) true)", print(form));
+                let install = format!("(do {} (lock {name}) true)", print(form));
                 super::state::concede(mutate(connection, &install).await)?;
             }
             protect(connection, name).await?;

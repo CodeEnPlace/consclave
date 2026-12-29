@@ -76,11 +76,8 @@ r[scope.let-value]
 r[scope.shadow]
 A later `let` may rebind an existing name. Two occurrences of a name in one binding group cause an error.
 
-r[form.begin]
-`begin` runs its forms left to right in the enclosing scope. Its value is the last result, or the empty list when there are no forms.
-
 r[form.do]
-Bindings introduced inside `do` are local to its body. Its forms run in order and yield the last result, or the empty list for an empty body.
+`do` runs its forms left to right in the current scope. Its value is the last result, or the empty list when there are no forms. A zero-argument function call `((fn () …))` gives its bindings a local frame.
 
 r[eval.eval]
 `eval` takes one operand. Its resulting value is evaluated as code with the caller’s bindings and authority.

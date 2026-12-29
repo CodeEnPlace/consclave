@@ -39,7 +39,7 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
             let (tx, mut incoming) = mpsc::channel(4);
             tokio::spawn(wire::accept_streams(provider.clone(), tx));
             let bind = format!(
-                r#"(begin (let image (clave/external-mutation "{}" '("image"))) true)"#,
+                r#"(do (let image (clave/external-mutation "{}" '("image"))) true)"#,
                 external.id()
             );
             wire::once(&provider, Op::Eval, bind.as_bytes())
@@ -75,7 +75,7 @@ async fn remote_samples_aliases_read_only_calls_and_lazy_blob_cache() {
                 assert_eq!(fetch.body, hash);
                 fetch.finish(Ok(blobs.get(hash).unwrap())).await.unwrap();
             });
-            wire::once(&conn, Op::Eval, b"(begin (let x (image) y x) 'ok)")
+            wire::once(&conn, Op::Eval, b"(do (let x (image) y x) 'ok)")
                 .await
                 .unwrap();
             let mut watch = wire::request(&conn, Op::Watch, b"y").await.unwrap();

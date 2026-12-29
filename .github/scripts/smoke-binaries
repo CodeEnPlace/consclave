@@ -75,7 +75,7 @@ run "$bin/clave-repl" --peer "$peer" --identity client.key query "(clave/is-exte
 run "$bin/clave-repl" --peer "$peer" --identity client.key mutation "($binding 'version)"
 [[ $(cat result) == 1 ]]
 
-run "$bin/clave-repl" --peer "$peer" mutation '(begin (let minds/AGENTS.md (fn (id) "hello from smoke")) true)'
+run "$bin/clave-repl" --peer "$peer" mutation '(do (let minds/AGENTS.md (fn (id) "hello from smoke")) true)'
 : > inference.ready
 "$bin/clave-inference" --peer "$peer" --state state > inference.ready &
 inference_pid=$!
@@ -86,7 +86,7 @@ IFS= read -r line < inference.ready
 # Registering an empty record under a random ID is what starts a mind; the inferer then announces it.
 mind=$(openssl rand -hex 4)
 [[ $mind =~ ^[a-z0-9]{8}$ ]]
-run "$bin/clave-repl" --peer "$peer" mutation "(begin (let minds (assoc minds \"$mind\" {})) true)"
+run "$bin/clave-repl" --peer "$peer" mutation "(do (let minds (assoc minds \"$mind\" {})) true)"
 ready "$inference_pid" inference.ready 2
 IFS=' ' read -r id invocation < <(sed -n 2p inference.ready)
 [[ $id == "$mind" ]]

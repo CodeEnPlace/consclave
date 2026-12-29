@@ -382,13 +382,11 @@ mod tests {
     // r[verify tui.event-cache]
     async fn renderer(client: &Client) {
         client
-            .run("(begin (let renderings (quote {})) 'ok)")
+            .run("(do (let renderings (quote {})) 'ok)")
             .await
             .unwrap();
         client
-            .run(
-                "(begin (let tui/render-event (fn (mind id) (get renderings (list mind id)))) 'ok)",
-            )
+            .run("(do (let tui/render-event (fn (mind id) (get renderings (list mind id)))) 'ok)")
             .await
             .unwrap();
     }
@@ -397,7 +395,7 @@ mod tests {
     async fn rendering(client: &Client, mind: &str, id: &str, marker: &str, text: &str) {
         client
             .run(&format!(
-                "(begin (let renderings (assoc renderings (list \"{mind}\" \"{id}\") \
+                "(do (let renderings (assoc renderings (list \"{mind}\" \"{id}\") \
                  (quote ({marker} blue \"{text}\")))) 'ok)"
             ))
             .await
@@ -427,12 +425,12 @@ mod tests {
             .run_until(async {
                 let (kernel, client) = connected().await;
                 assert_eq!(
-                    client.run("(begin (let counter 1) counter)").await.unwrap(),
+                    client.run("(do (let counter 1) counter)").await.unwrap(),
                     Value::num(1.0)
                 );
                 assert_eq!(client.query("counter").await.unwrap(), Value::num(1.0));
                 let refused = client
-                    .query("(begin (let counter 99) counter)")
+                    .query("(do (let counter 99) counter)")
                     .await
                     .expect_err("a read-only evaluation must refuse a binding");
                 assert!(!refused.is_empty(), "the fault must say something");
@@ -452,7 +450,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (kernel, client) = connected().await;
-                client.run("(begin (let counter 1) 'ok)").await.unwrap();
+                client.run("(do (let counter 1) 'ok)").await.unwrap();
                 let mut watch = client.watch("counter").await.unwrap();
                 assert_eq!(
                     timeout(Duration::from_secs(15), watch.next())
@@ -462,7 +460,7 @@ mod tests {
                         .unwrap(),
                     Value::num(1.0)
                 );
-                client.run("(begin (let counter 2) 'ok)").await.unwrap();
+                client.run("(do (let counter 2) 'ok)").await.unwrap();
                 assert_eq!(
                     timeout(Duration::from_secs(15), watch.next())
                         .await
@@ -486,7 +484,7 @@ mod tests {
 
                 // Cancellation is the receive stream closing; the kernel stops rather than leaking a watcher.
                 watch.cancel();
-                client.run("(begin (let counter 3) 'ok)").await.unwrap();
+                client.run("(do (let counter 3) 'ok)").await.unwrap();
                 assert_eq!(
                     client.query("counter").await.unwrap(),
                     Value::num(3.0),
@@ -504,7 +502,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (kernel, client) = connected().await;
-                client.run(r#"(begin (let minds {"aaaaaaaa" {transcript ()}} tui/send (fn (mind text) false)) true)"#)
+                client.run(r#"(do (let minds {"aaaaaaaa" {transcript ()}} tui/send (fn (mind text) false)) true)"#)
                     .await.unwrap();
                 let id = client.send("aaaaaaaa", r#"a "quoted" (form)"#).await.unwrap();
                 let ids = client.query(&event_ids("aaaaaaaa")).await.unwrap();
@@ -515,7 +513,7 @@ mod tests {
                 // r[verify tui.inline-completion] the helper is consulted read-only, so completing cannot bind.
                 client
                     .run(
-                        "(begin (let tui/inline-sexp-helper-completions \
+                        "(do (let tui/inline-sexp-helper-completions \
                          (fn (form index) (list (list 'first \"a description\") (list 'second)))) 'ok)",
                     )
                     .await
@@ -525,7 +523,7 @@ mod tests {
                     "((first \"a description\") (second))"
                 );
                 client
-                    .run("(begin (let tui/inline-sexp-helper-completions (fn (form index) (let leaked 1))) 'ok)")
+                    .run("(do (let tui/inline-sexp-helper-completions (fn (form index) (let leaked 1))) 'ok)")
                     .await
                     .unwrap();
                 assert!(
@@ -543,7 +541,7 @@ mod tests {
     async fn hidden_samples_settle_without_a_row_or_spacer() {
         LocalSet::new().run_until(async {
             let (kernel, client) = connected().await;
-            client.run("(begin (let tui/render-event (fn (mind id) (get {a false b null c ()} (read id)))) true)").await.unwrap();
+            client.run("(do (let tui/render-event (fn (mind id) (get {a false b null c ()} (read id)))) true)").await.unwrap();
             let ids = ["a".into(), "b".into(), "c".into()];
             let mut events = Events::new();
             events.visible(&client, "aaaaaaaa", &ids).await.unwrap();

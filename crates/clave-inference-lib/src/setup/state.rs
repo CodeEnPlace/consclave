@@ -40,7 +40,7 @@ const AGENTS_PROMPT: &str = "Read your transcript and continue the work it descr
 /// wire and its presence would otherwise be reported as a transport failure.
 // r[impl minds.provider]
 pub(super) async fn present(connection: &Connection, form: &str) -> Result<bool, String> {
-    let probe = format!("(begin {form} 'ok)");
+    let probe = format!("(do {form} 'ok)");
     match wire::once(connection, Op::Query, probe.as_bytes()).await {
         Ok(_) => Ok(true),
         Err(reason) if reason.contains("unbound symbol") || reason.contains("missing key") => {
@@ -103,9 +103,7 @@ async fn seed_default(connection: &Connection) -> Result<(), String> {
         concede(
             mutate(
                 connection,
-                &format!(
-                    "(begin (let {DEFAULT_MODEL} (quote {tuple})) (lock {DEFAULT_MODEL}) 'ok)"
-                ),
+                &format!("(do (let {DEFAULT_MODEL} (quote {tuple})) (lock {DEFAULT_MODEL}) 'ok)"),
             )
             .await,
         )?;
@@ -122,7 +120,7 @@ async fn seed_maps(connection: &Connection) -> Result<(), String> {
             concede(
                 mutate(
                     connection,
-                    &format!("(if (clave/is-pure {name}) 'ok (begin (let {name} {{}}) 'ok))"),
+                    &format!("(if (clave/is-pure {name}) 'ok (do (let {name} {{}}) 'ok))"),
                 )
                 .await,
             )?;
@@ -144,7 +142,7 @@ async fn seed_prompts(connection: &Connection) -> Result<(), String> {
                 mutate(
                     connection,
                     &format!(
-                        "(begin (let {name} (fn (mind) {})) 'ok)",
+                        "(do (let {name} (fn (mind) {})) 'ok)",
                         print(&Value::String(text.into()))
                     ),
                 )
@@ -215,7 +213,7 @@ async fn seed_ceiling_on(connection: &Connection, mind: &str) -> Result<(), Stri
             mutate(
                 connection,
                 &format!(
-                    "(begin (let {CEILINGS} (assoc {CEILINGS} {key} {DEFAULT_MODEL})) (lock {entry}) 'ok)"
+                    "(do (let {CEILINGS} (assoc {CEILINGS} {key} {DEFAULT_MODEL})) (lock {entry}) 'ok)"
                 ),
             )
             .await,
@@ -291,7 +289,7 @@ pub(super) async fn ensure(
             mutate(
                 connection,
                 &format!(
-                    "(begin (let {MINDS} (assoc {MINDS} {} (assoc {} 'endpoint {}))) 'ok)",
+                    "(do (let {MINDS} (assoc {MINDS} {} (assoc {} 'endpoint {}))) 'ok)",
                     key(mind),
                     record(mind),
                     print(&Value::String(expected.clone()))
@@ -305,7 +303,7 @@ pub(super) async fn ensure(
         let key = key(mind);
         let record = record(mind);
         let form = format!(
-            "(if (= (keys {record}) '()) (begin (let {MINDS} (assoc {MINDS} {key}
+            "(if (= (keys {record}) '()) (do (let {MINDS} (assoc {MINDS} {key}
              (assoc (assoc (assoc (assoc {record} 'transcript '({entry})) 'observed-model (get {CEILINGS} {key})) 'model (get {CEILINGS} {key})) 'endpoint \"{expected}\")))
              (lock {MINDS} {key}) true) false)"
         );

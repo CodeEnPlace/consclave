@@ -73,7 +73,7 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
             );
             assert_eq!(std::fs::read(&identity).unwrap(), persisted);
 
-            let initial = client("mutation", "(begin (let counter 1) (lock counter) counter)")
+            let initial = client("mutation", "(do (let counter 1) (lock counter) counter)")
                 .output()
                 .await
                 .unwrap();
@@ -98,7 +98,7 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
                 Some("1")
             );
 
-            let failed = client("query", "(begin (let counter 99) counter)")
+            let failed = client("query", "(do (let counter 99) counter)")
                 .output()
                 .await
                 .unwrap();
@@ -136,7 +136,7 @@ async fn cli_shares_state_streams_updates_and_rejects_query_writes() {
             );
             assert_eq!(query.stdout, b"1\n");
 
-            let update = client("mutation", "(begin (let counter 2) counter)")
+            let update = client("mutation", "(do (let counter 2) counter)")
                 .output()
                 .await
                 .unwrap();

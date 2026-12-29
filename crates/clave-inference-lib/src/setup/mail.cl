@@ -1,4 +1,4 @@
-(begin
+(do
   ; r[impl minds.mailbox]
   (let mail/box (fn (id) (get minds/mail id {})))
   ; r[impl minds.mailbox]
@@ -23,9 +23,9 @@
   ; r[impl minds.mailbox]
   (let mail/send (macro (id arg & more)
     (if (= more '())
-        `(begin (let minds/mail (mail/append ,id (fresh-id) ,arg)) true)
+        `(do (let minds/mail (mail/append ,id (fresh-id) ,arg)) true)
         (if (= (rest more) '())
-            `(begin (let minds/mail (mail/append ,id ,arg ,(first more))) true)
+            `(do (let minds/mail (mail/append ,id ,arg ,(first more))) true)
             (get {} 'wrong-mail-send-arity)))))
 
   ; r[impl minds.mailbox]
@@ -36,7 +36,7 @@
     (if receipt
         (list 'quote (first receipt))
         (if (= (mail/head id) mid)
-            `(begin
+            `(do
                (let minds (assoc minds ',id
                  (assoc (get minds ',id) 'mail-receipts
                    (assoc (mail/receipts ',id) ',mid
@@ -59,7 +59,7 @@
   ; r[impl minds.synthetic-tool]
   (let mail/schedule (macro (id)
     `(if (mail/head ,id)
-         (begin
+         (do
            (let minds (assoc minds ,id
              (assoc (get minds ,id) 'transcript
                (append (get (get minds ,id) 'transcript)

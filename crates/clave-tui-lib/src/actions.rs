@@ -6,7 +6,7 @@ use clave_lang::{Value, print};
 // r[impl tui.direct-actions]
 pub const NEW_MIND: &str = "(eval ((fn (id)
     (if (get minds id false) (get {} 'mind-id-collision)
-        `(begin (let minds (assoc minds ,id {})) ,id))) (fresh-id)))";
+        `(do (let minds (assoc minds ,id {})) ,id))) (fresh-id)))";
 
 // r[impl tui.messages]
 pub fn event_ids(mind: &str) -> String {
@@ -21,7 +21,7 @@ pub fn event_ids(mind: &str) -> String {
 fn append(mind: &str, event: &str) -> String {
     format!("(eval ((fn (mind id at)
         (if (= (type-of (get (get minds mind) 'transcript)) 'list) true (get {{}} 'invalid-transcript))
-        `(begin (let minds (assoc minds ,mind (assoc (get minds ,mind) 'transcript
+        `(do (let minds (assoc minds ,mind (assoc (get minds ,mind) 'transcript
             (append (get (get minds ,mind) 'transcript) (list ,id ,at {event}))))) ,id))
         {} (fresh-id) (now-ms)))", string(mind))
 }

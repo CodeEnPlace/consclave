@@ -26,7 +26,7 @@ fn operands(name: &str, arity: usize, sample: &Value, wrong_shape: bool) -> (Vec
     let valid = match name {
         "quote" => arity == 1,
         "if" => arity == 3,
-        "begin" => true,
+        "do" => true,
         "map" => {
             if arity > 0 {
                 args[0] = read("(fn (x) x)").unwrap();
@@ -90,7 +90,7 @@ proptest! {
     // r[verify inspect.effects]
     #[test]
     fn reserved_calls_ignore_same_named_accepting_bindings(
-        name in prop::sample::select(vec!["quote", "if", "map", "fn", "apply", "begin"]),
+        name in prop::sample::select(vec!["quote", "if", "map", "fn", "apply", "do"]),
         sample in plain_value(), wrong_shape in any::<bool>(),
     ) {
         let clean = Scope::default();

@@ -40,14 +40,12 @@ async fn eval(conn: &Connection, form: &str) -> Result<String, String> {
 /// Put an empty record under a registry ID, creating the map when the deployment has none yet.
 // r[verify minds.discovery]
 async fn add_record(conn: &Connection, id: &str) {
-    if eval(conn, "(begin minds 'ok)").await.is_err() {
-        eval(conn, "(begin (let minds (quote {})) 'ok)")
-            .await
-            .unwrap();
+    if eval(conn, "(do minds 'ok)").await.is_err() {
+        eval(conn, "(do (let minds (quote {})) 'ok)").await.unwrap();
     }
     eval(
         conn,
-        &format!("(begin (let minds (assoc minds \"{id}\" (quote {{}}))) 'ok)"),
+        &format!("(do (let minds (assoc minds \"{id}\" (quote {{}}))) 'ok)"),
     )
     .await
     .unwrap();
@@ -409,7 +407,7 @@ async fn a_second_mind_reads_the_first_transcript_but_cannot_write_it() {
             let (entry_id, _) = startup_entry(&mind_conn, &first).await;
             assert_eq!(entry_id.len(), 8);
             let cross_write =
-                format!("(begin (let minds (assoc minds \"{first}\" (quote {{}}))) 'ok)");
+                format!("(do (let minds (assoc minds \"{first}\" (quote {{}}))) 'ok)");
             let refusal = eval(&mind_conn, &cross_write)
                 .await
                 .expect_err("one mind must not overwrite another's record");
@@ -439,7 +437,7 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
             );
             let endpoint = endpoint_of(&fixture.conn, &id).await;
             let raise = format!(
-                "(begin (let minds/ceilings (assoc minds/ceilings \"{id}\" (quote (test echo low)))) 'ok)"
+                "(do (let minds/ceilings (assoc minds/ceilings \"{id}\" (quote (test echo low)))) 'ok)"
             );
 
             // The ceiling entry was written and locked by a throwaway key, so the mind itself is refused.
@@ -463,7 +461,7 @@ async fn a_mind_cannot_change_its_ceiling_and_an_admin_can() {
             eval(
                 &admin_conn,
                 &format!(
-                    "(begin (let clave/admin-keys (quote (\"{}\"))) (lock clave/admin-keys) 'ok)",
+                    "(do (let clave/admin-keys (quote (\"{}\"))) (lock clave/admin-keys) 'ok)",
                     admin.id()
                 ),
             )
@@ -491,9 +489,9 @@ async fn preconfigured_defaults_and_prompts_are_kept_and_protected() {
 
             // A deployment configures its own default and its own prompt functions, all unlocked.
             for form in [
-                "(begin (let minds/default-model (quote (test echo low))) 'ok)",
-                "(begin (let minds/SYSTEM.md (fn (mind) (print (list (quote system) mind)))) 'ok)",
-                "(begin (let minds/AGENTS.md (fn (mind) (print (list (quote context) mind)))) 'ok)",
+                "(do (let minds/default-model (quote (test echo low))) 'ok)",
+                "(do (let minds/SYSTEM.md (fn (mind) (print (list (quote system) mind)))) 'ok)",
+                "(do (let minds/AGENTS.md (fn (mind) (print (list (quote context) mind)))) 'ok)",
             ] {
                 eval(&fixture.conn, form).await.unwrap();
             }
@@ -534,7 +532,7 @@ async fn preconfigured_defaults_and_prompts_are_kept_and_protected() {
             assert_eq!(
                 eval(
                     &fixture.conn,
-                    "(begin (let minds/default-model (quote (test echo none))) 'ok)"
+                    "(do (let minds/default-model (quote (test echo none))) 'ok)"
                 )
                 .await
                 .expect_err("the protected default must refuse an ordinary writer"),

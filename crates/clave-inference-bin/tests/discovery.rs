@@ -55,7 +55,7 @@ async fn only_registry_ids_start_minds_and_invalid_entries_do_not_block_discover
             wire::once(
                 &connection,
                 Op::Eval,
-                br#"(begin (let minds (assoc (assoc minds "../escape" {}) "z4v1x0j7" {})) true)"#,
+                br#"(do (let minds (assoc (assoc minds "../escape" {}) "z4v1x0j7" {})) true)"#,
             )
             .await
             .unwrap();
@@ -98,10 +98,10 @@ async fn inserting_a_registry_entry_from_a_mind_starts_the_child_without_a_clien
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(begin
+                br#"(do
             (let minds/default-model '(test tool none)
                  minds/AGENTS.md (fn (id) (if (= id "r5h6b3qm")
-                    "(begin (let minds (assoc minds \"p7a6w2dk\" {})) true)"
+                    "(do (let minds (assoc minds \"p7a6w2dk\" {})) true)"
                     "(+ 19 23)"))
                  minds {"r5h6b3qm" {}}) true)"#,
             )
@@ -164,7 +164,7 @@ async fn an_existing_public_key_registry_entry_resumes_from_its_previously_named
         let actor = clave_kernel_lib::bind_endpoint_with_relay(Some(&old_key),None).await.unwrap();
         let id = actor.id();
         let conn = wire::connect(&actor, addr.clone()).await.unwrap();
-        let form = format!(r#"(begin (let minds '{{"{id}" {{model (test echo none) transcript ()}}}}) (lock minds "{id}") true)"#);
+        let form = format!(r#"(do (let minds '{{"{id}" {{model (test echo none) transcript ()}}}}) (lock minds "{id}") true)"#);
         wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap();
         actor.close().await;
         let client = Endpoint::bind(presets::N0).await.unwrap();

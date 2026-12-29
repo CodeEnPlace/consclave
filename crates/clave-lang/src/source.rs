@@ -52,7 +52,7 @@ pub fn uneval(value: &Value) -> Result<Value, Error> {
                         locks.push(Value::list([key.clone(), Value::String(owner.to_string())]));
                     }
                     // Distinct function keys can have identical source forms.
-                    let unique_key = tagged("begin", [Value::num(index as f64), key]);
+                    let unique_key = tagged("do", [Value::num(index as f64), key]);
                     template.entries.insert(
                         tagged("unquote", [unique_key]),
                         tagged("unquote", [child(v)?]),

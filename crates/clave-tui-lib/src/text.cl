@@ -1,4 +1,4 @@
-(begin
+(do
   ; r[impl tui.tool-renderer]
   (let tui/join (fn (& parts) (list->string (apply concat (map string->list parts)))))
   ; r[impl tui.discovery]

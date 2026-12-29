@@ -1,4 +1,4 @@
-(begin
+(do
   ; Only exact former stock definitions are eligible for replacement.
   (let tui/live-parts (fn (parts)
     ((fn (thinking answer)
@@ -47,4 +47,26 @@
   (let tui/render-event (fn (mind id)
     ((fn (entry) (tui/row mind entry (get entry 2)))
      (find (fn (entry) (= (first entry) id)) (tui/transcript mind) false))))
+  (let tui/context-binds (fn (form)
+    (if (= (type-of form) 'list)
+      (if (= (get form 0 false) 'let)
+        (tui/context-bound-pair (rest form))
+        (if (= (get form 0 false) 'begin) (find tui/context-binds (rest form) false) false))
+      false)))
+  (let tui/context-form (fn (form mind)
+    (if (= form 'tui/current-mind) mind
+    (if (= (type-of form) 'list)
+      ((fn (op)
+         (if (= op 'quote) form
+         (if (= op 'quasiquote) (list op (tui/context-template (get form 1) mind 1))
+         (if (= op 'let) (cons op (tui/context-pairs (rest form) mind))
+         (if (find (fn (s) (= op s)) '(fn macro) false)
+           ((fn (params body)
+              (cons op (cons (tui/context-params params mind)
+                (if (find (fn (p) (= (tui/context-param p) 'tui/current-mind)) params false)
+                  body (tui/context-sequence body mind))))) (get form 1) (rest (rest form)))
+         (if (find (fn (s) (= op s)) '(begin do) false)
+           (cons op (tui/context-sequence (rest form) mind))
+           (tui/context-sequence form mind))))))) (get form 0 false))
+      form))))
   'ok)

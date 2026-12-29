@@ -11,7 +11,7 @@ fn read_only_cancels_reached_writes_before_any_initializer_or_operand() {
     .unwrap();
     for source in [
         "(let n missing)",
-        "(do (let n missing))",
+        "((fn () (let n missing)))",
         "(f)",
         "(eval '(let n missing))",
     ] {

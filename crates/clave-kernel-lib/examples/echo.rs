@@ -19,7 +19,7 @@ async fn main() -> Result<(), String> {
     let (tx, mut incoming) = mpsc::channel(16);
     tokio::spawn(wire::accept_streams(conn.clone(), tx));
     let bind = format!(
-        r#"(begin (let echo (clave/external-query "{}" '("echo"))) true)"#,
+        r#"(do (let echo (clave/external-query "{}" '("echo"))) true)"#,
         endpoint.id()
     );
     wire::once(&conn, Op::Eval, bind.as_bytes()).await?;

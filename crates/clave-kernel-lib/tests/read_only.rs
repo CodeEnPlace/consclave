@@ -18,7 +18,7 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
             wire::once(
                 &conn,
                 Op::Eval,
-                b"(begin (let f (fn () (let x missing))) true)",
+                b"(do (let f (fn () (let x missing))) true)",
             )
             .await
             .unwrap();

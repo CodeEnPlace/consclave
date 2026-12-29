@@ -1,6 +1,6 @@
 (fn (mind id action text)
   ; r[impl tui.history-edit]
-  (let history-refuse (fn (reason) (begin (eval reason) (get {} reason))))
+  (let history-refuse (fn (reason) (do (eval reason) (get {} reason))))
 
   ; r[impl tui.history-edit]
   (let history-record (fn (mind)
@@ -118,7 +118,7 @@
               (if (= action 'edit)
                   (list event (get entry 1) (get entry 2) (assoc (get entry 3) 'text text))
                   false)))
-  `(begin
+  `(do
      (let minds (assoc minds ,mind
        (assoc
          (assoc

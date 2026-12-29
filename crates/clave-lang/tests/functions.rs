@@ -16,21 +16,21 @@ fn partial_call_keeps_lexical_arguments_and_defers_optional_defaults() {
 fn inspection_follows_rebindings_and_never_runs_an_external() {
     let forms = [
         (
-            "(begin (let f (fn () (let x 1) x)) (clave/is-pure f))",
+            "(do (let f (fn () (let x 1) x)) (clave/is-pure f))",
             "false",
         ),
         (
-            "(begin (let f (fn () (let x 1) x)) (clave/is-unwindable f))",
+            "(do (let f (fn () (let x 1) x)) (clave/is-unwindable f))",
             "true",
         ),
         ("(clave/is-unwindable (do (let x 1) x))", "true"),
         ("(clave/is-pure unknown)", "false"),
         (
-            "(begin (let ok (fn () 1) f (fn () (ok))) (let ok (fn () (let x 1))) (clave/is-pure f))",
+            "(do (let ok (fn () 1) f (fn () (ok))) (let ok (fn () (let x 1))) (clave/is-pure f))",
             "false",
         ),
         (
-            "(begin (let safe (fn () 1) f (fn (unknown) (let safe unknown) (safe))) (clave/is-unwindable f))",
+            "(do (let safe (fn () 1) f (fn (unknown) (let safe unknown) (safe))) (clave/is-unwindable f))",
             "false",
         ),
     ];
@@ -47,10 +47,9 @@ fn inspection_follows_rebindings_and_never_runs_an_external() {
 // r[verify form.quasiquote]
 #[test]
 fn macro_wrappers_keep_operands_unevaluated_and_templates_splice_in_order() {
-    let form = read(
-        "(begin (let m (macro (a b) '42) p (m missing)) (let xs '(2 3)) `(,(p missing) ,@xs))",
-    )
-    .unwrap();
+    let form =
+        read("(do (let m (macro (a b) '42) p (m missing)) (let xs '(2 3)) `(,(p missing) ,@xs))")
+            .unwrap();
     let (_, v) = futures::executor::block_on(evaluate(Scope::default(), &form)).unwrap();
     assert_eq!(
         v,
@@ -69,13 +68,13 @@ fn binding_groups_run_in_order_and_keep_local_bindings_lexical() {
     use futures::executor::block_on;
     let (scope, v) = block_on(evaluate(
         Scope::default(),
-        &read("(begin (let x 1) (let y x z y))").unwrap(),
+        &read("(do (let x 1) (let y x z y))").unwrap(),
     ))
     .unwrap();
     assert_eq!(v, read("{y 1 z 1}").unwrap());
     let (_, v) = block_on(evaluate(
         scope.clone(),
-        &read("(do (let x 9) (if false missing x))").unwrap(),
+        &read("((fn () (let x 9) (if false missing x)))").unwrap(),
     ))
     .unwrap();
     assert_eq!(v, Value::num(9.));
@@ -83,11 +82,11 @@ fn binding_groups_run_in_order_and_keep_local_bindings_lexical() {
     assert!(
         block_on(evaluate(
             scope.clone(),
-            &read("(begin (let x 2) (let a 0 a 1))").unwrap()
+            &read("(do (let x 2) (let a 0 a 1))").unwrap()
         ))
         .is_err()
     );
-    let (_, v) = block_on(evaluate(scope, &read("(begin (let x 3) x)").unwrap())).unwrap();
+    let (_, v) = block_on(evaluate(scope, &read("(do (let x 3) x)").unwrap())).unwrap();
     assert_eq!(v, Value::num(3.));
 }
 
@@ -97,19 +96,16 @@ fn calls_use_current_globals_captured_locals_and_the_callers_operand_order() {
     use futures::executor::block_on;
     for (source, want) in [
         // r[verify function.late]
-        ("(begin (let x 7 f (fn (a b) x)) (f (let x 12) x))", "12"),
-        ("(begin (let x 7 f (fn (a b) b)) (f (let x 12) x))", "12"),
+        ("(do (let x 7 f (fn (a b) x)) (f (let x 12) x))", "12"),
+        ("(do (let x 7 f (fn (a b) b)) (f (let x 12) x))", "12"),
         (
-            "(begin (let x 3 f (do (let x 1) (fn () x))) (do (let x 2) (f)))",
+            "(do (let x 3 f ((fn () (let x 1) (fn () x)))) ((fn () (let x 2) (f))))",
             "1",
         ),
         // r[verify function.body]
         // r[verify eval.namespace]
         // r[verify form.bindings]
-        (
-            "(begin (let f (fn (x) (let y x) y) alias f) (alias 5))",
-            "5",
-        ),
+        ("(do (let f (fn (x) (let y x) y) alias f) (alias 5))", "5"),
         // r[verify function.parameters]
         // r[verify eval.apply]
         ("(apply (fn (a (b a) & xs) xs) 1 '(2 3 4))", "(3 4)"),
@@ -117,18 +113,17 @@ fn calls_use_current_globals_captured_locals_and_the_callers_operand_order() {
         ("((fn (a (b a) (c b)) c) 42)", "42"),
         ("((fn ((x missing)) x) 6)", "6"),
         // r[verify eval.eval]
-        ("(do (let x 2) (eval 'x))", "2"),
+        ("((fn () (let x 2) (eval 'x)))", "2"),
         // r[verify eval.macro-scope]
         (
-            "(begin (let m (do (let f (fn () 'x)) (macro () (f)))) (do (let x 4) (m)))",
+            "(do (let m ((fn () (let f (fn () 'x)) (macro () (f))))) ((fn () (let x 4) (m))))",
             "4",
         ),
         // r[verify form.if]
         // r[verify value.boolean]
         // r[verify form.quote]
         ("(if () 'yes missing)", "yes"),
-        // r[verify form.begin]
-        ("(begin)", "()"),
+        // r[verify form.do]
         ("(do)", "()"),
     ] {
         let (_, v) = block_on(evaluate(Scope::default(), &read(source).unwrap())).unwrap();
@@ -159,7 +154,7 @@ fn malformed_parameters_excess_arguments_and_splices_fault() {
             "{source}"
         );
     }
-    let form = read("(do (let x 1) `{`(,x) ,x})").unwrap();
+    let form = read("((fn () (let x 1) `{`(,x) ,x}))").unwrap();
     let (_, v) = futures::executor::block_on(evaluate(Scope::default(), &form)).unwrap();
     assert_eq!(v, read("{(quasiquote ((unquote x))) 1}").unwrap());
 }
@@ -172,4 +167,18 @@ fn evaluating_stored_function_syntax_allocates_a_fresh_identity() {
     let (scope, _) = block_on(evaluate(Scope::default(), &form)).unwrap();
     assert_eq!(scope.lookup("f"), scope.lookup("alias"));
     assert_ne!(scope.lookup("f"), scope.lookup("g"));
+}
+
+// r[verify form.do]
+#[test]
+fn do_publishes_to_the_current_frame_and_a_lambda_confines_its_bindings() {
+    let (scope, result) = futures::executor::block_on(evaluate(
+        Scope::default(),
+        &read("(do (let x 1) (let seen ((fn () (do (let x 2) x)))) x)").unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(result, Value::num(1.));
+    assert_eq!(scope.lookup("x"), Some(&Value::num(1.)));
+    assert_eq!(scope.lookup("seen"), Some(&Value::num(2.)));
+    assert!(clave_lang::stock("begin").is_none());
 }

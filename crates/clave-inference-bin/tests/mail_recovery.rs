@@ -33,7 +33,7 @@ async fn recover_claimed_calls() {
     let client = Endpoint::bind(presets::N0).await.unwrap();
     let conn = wire::connect(&client, addr).await.unwrap();
     let form = format!(
-        r#"(begin (let clave/admin-keys '("{}") minds/AGENTS.md (fn (id) "online")
+        r#"(do (let clave/admin-keys '("{}") minds/AGENTS.md (fn (id) "online")
             minds/on-terminal (fn (id) false) minds {{"b6f9a3ec" {{}}}}) true)"#,
         client.id()
     );
@@ -81,7 +81,7 @@ async fn recover_claimed_calls() {
     };
     entries.push_back(read(r#"("call001a" 100 tool_call {request_id "call001a" origin terminal tool "clave" retry-safe true status running source "(mail/take \"b6f9a3ec\" \"post001a\")"})"#).unwrap());
     let save = format!(
-        r#"(begin
+        r#"(do
             (mail/send "b6f9a3ec" "post001a" "first")
             (mail/send "b6f9a3ec" "post001b" "next")
             (mail/take "b6f9a3ec" "post001a")
@@ -113,7 +113,7 @@ async fn recover_claimed_calls() {
         br#""post001b""#
     );
     let unsafe_call = format!(
-        r#"(begin (let minds (assoc minds "b6f9a3ec" (assoc {record} 'transcript
+        r#"(do (let minds (assoc minds "b6f9a3ec" (assoc {record} 'transcript
             (append {transcript} '("call001b" 101 tool_call {{request_id "call001b" origin terminal tool "clave" status running source "(let unexpected true)"}}))))) true)"#
     );
     wire::once(&conn, Op::Eval, unsafe_call.as_bytes())

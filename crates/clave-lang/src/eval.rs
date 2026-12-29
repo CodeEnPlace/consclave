@@ -144,7 +144,7 @@ pub(crate) async fn arguments(
 }
 
 // r[impl function.body]
-// r[impl form.begin]
+// r[impl form.do]
 pub(crate) async fn sequence(scope: &mut Scope, forms: &[Value], ctx: Context) -> Step<Value> {
     let mut result = Value::list([]);
     for form in forms {

@@ -24,7 +24,7 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             for (mode, form, result) in [
-                (Op::Eval, "(begin (let count 1) count)", "1"),
+                (Op::Eval, "(do (let count 1) count)", "1"),
                 (Op::Query, "(+ count 2)", "3"),
                 (Op::Query, "'(ok 3)", "(ok 3)"),
                 (Op::Query, "'(final 3)", "(final 3)"),
@@ -57,13 +57,9 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
                 .unwrap()
                 .unwrap();
             assert_eq!(first.as_deref(), Some("1"));
-            wire::once(
-                &conn,
-                Op::Eval,
-                br#"(begin (let count '(error "data")) true)"#,
-            )
-            .await
-            .unwrap();
+            wire::once(&conn, Op::Eval, br#"(do (let count '(error "data")) true)"#)
+                .await
+                .unwrap();
             let second = timeout(Duration::from_secs(2), samples.next_line())
                 .await
                 .unwrap()
@@ -83,7 +79,7 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
             })
             .await
             .unwrap();
-            wire::once(&conn, Op::Eval, b"(begin (let count 2) true)")
+            wire::once(&conn, Op::Eval, b"(do (let count 2) true)")
                 .await
                 .unwrap();
             for expected in [br#"(error "data")"#.as_slice(), b"2"] {
@@ -93,7 +89,7 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
                     .unwrap();
                 assert!(matches!(frame, wire::Frame::Sample(bytes) if bytes == expected));
             }
-            wire::once(&conn, Op::Eval, b"(begin (let count false) true)")
+            wire::once(&conn, Op::Eval, b"(do (let count false) true)")
                 .await
                 .unwrap();
             let fault = timeout(Duration::from_secs(2), wire::frame(&mut subscription))
@@ -140,7 +136,7 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
             let external = Endpoint::bind(presets::N0).await.unwrap();
             let link = wire::connect(&external, kernel.addr()).await.unwrap();
             let bind = format!(
-                r#"(begin (let job (clave/external-mutation "{}" '("test"))) true)"#,
+                r#"(do (let job (clave/external-mutation "{}" '("test"))) true)"#,
                 external.id()
             );
             wire::once(&link, Op::Eval, bind.as_bytes()).await.unwrap();
@@ -150,7 +146,7 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                 .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
-            wire::once(&conn, Op::Eval, b"(begin (let x (job 1)) true)")
+            wire::once(&conn, Op::Eval, b"(do (let x (job 1)) true)")
                 .await
                 .unwrap();
             let (mut first_reply, mut first_call) = link.accept_bi().await.unwrap();
@@ -261,7 +257,7 @@ async fn fresh_call_to_disconnected_provider_times_out() {
             let kernel = Kernel::start(endpoint, dir.path()).await.unwrap();
             let link = wire::connect(&provider, kernel.addr()).await.unwrap();
             let bind = format!(
-                r#"(begin (let job (clave/external-mutation "{}" '("test"))) true)"#,
+                r#"(do (let job (clave/external-mutation "{}" '("test"))) true)"#,
                 provider.id()
             );
             wire::once(&link, Op::Eval, bind.as_bytes()).await.unwrap();
@@ -309,19 +305,36 @@ async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
                 "#blob:{:016x}",
                 u64::from_be_bytes(id.clone().try_into().unwrap())
             );
-            let setup = format!("(begin (let remote (fn (a b) (list a b {literal}))) true)");
+            let setup = format!("(do (let remote (fn (a b) (list a b {literal}))) true)");
             let remote = wire::connect(&client, secondary.addr()).await.unwrap();
             wire::once(&remote, Op::Eval, setup.as_bytes())
                 .await
                 .unwrap();
-            wire::once(&remote, Op::Eval,
-                b"(begin (let box {a 1} modify (fn () (get (assoc box 'a 7) 'a))) (lock box a) true)")
-                .await.unwrap();
-            let own_call = format!(r#"((clave/external-mutation "{}" '("modify")))"#, secondary.addr().id);
-            assert_eq!(wire::once(&remote, Op::Eval, own_call.as_bytes()).await.unwrap(), b"7");
+            wire::once(
+                &remote,
+                Op::Eval,
+                b"(do (let box {a 1} modify (fn () (get (assoc box 'a 7) 'a))) (lock box a) true)",
+            )
+            .await
+            .unwrap();
+            let own_call = format!(
+                r#"((clave/external-mutation "{}" '("modify")))"#,
+                secondary.addr().id
+            );
+            assert_eq!(
+                wire::once(&remote, Op::Eval, own_call.as_bytes())
+                    .await
+                    .unwrap(),
+                b"7"
+            );
             let stranger = Endpoint::bind(presets::N0).await.unwrap();
             let other = wire::connect(&stranger, secondary.addr()).await.unwrap();
-            assert!(wire::once(&other, Op::Eval, own_call.as_bytes()).await.unwrap_err().contains("locked"));
+            assert!(
+                wire::once(&other, Op::Eval, own_call.as_bytes())
+                    .await
+                    .unwrap_err()
+                    .contains("locked")
+            );
             let lookup = MemoryLookup::from_endpoint_info([secondary.addr()]);
             let endpoint = Endpoint::builder(presets::N0)
                 .address_lookup(lookup)

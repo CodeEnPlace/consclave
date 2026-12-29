@@ -105,7 +105,7 @@ pub(crate) async fn claim_tool(
     let next = history.entries.len();
     let form = format!(
         "(if (= (list (first {item}) (get {fields} 'status) (get (get {list} {next} '()) 0 false)) '({} queued false))
-        (begin (let minds (assoc minds \"{mind}\" (assoc {} 'transcript {claim}))) true) false)",
+        (do (let minds (assoc minds \"{mind}\" (assoc {} 'transcript {claim}))) true) false)",
         print(&Value::String(id.into())),
         record(mind)
     );
@@ -132,7 +132,7 @@ pub(crate) async fn open(
         entries(mind)
     );
     let form = format!(
-        "(if (= (list {} (get {} 'forked-from false)) (list {} '{})) (begin (let minds (assoc minds \"{mind}\" {next})) true) false)",
+        "(if (= (list {} (get {} 'forked-from false)) (list {} '{})) (do (let minds (assoc minds \"{mind}\" {next})) true) false)",
         tail_form(mind),
         record(mind),
         print(&Value::String(tail.into())),
@@ -200,7 +200,7 @@ pub(crate) async fn complete(
             print(&Value::List(updated))
         );
         let check = format!(
-            "(if (= {projected} '{}) (begin (let minds (assoc minds \"{mind}\" {next})) true) false)",
+            "(if (= {projected} '{}) (do (let minds (assoc minds \"{mind}\" {next})) true) false)",
             print(&Value::List(pair))
         );
         if mutate(connection, &check).await? == Value::sym("true") {
@@ -227,7 +227,7 @@ fn commit_form(mind: &str, tail: &str, replacement: Option<&str>, appends: &[Str
         next
     };
     format!(
-        "(if (= {} {}) (begin (let minds (assoc minds \"{mind}\" {next})) 'ok) 'stale)",
+        "(if (= {} {}) (do (let minds (assoc minds \"{mind}\" {next})) 'ok) 'stale)",
         tail_form(mind),
         print(&Value::String(tail.into())),
     )

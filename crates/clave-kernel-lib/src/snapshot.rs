@@ -177,7 +177,8 @@ fn integer(v: &Value) -> Result<u64, String> {
 fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
     match v {
         Value::Symbol(s) => stock(match s.as_str() {
-            // Stored native references predate the namespaced external constructors.
+            // Historical names occur here as native references. Quoted symbols and closure source remain data.
+            "begin" => "do",
             "external-query" => "clave/external-query",
             "external-mutation" => "clave/external-mutation",
             name => name,

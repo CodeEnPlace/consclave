@@ -26,7 +26,7 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
         bundled.extend(definitions(include_str!("text.cl"))?);
     } else {
         bundled.extend(definitions(
-            "(begin (let tui/join string-append) (let tui/prefix? string-prefix?)
+            "(do (let tui/join string-append) (let tui/prefix? string-prefix?)
             (let tui/output-lines (fn (text) (list text))) 'ok)",
         )?);
     }
@@ -43,11 +43,11 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
         .map(|(name, form)| {
             let previous = &previous;
             async move {
-                let probe = format!("(begin {name} true)");
+                let probe = format!("(do {name} true)");
                 match evaluate(connection, Op::Query, &probe).await {
                     Err(error) if error == format!("unbound symbol {name}") => {
                         let install = if name == "minds" {
-                            format!("(if (clave/is-pure minds) true (begin {form} true))")
+                            format!("(if (clave/is-pure minds) true (do {form} true))")
                         } else {
                             form
                         };
@@ -57,7 +57,7 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
                     Ok(_) => {
                         if name == "tui/discovery" {
                             let old = "'(tui/current-mind mail/send tui/new-mind minds/SYSTEM.md minds/AGENTS.md minds/default-model tui/render-event tui/sidebar uneval)";
-                            return Ok(Some(format!("(if (= tui/discovery {old}) (begin {form} true) true)")));
+                            return Ok(Some(format!("(if (= tui/discovery {old}) (do {form} true) true)")));
                         }
                         let mut old_forms = Vec::new();
                         for (_, binding) in previous.iter().filter(|(n, _)| n == &name) {
@@ -73,7 +73,7 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
                             format!("(if (= source '{old}) true {other})")
                         });
                         Ok(Some(format!(
-                            "(if ((fn (source) {known}) (uneval {name})) (begin {form} true) true)"
+                            "(if ((fn (source) {known}) (uneval {name})) (do {form} true) true)"
                         )))
                     }
                 }
@@ -87,7 +87,7 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
         evaluate(
             connection,
             Op::Eval,
-            &format!("(begin {} true)", forms.join(" ")),
+            &format!("(do {} true)", forms.join(" ")),
         )
         .await?;
     }
@@ -96,12 +96,12 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
 
 /// Each `(let name value)` of the bundled source, in order.
 ///
-/// The file is one `(begin ...)` whose final form is a result marker, which is how the mail hooks are
+/// The file is one `(do ...)` whose final form is a result marker, which is how the mail hooks are
 /// written and read; anything else is a mistake in the bundle rather than something to work around.
 // r[impl tui.transport]
 fn definitions(source: &str) -> Result<Vec<(String, String)>, String> {
     let Value::List(forms) = read(source).map_err(|e| e.to_string())? else {
-        return Err("expected one (begin ...) body of terminal definitions".into());
+        return Err("expected one (do ...) body of terminal definitions".into());
     };
     if forms.len() < 3 {
         return Err("terminal definitions are empty".into());
@@ -160,10 +160,10 @@ mod tests {
     #[test]
     fn a_malformed_bundle_is_reported_rather_than_partially_installed() {
         for (source, expected) in [
-            ("(begin (let tui/a 1 tui/b 2) 'ok)", "binding one name"),
-            ("(begin (tui/a) 'ok)", "expected (let name value)"),
-            ("(begin 'ok)", "empty"),
-            ("42", "expected one (begin ...)"),
+            ("(do (let tui/a 1 tui/b 2) 'ok)", "binding one name"),
+            ("(do (tui/a) 'ok)", "expected (let name value)"),
+            ("(do 'ok)", "empty"),
+            ("42", "expected one (do ...)"),
         ] {
             let outcome = definitions(source);
             assert!(

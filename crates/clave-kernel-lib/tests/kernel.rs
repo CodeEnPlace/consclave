@@ -19,7 +19,7 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
             let kernel = Kernel::start(server, dir.path()).await.unwrap();
             let a = wire::connect(&alice, kernel.addr()).await.unwrap();
             let b = wire::connect(&bob, kernel.addr()).await.unwrap();
-            wire::once(&a, Op::Eval, b"(begin (let m {a 1 b 2}) (lock m a))")
+            wire::once(&a, Op::Eval, b"(do (let m {a 1 b 2}) (lock m a))")
                 .await
                 .unwrap();
             wire::once(&b, Op::Eval, b"(let n (assoc m 'b 3))")
@@ -92,7 +92,7 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
             wire::once(
                 &a,
                 Op::Eval,
-                b"(begin (let f (fn (x y (z 5)) (+ x y z)) g (f 2) m {a 1}) (lock m a))",
+                b"(do (let f (fn (x y (z 5)) (+ x y z)) g (f 2) m {a 1}) (lock m a))",
             )
             .await
             .unwrap();
@@ -135,7 +135,7 @@ async fn registry_membership_governs_lock_overrides_across_restart() {
             wire::once(
                 &writer,
                 Op::Eval,
-                b"(begin (let box {count 1}) (lock box count))",
+                b"(do (let box {count 1}) (lock box count))",
             )
             .await
             .unwrap();
@@ -222,7 +222,7 @@ async fn registry_membership_governs_lock_overrides_across_restart() {
                 wire::once(
                     &candidate,
                     Op::Eval,
-                    b"(begin (let clave/admin-keys '()) (let box {count 5}))"
+                    b"(do (let clave/admin-keys '()) (let box {count 5}))"
                 )
                 .await
                 .unwrap_err(),
@@ -369,7 +369,7 @@ async fn exclusive_writer_flushes_closure_aliases_and_preserves_hourly_copy() {
             wire::once(
                 &conn,
                 Op::Eval,
-                b"(begin (let f (fn (x) x) a f g (fn (x) x)) true)",
+                b"(do (let f (fn (x) x) a f g (fn (x) x)) true)",
             )
             .await
             .unwrap();

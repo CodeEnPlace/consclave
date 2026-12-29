@@ -12,7 +12,6 @@ pub(crate) enum Rule {
     Literal,
     Unknown,
     Sequence,
-    Local,
     Bind,
     Lock,
     Apply,
@@ -261,7 +260,6 @@ fn call_effect(
         }
         Dispatch::Syntax(Rule::Lock) => Unwindable,
         Dispatch::Syntax(Rule::Sequence) => sequence(scope, args, seen),
-        Dispatch::Syntax(Rule::Local) => sequence(&mut scope.clone(), args, seen),
         Dispatch::Syntax(Rule::Bind) => {
             let mut effect = Unwindable;
             let mut args = args;

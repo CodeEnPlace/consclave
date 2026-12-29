@@ -1,4 +1,4 @@
-(begin
+(do
   ; r[impl tui.messages]
   (let tui/transcript (fn (mind) (get (get minds mind {}) 'transcript '())))
   ; r[impl tui.sidebar]

@@ -54,7 +54,7 @@ fn nesting_limit_returns_a_typed_fault() {
     std::thread::Builder::new()
         .stack_size(clave_lang::Interpreter::STACK_BYTES)
         .spawn(|| {
-            let source = format!("{}1{}", "(begin ".repeat(128), ")".repeat(128));
+            let source = format!("{}1{}", "(do ".repeat(128), ")".repeat(128));
             let form = read(&source).unwrap();
             let result = futures::executor::block_on(evaluate(Scope::default(), &form));
             assert!(matches!(result, Err(Error::NestingLimit)));

@@ -68,7 +68,7 @@ async fn watch_model(connection: &Connection, mind: &str) -> Result<(), String> 
         // The persisted baseline makes reconnects idempotent; older records acquire their baseline silently.
         let update = format!(
             "(if (= (get {record} 'observed-model false) '{tuple}) true
-            (begin (let minds (assoc minds \"{mind}\" (assoc
+            (do (let minds (assoc minds \"{mind}\" (assoc
                 (if (get {record} 'observed-model false)
                     (assoc {record} 'transcript (append {} {entry})) {record})
                 'observed-model '{tuple}))) true))",
@@ -156,7 +156,7 @@ async fn on_terminal(
         return Ok(false);
     }
     let form = format!(
-        "(if (= {} {}) (begin (minds/on-terminal \"{mind}\") true) false)",
+        "(if (= {} {}) (do (minds/on-terminal \"{mind}\") true) false)",
         state::tail_form(mind),
         print(&Value::String(tail.to_owned()))
     );

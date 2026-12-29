@@ -1,4 +1,4 @@
-(begin
+(do
   ; A substituted form runs in the caller’s frame. Binding names and quoted data stay literal.
   ; r[impl tui.inline-context]
   (let tui/context-pairs (fn (pairs mind)
@@ -13,7 +13,7 @@
     (if (= (type-of form) 'list)
       (if (= (get form 0 false) 'let)
         (tui/context-bound-pair (rest form))
-        (if (= (get form 0 false) 'begin) (find tui/context-binds (rest form) false) false))
+        (if (= (get form 0 false) 'do) (find tui/context-binds (rest form) false) false))
       false)))
   ; r[impl tui.inline-context]
   (let tui/context-bound-pair (fn (pairs)
@@ -65,7 +65,7 @@
               (cons op (cons (tui/context-params params mind)
                 (if (find (fn (p) (= (tui/context-param p) 'tui/current-mind)) params false)
                   body (tui/context-sequence body mind))))) (get form 1) (rest (rest form)))
-         (if (find (fn (s) (= op s)) '(begin do) false)
+         (if (= op 'do)
            (cons op (tui/context-sequence (rest form) mind))
            (tui/context-sequence form mind))))))) (get form 0 false))
       form))))

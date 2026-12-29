@@ -43,7 +43,7 @@ impl Deployment {
         let client = Endpoint::bind(presets::N0).await.unwrap();
         let connection = wire::connect(&client, addr).await.unwrap();
         let init = format!(
-            r#"(begin (let clave/admin-keys '("{}") minds/default-model '(test stream none)
+            r#"(do (let clave/admin-keys '("{}") minds/default-model '(test stream none)
                 minds/AGENTS.md (fn (id) "ready")) true)"#,
             client.id()
         );
@@ -62,7 +62,7 @@ impl Deployment {
         let mut output = BufReader::new(driver.stdout.take().unwrap()).lines();
         assert_eq!(output.next_line().await.unwrap().as_deref(), Some("ready"));
         clave_tui_lib::lisp::install(&connection).await.unwrap();
-        let create = format!(r#"(begin (let minds (assoc minds "{mind}" {{}})) true)"#);
+        let create = format!(r#"(do (let minds (assoc minds "{mind}" {{}})) true)"#);
         wire::once(&connection, Op::Eval, create.as_bytes())
             .await
             .unwrap();
@@ -184,7 +184,7 @@ async fn halting_cancels_the_live_request_and_the_next_statement_resumes_inferen
                 .eval(&actions::send("halt0001", words))
                 .await;
             await_live(&deployment).await;
-            deployment.eval(r#"(begin (let minds (assoc minds "halt0001" (assoc (get minds "halt0001") 'transcript
+            deployment.eval(r#"(do (let minds (assoc minds "halt0001" (assoc (get minds "halt0001") 'transcript
                 (append (tui/transcript "halt0001") '("stop0001" 1 terminate {}))))) true)"#).await;
             deployment.await_transcript("reason halted").await;
             let history = deployment.transcript().await;
@@ -229,7 +229,7 @@ async fn termination_still_cancels_when_new_input_already_follows_it() {
             await_live(&deployment).await;
             deployment
                 .eval(&format!(
-                    "(begin {} {})",
+                    "(do {} {})",
                     actions::halt("halt0004"),
                     actions::send("halt0004", "new turn")
                 ))
@@ -290,11 +290,11 @@ async fn a_halt_abandons_a_tool_call_that_has_not_started() {
             let deployment = Deployment::start("halt0003").await;
             // A handed-off call and the halt land in one write, so the driver only ever sees them together.
             let batch = format!(
-                r#"(begin (let minds (assoc minds "halt0003" (assoc (get minds "halt0003") 'transcript
+                r#"(do (let minds (assoc minds "halt0003" (assoc (get minds "halt0003") 'transcript
                     (append (append (append (append {}
                         '("hsay0001" 1 statement {{role user text "run it"}}))
                         '("hcall001" 2 tool_call {{tool "clave" status queued
-                            source "(begin (let halt/ran true) 42)" request_id "hreq0001"}}))
+                            source "(do (let halt/ran true) 42)" request_id "hreq0001"}}))
                         '("hfin0001" 3 finish {{request_id "hreq0001" reason tool_use}}))
                         '("hhalt001" 4 terminate {{}}))))) true)"#,
                 deployment.transcript_form()
@@ -337,7 +337,7 @@ async fn halt_only_appends_a_terminate_event_even_without_an_attached_driver() {
             let connection = wire::connect(&client, kernel.addr()).await.unwrap();
             clave_tui_lib::lisp::install(&connection).await.unwrap();
             // The terminal can record the event before a driver attaches.
-            let legacy = r#"(begin (let minds (assoc minds "legacy01"
+            let legacy = r#"(do (let minds (assoc minds "legacy01"
                 {transcript (("aaaaaaaa" 1 statement {role user text "hello"}))})) true)"#;
             wire::once(&connection, Op::Eval, legacy.as_bytes())
                 .await

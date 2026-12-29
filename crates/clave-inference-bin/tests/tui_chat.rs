@@ -38,7 +38,7 @@ async fn exchange() {
     let client = Endpoint::bind(presets::N0).await.unwrap();
     let conn = wire::connect(&client, addr).await.unwrap();
     let init = format!(
-        r#"(begin (let clave/admin-keys '("{}") minds/default-model '(test stream none)
+        r#"(do (let clave/admin-keys '("{}") minds/default-model '(test stream none)
       minds/AGENTS.md (fn (id) "hello")) true)"#,
         client.id()
     );
@@ -56,7 +56,7 @@ async fn exchange() {
     assert_eq!(output.next_line().await.unwrap().as_deref(), Some("ready"));
     clave_tui_lib::lisp::install(&conn).await.unwrap();
     let mid = "tui01abc";
-    let create = format!(r#"(begin (let minds (assoc minds "{mid}" {{}})) true)"#);
+    let create = format!(r#"(do (let minds (assoc minds "{mid}" {{}})) true)"#);
     wire::once(&conn, Op::Eval, create.as_bytes())
         .await
         .unwrap();

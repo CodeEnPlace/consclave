@@ -1,4 +1,4 @@
-(begin
+(do
   ; r[impl minds.terminal]
   (let minds/wake mail/head)
   ; r[impl minds.terminal]

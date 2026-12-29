@@ -57,7 +57,7 @@ async fn legacy_native_references_save_in_the_current_portable_format() {
             let path = dir.path().join("state.clave");
             fs::write(
                 &path,
-                "(restore-value ((map 'make external-query 'job external-mutation 'bytes #blob:000000000000001a)) (ref 0))",
+                "(restore-value ((map 'make external-query 'job external-mutation 'bytes #blob:000000000000001a 'sequence begin 'literal 'begin)) (ref 0))",
             )
             .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
@@ -66,11 +66,12 @@ async fn legacy_native_references_save_in_the_current_portable_format() {
                 .unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             for name in ["make", "job"] {
-                let form = format!(r#"(do (let handle ({name} "{}" '("test"))) (clave/is-external handle))"#, client.id());
+                let form = format!(r#"((fn () (let handle ({name} "{}" '("test"))) (clave/is-external handle)))"#, client.id());
                 assert_eq!(wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap(), b"true");
             }
+            assert_eq!(wire::once(&conn, Op::Query, b"(sequence 1 literal)").await.unwrap(), b"begin");
             kernel.shutdown().await.unwrap();
-            let expected = "(restore-value ((map 'bytes #blob:000000000000001a 'job clave/external-mutation 'make clave/external-query)) (ref 0))";
+            let expected = "(restore-value ((map 'bytes #blob:000000000000001a 'job clave/external-mutation 'literal 'begin 'make clave/external-query 'sequence do)) (ref 0))";
             assert_eq!(
                 clave_lang::read(&fs::read_to_string(path).unwrap()).unwrap(),
                 clave_lang::read(expected).unwrap()
@@ -92,13 +93,9 @@ async fn reserved_alias_restores_as_the_same_callable_after_restart() {
                 .unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             assert_eq!(
-                wire::once(
-                    &conn,
-                    Op::Eval,
-                    b"(begin (let if (fn () 0) choose if) true)"
-                )
-                .await
-                .unwrap(),
+                wire::once(&conn, Op::Eval, b"(do (let if (fn () 0) choose if) true)")
+                    .await
+                    .unwrap(),
                 b"true"
             );
             kernel.shutdown().await.unwrap();

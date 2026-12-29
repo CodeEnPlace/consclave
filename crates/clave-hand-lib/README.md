@@ -11,7 +11,7 @@ Use the printed name in a mutation. Command paths are relative to the hand proce
 ```lisp
 (hand/a7k3m2qx 'version)
 (hand/a7k3m2qx 'public-key)
-(begin (let job (hand/a7k3m2qx 'bash '(5 "cat 'my file.txt'"))) 'ok)
+(do (let job (hand/a7k3m2qx 'bash '(5 "cat 'my file.txt'"))) 'ok)
 ```
 
 Query `(peek job)` for the current sample, or subscribe to `job` for changes. The hand merges standard output and standard error into a cumulative string. While running it returns `{output "..." exit-code ()}`. On completion the exit code is numeric; timeout returns 124. A launch failure faults the call before any output is produced.

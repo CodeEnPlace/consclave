@@ -18,13 +18,13 @@ use tokio::task::LocalSet;
 
 /// Three minds and nothing else: the order under test is about placement, not about transcripts.
 // r[verify tui.tree-order]
-const MINDS: &str = r#"(begin (let minds {"aaaaaaaa" {label "Alpha" transcript ()}
+const MINDS: &str = r#"(do (let minds {"aaaaaaaa" {label "Alpha" transcript ()}
                                            "bbbbbbbb" {label "Bravo" transcript ()}
                                            "cccccccc" {label "Charlie" transcript ()}}) 'ok)"#;
 
 /// Somebody's own sidebar, with a second group so outdenting and indenting have somewhere to go.
 // r[verify tui.tree-order]
-const SIDEBAR: &str = r#"(begin (let tui/sidebar (fn ()
+const SIDEBAR: &str = r#"(do (let tui/sidebar (fn ()
   (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/label id))) (keys minds)))
         (list 'group "archive" "Archive" '())))) 'ok)"#;
 
@@ -179,7 +179,7 @@ async fn a_mind_discovered_after_the_order_was_saved_appears_inside_its_group() 
             run(
                 &conn,
                 Op::Eval,
-                r#"(begin (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
+                r#"(do (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
             )
             .await
             .unwrap();
@@ -192,7 +192,7 @@ async fn a_mind_discovered_after_the_order_was_saved_appears_inside_its_group() 
             run(
                 &conn,
                 Op::Eval,
-                r#"(begin (let minds {"aaaaaaaa" {label "Alpha" transcript ()} "bbbbbbbb" {label "Bravo" transcript ()}}) 'ok)"#,
+                r#"(do (let minds {"aaaaaaaa" {label "Alpha" transcript ()} "bbbbbbbb" {label "Bravo" transcript ()}}) 'ok)"#,
             )
             .await
             .unwrap();
@@ -238,7 +238,7 @@ async fn a_move_computed_against_a_tree_that_has_moved_on_is_refused_and_writes_
             run(
                 &conn,
                 Op::Eval,
-                r#"(begin (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
+                r#"(do (let minds (assoc minds "dddddddd" {label "Delta" transcript ()})) 'ok)"#,
             )
             .await
             .unwrap();
@@ -272,7 +272,7 @@ async fn a_replaced_sidebar_keeps_the_saved_order_and_supplies_the_new_labels() 
             run(
                 &conn,
                 Op::Eval,
-                r#"(begin (let tui/sidebar (fn ()
+                r#"(do (let tui/sidebar (fn ()
                      (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/join "* " (tui/label id)))) (keys minds)))
                            (list 'group "drafts" "Drafts" '())))) 'ok)"#,
             )
@@ -316,7 +316,7 @@ async fn a_group_the_sidebar_stops_offering_leaves_its_rows_where_it_was() {
             run(
                 &conn,
                 Op::Eval,
-                r#"(begin (let tui/sidebar (fn ()
+                r#"(do (let tui/sidebar (fn ()
                      (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/label id))) (keys minds)))))) 'ok)"#,
             )
             .await

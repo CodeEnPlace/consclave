@@ -29,7 +29,7 @@ async fn mail_sent_while_a_mind_is_busy_is_taken_in_order_and_its_body_stays_ine
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, addr).await.unwrap();
             let seed = format!(
-                r#"(begin (let clave/admin-keys '("{}")
+                r#"(do (let clave/admin-keys '("{}")
             minds/default-model '(test stream none)
             mail/evidence "untouched"
             minds/AGENTS.md (fn (id) "one two three four five six")) true)"#,
@@ -57,7 +57,7 @@ async fn mail_sent_while_a_mind_is_busy_is_taken_in_order_and_its_body_stays_ine
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(begin (let minds (assoc minds "q4m8r2tz" {})) true)"#,
+                br#"(do (let minds (assoc minds "q4m8r2tz" {})) true)"#,
             )
             .await
             .unwrap();
@@ -85,7 +85,7 @@ async fn mail_sent_while_a_mind_is_busy_is_taken_in_order_and_its_body_stays_ine
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(begin
+                br#"(do
             (mail/send "q4m8r2tz" "ma11c3k9" '(let mail/evidence "executed-one"))
             (mail/send "q4m8r2tz" "mb27d5p4" '(let mail/evidence "executed-two")) true)"#,
             )
@@ -165,7 +165,7 @@ async fn a_custom_terminal_hook_mutates_under_the_mind_key_and_settles_without_l
             // The hook takes a lock so its authority is observable, and appends so repeated firing would show as
             // growth. It returns nothing a caller could act on; r[minds.terminal] ignores its value.
             let seed = format!(
-                r#"(begin (let clave/admin-keys '("{}")
+                r#"(do (let clave/admin-keys '("{}")
             minds/default-model '(test echo none)
             minds/AGENTS.md (fn (id) "hello")
             terminal/log '()
@@ -173,7 +173,7 @@ async fn a_custom_terminal_hook_mutates_under_the_mind_key_and_settles_without_l
             terminal/signal 0
             minds/wake (fn (id) terminal/signal)
             minds {{"q4m8r2tz" {{}}}}
-            minds/on-terminal (macro (id) `(begin
+            minds/on-terminal (macro (id) `(do
                 (let terminal/log (append terminal/log ,id))
                 (lock terminal/evidence)
                 'ignored))) true)"#,
@@ -213,7 +213,7 @@ async fn a_custom_terminal_hook_mutates_under_the_mind_key_and_settles_without_l
             wire::once(
                 &sender_conn,
                 Op::Eval,
-                br#"(begin
+                br#"(do
                 (mail/send "q4m8r2tz" "samepost" false)
                 (mail/send "q4m8r2tz" "samepost" 'changed)
                 (mail/send "q4m8r2tz" "lastpost" "next")
@@ -299,7 +299,7 @@ async fn a_custom_terminal_hook_mutates_under_the_mind_key_and_settles_without_l
                 .is_err(),
                 "the hook looped on its own mutation"
             );
-            wire::once(&conn, Op::Eval, b"(begin (let terminal/signal 1) true)")
+            wire::once(&conn, Op::Eval, b"(do (let terminal/signal 1) true)")
                 .await
                 .unwrap();
             timeout(Duration::from_secs(10), async {

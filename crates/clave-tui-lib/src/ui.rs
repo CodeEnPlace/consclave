@@ -950,12 +950,12 @@ mod tests {
                 crate::lisp::install(&conn).await.unwrap();
                 let client = Client::new(ep, conn);
                 client
-                    .run(r#"(begin (let minds {"aaaaaaaa" {transcript ()}}) true)"#)
+                    .run(r#"(do (let minds {"aaaaaaaa" {transcript ()}}) true)"#)
                     .await
                     .unwrap();
                 let mut s = Screen::default();
                 s.open("aaaaaaaa");
-                s.draft.text = "before ((+ 10 12)) after ((begin tui/current-mind))".into();
+                s.draft.text = "before ((+ 10 12)) after ((do tui/current-mind))".into();
                 submit(&mut s, &client).await;
                 assert!(s.draft.text.is_empty(), "{}", s.status);
                 let history = r#"(get (get minds "aaaaaaaa") 'transcript)"#;

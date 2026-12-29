@@ -9,7 +9,7 @@ use tokio::{sync::mpsc, task::LocalSet};
 
 /// One mind whose transcript holds every kind of entry a reader can meet, as inert quoted data.
 // r[verify tui.messages]
-const TRANSCRIPT: &str = r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'label "Scribe") 'transcript '(
+const TRANSCRIPT: &str = r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (assoc {} 'label "Scribe") 'transcript '(
   ("entry001" 1 startup {system "policy" context ""})
   ("entry002" 2 statement {role user text "add two numbers"})
   ("entry003" 3 thinking {text "arithmetic"})
@@ -106,7 +106,7 @@ async fn installing_the_hooks_twice_changes_nothing_and_never_replaces_a_definit
             wire::once(
                 &conn,
                 Op::Eval,
-                br#"(begin (let tui/label (fn (mind) "mine")) 'ok)"#,
+                br#"(do (let tui/label (fn (mind) "mine")) 'ok)"#,
             )
             .await
             .unwrap();
@@ -191,7 +191,7 @@ async fn a_conversation_presents_every_row_and_a_tool_stays_live_until_its_resul
                 panic!("expected the queued call")
             };
             assert_eq!(live, br#"(live yellow "(+ 1 2)")"#);
-            wire::once(&conn, Op::Eval, br#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
+            wire::once(&conn, Op::Eval, br#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) '("entry006" 6 tool_result {call_id "entry005" request_id "request01" status ok output "3"}))))) 'ok)"#).await.unwrap();
             let Frame::Sample(settled) = wire::frame(&mut watch).await.unwrap() else {
                 panic!("expected the completed call")
             };
@@ -225,7 +225,7 @@ async fn shell_results_use_exit_status_and_preview_decoded_lines() {
         ] {
             let string = |text: &str| clave_lang::print(&clave_lang::Value::String(text.into()));
             let result = string(&format!("{{exit-code {code} output {}}}", string(output)));
-            let fixture = format!(r#"(begin (let minds {{"aaaaaaaa" {{transcript (("call" 0 tool_call {{source "ls"}}) ("result" 1 tool_result {{call_id "call" status ok output {result}}}))}}}}) true)"#);
+            let fixture = format!(r#"(do (let minds {{"aaaaaaaa" {{transcript (("call" 0 tool_call {{source "ls"}}) ("result" 1 tool_result {{call_id "call" status ok output {result}}}))}}}}) true)"#);
             wire::once(&conn, Op::Eval, fixture.as_bytes()).await.unwrap();
             let row = wire::once(&conn, Op::Query, br#"(tui/render-event "aaaaaaaa" "call")"#).await.unwrap();
             assert_eq!(String::from_utf8(row).unwrap(), format!("(final {color} {})", string(expected)));
@@ -263,7 +263,7 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
                 request
             });
             let entry = format!(
-                r#"(begin (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (assoc (assoc (assoc {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
+                r#"(do (let minds (assoc minds "aaaaaaaa" (assoc (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (assoc (assoc (assoc {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
                 provider.id()
             );
             wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();

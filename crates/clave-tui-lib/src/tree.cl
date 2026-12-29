@@ -1,4 +1,4 @@
-(begin
+(do
   ; Older installs and operator-defined sidebar trees can carry an explicit group skeleton.
   ; Stock moves append transcript metadata over this baseline.
   ; r[impl tui.tree-order]

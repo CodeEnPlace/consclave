@@ -23,4 +23,4 @@
      (map (fn (r) (if (= (get r 1) (first candidate))
        (assoc (assoc r 0 (get candidate 2)) 3 (get candidate 1)) r)) rows))
     false))
-  (cons 'begin (append (map write (if fits (list candidate) placements)) ''ok)))
+  (cons 'do (append (map write (if fits (list candidate) placements)) ''ok)))

@@ -162,7 +162,7 @@ fn validation_checks_lambda_syntax_through_aliases_before_running_any_body() {
 // r[verify eval.namespace]
 fn valid_stock_count(name: &str, count: usize) -> bool {
     match name {
-        "list" | "concat" | "+" | "*" | "begin" | "do" => true,
+        "list" | "concat" | "+" | "*" | "do" => true,
         "-" | "lock" | "unlock" | "clave/locked-by" => count >= 1,
         "apply" | "fn" | "macro" => count >= 2,
         "let" => count.is_multiple_of(2),

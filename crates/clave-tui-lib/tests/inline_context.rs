@@ -22,7 +22,20 @@ fn context_is_editable_and_expands_only_free_references_in_caller_scope() {
                     .unwrap();
                 let peer = Endpoint::bind(presets::N0).await.unwrap();
                 let conn = wire::connect(&peer, kernel.addr()).await.unwrap();
+                wire::once(&conn, Op::Eval, include_bytes!("../src/previous.cl"))
+                    .await
+                    .unwrap();
                 lisp::install(&conn).await.unwrap();
+                assert_eq!(
+                    wire::once(
+                        &conn,
+                        Op::Query,
+                        b"(tui/context-binds '(do (let tui/current-mind 8)))"
+                    )
+                    .await
+                    .unwrap(),
+                    b"(let tui/current-mind 8)"
+                );
                 for (expr, expected) in [
                     (
                         "(list tui/current-mind 'tui/current-mind)",
@@ -35,12 +48,12 @@ fn context_is_editable_and_expands_only_free_references_in_caller_scope() {
                         "2",
                     ),
                     (
-                        "(do (list (let tui/current-mind 9) tui/current-mind))",
+                        "((fn () (list (let tui/current-mind 9) tui/current-mind)))",
                         "({tui/current-mind 9} 9)",
                     ),
                     ("(quasiquote {x (unquote tui/current-mind)})", r#"{x "A"}"#),
-                    ("(do (let tui/current-mind 8) tui/current-mind)", "8"),
-                    ("(begin (let kept tui/current-mind) kept)", r#""A""#),
+                    ("((fn () (let tui/current-mind 8) tui/current-mind))", "8"),
+                    ("(do (let kept tui/current-mind) kept)", r#""A""#),
                     (
                         "(quasiquote (tui/current-mind (unquote tui/current-mind)))",
                         r#"(tui/current-mind "A")"#,
@@ -60,7 +73,7 @@ fn context_is_editable_and_expands_only_free_references_in_caller_scope() {
                 wire::once(
                     &conn,
                     Op::Eval,
-                    b"(begin (let tui/with-context (macro (context form) 42)) true)",
+                    b"(do (let tui/with-context (macro (context form) 42)) true)",
                 )
                 .await
                 .unwrap();

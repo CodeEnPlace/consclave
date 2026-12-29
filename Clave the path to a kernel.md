@@ -45,7 +45,7 @@ Dec 24, 2026 · @Freddie
 Every connected client may invoke a registered hand. Iroh authenticates the connection. A provider connects to the kernel and registers itself with one ordinary mutation. Constructing a handle has no binding effect; `let` installs it.
 
 ```lisp
-(begin (let hand/a7k3m2qx (clave/external-mutation "HAND_PUBLIC_KEY" '("hand"))) 'ok)
+(do (let hand/a7k3m2qx (clave/external-mutation "HAND_PUBLIC_KEY" '("hand"))) 'ok)
 (hand/a7k3m2qx 'version)                 ; 1
 (hand/a7k3m2qx 'public-key)              ; hex key string
 (let job (hand/a7k3m2qx 'bash '(5 "echo hello")))

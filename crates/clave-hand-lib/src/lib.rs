@@ -48,7 +48,7 @@ impl Hand {
             .collect();
         let binding = format!("hand/{suffix}");
         let registration = format!(
-            "(begin (let {binding} (clave/external-mutation \"{}\" '(\"{ROUTE}\"))) 'ok)",
+            "(do (let {binding} (clave/external-mutation \"{}\" '(\"{ROUTE}\"))) 'ok)",
             endpoint.id()
         );
         let ack = wire::once(&connection, Op::Eval, registration.as_bytes()).await?;

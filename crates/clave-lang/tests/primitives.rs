@@ -70,7 +70,7 @@ fn registered_primitives_share_the_evaluator_and_keep_their_operand_conventions(
         scope.install(primitive).unwrap();
     }
     let (scope, result) = block_on(evaluate(scope, &read(
-        "(begin (let alias expand) (do (let x 3) (eager (skip missing x) (alias missing (if true x missing)))))"
+        "(do (let alias expand) ((fn () (let x 3) (eager (skip missing x) (alias missing (if true x missing))))))"
     ).unwrap())).unwrap();
     assert_eq!(result, read("(3 3)").unwrap());
     assert_eq!(
@@ -141,7 +141,7 @@ fn malformed_reserved_calls_fault_despite_an_accepting_local_binding() {
     .unwrap();
     let result = block_on(evaluate(
         scope,
-        &read("(do (let if (fn () 7)) (if))").unwrap(),
+        &read("((fn () (let if (fn () 7)) (if)))").unwrap(),
     ));
     assert!(matches!(
         result,
@@ -157,8 +157,8 @@ fn malformed_reserved_calls_fault_despite_an_accepting_local_binding() {
 #[test]
 fn malformed_reserved_forms_do_not_inherit_an_accepting_bindings_purity() {
     for form in [
-        "(begin (let quote (fn () 1)) (clave/is-pure (quote)))",
-        "(begin (let fn (fn () 1)) (clave/is-pure (fn)))",
+        "(do (let quote (fn () 1)) (clave/is-pure (quote)))",
+        "(do (let fn (fn () 1)) (clave/is-pure (fn)))",
     ] {
         assert_eq!(
             block_on(evaluate(Scope::default(), &read(form).unwrap()))
