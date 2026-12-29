@@ -44,7 +44,7 @@ pub fn print(value: &Value) -> String {
             Part::Form(Value::Blob(id)) => {
                 write!(rendered, "#blob:{:016x}", u64::from_be_bytes(*id)).unwrap()
             }
-            Part::Form(Value::Native(name, _)) => tagged(&mut rendered, "native", name),
+            Part::Form(Value::Native(native)) => tagged(&mut rendered, "native", native.name),
             Part::Form(Value::ExternalQuery(peer, _)) => {
                 tagged(&mut rendered, "external-query", &peer.to_string())
             }

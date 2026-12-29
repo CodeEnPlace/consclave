@@ -1,4 +1,7 @@
-use clave_lang::{Error, Host, Interpreter, Scope, Value, evaluate, read};
+use clave_lang::{
+    Call, Error, Host, Interpreter, NativeEffect::Pure, Primitive, Scope, Step, Value, evaluate,
+    read,
+};
 use futures::{FutureExt, executor::block_on, future::BoxFuture};
 use std::{
     num::NonZeroUsize,
@@ -16,7 +19,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 
 // r[verify interpreter.readers]
 // r[verify host.native]
-fn identify(scope: Scope, _: Vec<Value>) -> BoxFuture<'static, clave_lang::Outcome> {
+fn identify(call: Call<'_>, _: Vec<Value>) -> BoxFuture<'_, Step<Value>> {
     async move {
         let (release, wait) = mpsc::channel();
         ARRIVAL
@@ -25,8 +28,7 @@ fn identify(scope: Scope, _: Vec<Value>) -> BoxFuture<'static, clave_lang::Outco
             .send((thread::current().id(), release))
             .unwrap();
         wait.recv_timeout(DEADLINE).unwrap();
-        let value = scope.lookup("x").unwrap().clone();
-        Ok((scope, value))
+        Ok(call.lookup("x").unwrap().clone())
     }
     .boxed()
 }
@@ -45,6 +47,9 @@ impl Host for ThreadProbe {
     }
 }
 
+// r[verify host.native]
+static IDENTIFY: Primitive = Primitive::function("identify", Pure, identify);
+
 // r[verify interpreter.readers]
 // r[verify value.persistence]
 // r[verify host.native]
@@ -55,9 +60,7 @@ fn readers_use_distinct_threads_and_keep_their_snapshot_across_publication() {
         ..Scope::default()
     };
     scope.bind_global("x", Value::num(1.)).unwrap();
-    scope
-        .bind_global("identify", Value::Native("identify".into(), identify))
-        .unwrap();
+    scope.install(&IDENTIFY).unwrap();
     let mut interpreter =
         Interpreter::new(scope.globals.clone(), NonZeroUsize::new(2).unwrap()).unwrap();
     let (tx, arrivals) = mpsc::channel();

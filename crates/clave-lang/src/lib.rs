@@ -5,8 +5,14 @@ mod error;
 pub use error::Error;
 // r[impl eval.transaction]
 mod eval;
+// r[impl eval.namespace]
+mod forms;
 // r[impl function.arguments]
 mod function;
+// r[impl host.native]
+mod primitive;
+pub use eval::{Step, Stop};
+pub use primitive::{Call, Handler, NativeEffect, Primitive};
 // r[impl value.predicate-inspection]
 mod inspect;
 // r[impl locks.entries]

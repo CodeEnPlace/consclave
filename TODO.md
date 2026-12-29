@@ -1,7 +1,7 @@
 # Kernel decisions before freeze
 
 1. [ ] Define one primitive registry. Move derived operations into Lisp.
-   - [ ] Specify evaluated arguments, raw syntax and effects. Which forms expand as native macros? Which require evaluator control?
+   - [x] Specify evaluated arguments, raw syntax and effects. Which forms expand as native macros? Which require evaluator control?
    - [ ] Sequence in the current scope with `do`. Remove `begin`; migrate disposable scopes to `((fn () …))`.
    - [ ] Remove `first` and `last`; use `get` at 0 and -1. Default missing keys and indexes to `()`. Add native `len` for maps and lists.
    - [ ] Rename `assoc` to `set`. Add `get-deep` and `set-deep` over key/index paths; preserve list-valued keys and entry locks.

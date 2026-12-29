@@ -56,7 +56,7 @@ r[limits.evaluation-depth]
 With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. Embedded callers supply the stack for direct evaluation. A default-sized host thread can overflow before the debug evaluator reaches the guard.
 
 r[eval.namespace]
-A name resolves to its nearest local binding, then its global binding, including in operator position. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
+A reserved operator with matching operand shape invokes its built-in definition. Otherwise a name resolves to its nearest local binding, then its global binding, including in operator position. Effect inspection uses the same reserved-operator lookup. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
 
 r[value.boolean]
 The booleans are the self-evaluating symbols `true` and `false`. Every value except `false` selects the true branch.
@@ -144,7 +144,7 @@ Each nested quasiquote adds one level for a matching unquote. Wrong arity, splic
 ## Effects and observation
 
 r[host.native]
-A host native receives the current scope and evaluated arguments. It returns a scope and value or a fault. In read-only evaluation, a native needs host approval and a change to the returned bindings faults.
+Native functions, forms and expanders use the same Rust primitive descriptor. A native function receives evaluated arguments in source order. A native form receives raw operands and controls their evaluation. A native expander receives raw operands and returns syntax evaluated once in the caller’s frame on a direct call. Handlers read the caller’s bindings and can evaluate a form under the caller’s depth and preview rules. A host binding used in read-only evaluation requires a pure handler declaration and host approval before operands are evaluated; reached binding changes fault. The effects of a macro expansion are unknown to static inspection.
 
 r[value.predicate-inspection]
 Inspection leaves the operand unevaluated. Data predicates recognize literals, quoted values and bound symbols. An operand that would require running a call yields `false`.

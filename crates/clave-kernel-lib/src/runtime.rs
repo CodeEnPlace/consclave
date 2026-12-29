@@ -1,5 +1,5 @@
 use crate::{
-    BlobStore, natives,
+    BlobStore,
     pending::{Call, Sample},
     wire::{self, Frame, message},
 };
@@ -146,8 +146,11 @@ use clave_lang::Error;
 impl Host for Calls {
     // r[impl kernel.initial]
     fn pure_native(&self, name: &str) -> bool {
-        !matches!(name, "fresh-id" | "now-ms") && natives::NATIVES.iter().any(|(k, _)| *k == name)
+        crate::natives::NATIVES
+            .iter()
+            .any(|primitive| primitive.name == name)
     }
+
     // r[impl external.invocation]
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error> {
         let (peer, path) = match external {

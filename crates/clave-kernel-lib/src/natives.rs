@@ -1,17 +1,20 @@
 //! The kernel's initial bindings. All native functions here operate on their arguments only.
-use clave_lang::{Error, NativeFn, Object, Outcome, Scope, Value};
+use clave_lang::{
+    Call, Error,
+    NativeEffect::{Impure, Pure},
+    Object, Primitive, Step, Value,
+};
 use futures::{FutureExt, future::BoxFuture};
 use std::cmp::Ordering;
 
 // r[impl kernel.initial]
 macro_rules! native {
     ($name:ident, $prepare:ident, |$s:ident,$args:ident| $body:block) => {
-        fn $name(scope: Scope, args: Vec<Value>) -> BoxFuture<'static, Outcome> {
-            fn run($s: &Scope, $args: Vec<Value>) -> Result<Value, Error> $body
+        fn $name(call: Call<'_>, args: Vec<Value>) -> BoxFuture<'_, Step<Value>> {
+            fn run($s: &Call<'_>, $args: Vec<Value>) -> Result<Value, Error> $body
             async move {
-                let args=$prepare(args,scope.inspect).await?;
-                let result=run(&scope,args)?;
-                Ok((scope,result))
+                let args=$prepare(args,call.inspecting()).await?;
+                Ok(run(&call,args)?)
             }.boxed()
         }
     };
@@ -129,7 +132,7 @@ native!(assoc, object_args, |scope, args| {
     match args.as_slice() {
         [Value::Map(o), key, v] => {
             let mut o = o.clone();
-            o.set(key.clone(), v.clone(), scope.effective_authority())?;
+            o.set(key.clone(), v.clone(), scope.authority())?;
             Ok(Value::Map(o))
         }
         [Value::List(xs), key, v] => {
@@ -338,38 +341,38 @@ native!(type_of, unchanged, |_scope, args| {
     }))
 });
 // r[impl kernel.initial]
-pub const NATIVES: &[(&str, NativeFn)] = &[
-    ("+", add),
-    ("-", subtract),
-    ("*", multiply),
-    ("=", eq),
-    ("<", less),
-    ("list", list),
-    ("get", get),
-    ("assoc", assoc),
-    ("cons", cons),
-    ("first", first),
-    ("last", last),
-    ("append", append),
-    ("concat", concat),
-    ("rest", rest),
-    ("keys", keys),
-    ("string->list", string_to_list),
-    ("list->string", list_to_string),
-    ("type-of", type_of),
-    ("fresh-id", fresh_id),
-    ("now-ms", now_ms),
-    ("read", parse),
-    ("print", render),
-    ("uneval", uneval),
-    ("clave/external-query", external_query),
-    ("clave/external-mutation", external_mutation),
+pub const NATIVES: &[Primitive] = &[
+    Primitive::function("+", Pure, add),
+    Primitive::function("-", Pure, subtract),
+    Primitive::function("*", Pure, multiply),
+    Primitive::function("=", Pure, eq),
+    Primitive::function("<", Pure, less),
+    Primitive::function("list", Pure, list),
+    Primitive::function("get", Pure, get),
+    Primitive::function("assoc", Pure, assoc),
+    Primitive::function("cons", Pure, cons),
+    Primitive::function("first", Pure, first),
+    Primitive::function("last", Pure, last),
+    Primitive::function("append", Pure, append),
+    Primitive::function("concat", Pure, concat),
+    Primitive::function("rest", Pure, rest),
+    Primitive::function("keys", Pure, keys),
+    Primitive::function("string->list", Pure, string_to_list),
+    Primitive::function("list->string", Pure, list_to_string),
+    Primitive::function("type-of", Pure, type_of),
+    Primitive::function("fresh-id", Impure, fresh_id),
+    Primitive::function("now-ms", Impure, now_ms),
+    Primitive::function("read", Pure, parse),
+    Primitive::function("print", Pure, render),
+    Primitive::function("uneval", Pure, uneval),
+    Primitive::function("clave/external-query", Pure, external_query),
+    Primitive::function("clave/external-mutation", Pure, external_mutation),
 ];
 // r[impl kernel.initial]
 pub fn initial() -> Object {
     NATIVES
         .iter()
-        .map(|(name, f)| (Value::sym(*name), Value::Native((*name).into(), *f)))
+        .map(|native| (Value::sym(native.name), Value::Native(native)))
         .collect::<im::OrdMap<_, _>>()
         .into()
 }

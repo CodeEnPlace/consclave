@@ -31,8 +31,12 @@ The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(assoc m 'b 3)
 
 ## Read the implementation
 
-Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. [Evaluation](src/eval.rs) defines the special forms and call dispatch. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Inspection](src/inspect.rs) computes effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
+Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. [Reserved forms](src/forms.rs) declare operand shapes, handlers and inspection rules. [Evaluation](src/eval.rs) dispatches calls. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Inspection](src/inspect.rs) computes effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
 
 ## Concurrent evaluation
 
 An `Interpreter` owns the published root on its creating thread. The writer evaluates changes and publishes a new persistent object. `Interpreter::read` captures the current root and runs read-only evaluation on a worker pool. Existing reads keep their captured bindings while new reads see the latest publication. Pending externals still share their live sample stream. Drop a read handle to cancel a suspended read.
+
+## Defining Rust primitives
+
+Use a static `Primitive` with `function` for evaluated values, `form` for raw operands with evaluator control, or `expander` for raw operands that produce caller-evaluated syntax. All three install with `scope.install(&DEFINITION)?`. Each handler receives a `Call` and its operands. `call.eval(form)` preserves the caller’s frame, depth, read-only mode and preview behavior. A read-only host call requires both `NativeEffect::Pure` and explicit `Host::pure_native` approval of the definition’s name, including calls through aliases. Inspection never runs a transformer. The [integration example](tests/primitives.rs) exercises all three conventions.

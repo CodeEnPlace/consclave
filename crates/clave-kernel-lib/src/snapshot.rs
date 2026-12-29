@@ -44,7 +44,7 @@ pub(crate) fn uneval(value: &Value) -> Result<Value, clave_lang::Error> {
         Ok(match value {
             Value::Number(_) | Value::String(_) | Value::Blob(_) => value.clone(),
             Value::Symbol(_) => quoted(value.clone()),
-            Value::Native(name, _) => Value::sym(name),
+            Value::Native(native) => Value::sym(native.name),
             Value::List(xs) => tagged(
                 "list",
                 xs.iter().map(&mut child).collect::<Result<Vec<_>, _>>()?,
@@ -172,7 +172,7 @@ impl Writer {
         let def = match v {
             Value::Number(_) | Value::Blob(_) | Value::String(_) => return Ok(v.clone()),
             Value::Symbol(_) => return Ok(quoted(v.clone())),
-            Value::Native(name, _) => return Ok(Value::sym(name)),
+            Value::Native(native) => return Ok(Value::sym(native.name)),
             Value::List(xs) => tagged(
                 "list",
                 xs.iter()

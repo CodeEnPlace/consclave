@@ -1,5 +1,5 @@
 //! Inspect syntax and the current bindings. No evaluation or host calls take place.
-use crate::{Scope, Value};
+use crate::{Scope, Value, forms::Analysis, primitive::Mode};
 use im::Vector;
 use std::collections::HashSet;
 
@@ -28,15 +28,19 @@ pub(crate) fn predicate(scope: &Scope, test: &str, form: &Value) -> Value {
         _ => {
             let mut seen = HashSet::new();
             let effect = match (form, value) {
-                (Value::List(xs), _) if xs.front() == Some(&Value::sym("fn")) => match xs.get(1) {
-                    Some(Value::List(params)) => body_effect(
-                        &mut scope.clone(),
-                        params,
-                        &xs.iter().skip(2).cloned().collect(),
-                        &mut seen,
-                    ),
-                    _ => UnknownOrIrreversible,
-                },
+                (Value::List(xs), _)
+                    if crate::forms::resolve(xs).is_some_and(|s| s.primitive.name == "fn") =>
+                {
+                    match xs.get(1) {
+                        Some(Value::List(params)) => body_effect(
+                            &mut scope.clone(),
+                            params,
+                            &xs.iter().skip(2).cloned().collect(),
+                            &mut seen,
+                        ),
+                        _ => UnknownOrIrreversible,
+                    }
+                }
                 (Value::List(_), _) => expression(&mut scope.clone(), form, &mut seen),
                 (_, Some(v)) => value_effect(scope, v, &mut seen),
                 (_, None) => UnknownOrIrreversible,
@@ -77,7 +81,9 @@ pub(crate) fn pure_callable(scope: &Scope, value: &Value) -> bool {
 fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect {
     match value {
         Value::ExternalMutation(..) => UnknownOrIrreversible,
-        Value::Native(name, _) if !scope.host.as_ref().is_some_and(|h| h.pure_native(name)) => {
+        Value::Native(primitive)
+            if !primitive.approved(scope) || primitive.mode == Mode::Expand =>
+        {
             UnknownOrIrreversible
         }
         Value::Function { is_macro: true, .. } => UnknownOrIrreversible,
@@ -146,18 +152,10 @@ fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effec
         return UnknownOrIrreversible;
     };
     let args = xs.iter().skip(1);
-    match tag.as_str() {
-        "quote"
-        | "fn"
-        | "macro"
-        | "clave/is-pure"
-        | "clave/is-unwindable"
-        | "clave/is-volatile"
-        | "clave/is-external"
-        | "clave/is-plain"
-        | "clave/locked-by" => Pure,
-        "eval" | "quasiquote" => UnknownOrIrreversible,
-        "apply" | "map" | "filter" | "find" => {
+    match crate::forms::resolve(xs).map(|syntax| syntax.analysis) {
+        Some(Analysis::Literal) => Pure,
+        Some(Analysis::Unknown) => UnknownOrIrreversible,
+        Some(Analysis::Apply) => {
             let Some(Value::Symbol(target)) = xs.get(1) else {
                 return UnknownOrIrreversible;
             };
@@ -172,11 +170,10 @@ fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effec
             };
             effect.max(sequence(scope, args.skip(1), seen))
         }
-        "lock" | "unlock" => Unwindable,
-        "begin" | "if" => sequence(scope, args, seen),
-        "peek" if xs.len() == 2 => Pure,
-        "do" => sequence(&mut scope.clone(), args, seen),
-        "let" => {
+        Some(Analysis::Lock) => Unwindable,
+        Some(Analysis::Sequence) => sequence(scope, args, seen),
+        Some(Analysis::Local) => sequence(&mut scope.clone(), args, seen),
+        Some(Analysis::Bind) => {
             let mut effect = Unwindable;
             let mut args = args;
             while let Some(key) = args.next() {

@@ -38,7 +38,7 @@ impl Storage {
             Ok(text) => {
                 // r[impl kernel.list-upgrade]
                 let mut saved = snapshot::load(&text)?;
-                if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(name, _)) if name == "list")
+                if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
                 {
                     for (key, native) in natives::initial().entries {
                         if matches!(&key, Value::Symbol(name) if matches!(name.as_str(), "uneval" | "last" | "append" | "concat" | "fresh-id" | "now-ms" | "type-of"))

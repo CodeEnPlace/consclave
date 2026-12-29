@@ -8,8 +8,6 @@ use std::{cmp::Ordering, fmt, sync::Arc};
 use crate::Error;
 // r[impl eval.transaction]
 pub type Outcome = Result<(Scope, Value), Error>;
-// r[impl host.native]
-pub type NativeFn = fn(Scope, Vec<Value>) -> BoxFuture<'static, Outcome>;
 
 // r[impl volatile.alias]
 // r[impl volatile.demand]
@@ -36,7 +34,7 @@ pub enum Value {
     Blob([u8; 8]),
     ExternalQuery(PublicKey, Vector<String>),
     ExternalMutation(PublicKey, Vector<String>),
-    Native(String, NativeFn),
+    Native(&'static crate::Primitive),
     Function {
         id: u64,
         parameters: Vector<Value>,
@@ -117,9 +115,8 @@ impl Ord for Value {
     fn cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => a.cmp(b),
-            (Self::Symbol(a), Self::Symbol(b))
-            | (Self::String(a), Self::String(b))
-            | (Self::Native(a, _), Self::Native(b, _)) => a.cmp(b),
+            (Self::Symbol(a), Self::Symbol(b)) | (Self::String(a), Self::String(b)) => a.cmp(b),
+            (Self::Native(a), Self::Native(b)) => a.name.cmp(b.name),
             (Self::List(a), Self::List(b)) => a.cmp(b),
             (Self::Map(a), Self::Map(b)) => a.cmp(b),
             (Self::Blob(a), Self::Blob(b)) => a.cmp(b),

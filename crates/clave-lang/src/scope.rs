@@ -22,12 +22,17 @@ pub struct Scope {
 // r[impl host.native]
 // r[impl value.plain]
 pub trait Host: Send + Sync {
-    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
     fn pure_native(&self, name: &str) -> bool;
+    fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
 }
 
 // r[impl scope.root]
 impl Scope {
+    // r[impl host.native]
+    pub fn install(&mut self, primitive: &'static crate::Primitive) -> Result<(), Error> {
+        self.bind_global(primitive.name, Value::Native(primitive))
+    }
+
     // r[impl locks.admin]
     pub fn bind_global(&mut self, key: &str, value: Value) -> Result<(), Error> {
         if self.inspect {
