@@ -233,15 +233,16 @@ pub(super) async fn finish_tool(
     mind: &str,
     branch: &Value,
     anchor: (usize, &str),
-    entry: &str,
+    entry: (&str, Option<&str>),
     staged_id: Option<&str>,
+    archive: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let (index, anchor) = anchor;
     let anchor = print(&Value::String(anchor.into()));
     let list = entries(mind);
-    let spliced = splice(&list, &anchor, "entry", &[entry.to_owned()]);
+    let spliced = splice(&list, &anchor, "entry", &["completed".to_owned()]);
     let updated = format!(
-        "(if (= {} {anchor}) (append {list} {entry}) {spliced})",
+        "(if (= {} {anchor}) (append {list} completed) {spliced})",
         tail_form(mind)
     );
     let next = format!("(set {} 'transcript {updated})", record(mind));
@@ -254,12 +255,44 @@ pub(super) async fn finish_tool(
     } else {
         ("true".into(), next)
     };
-    let form = format!(
-        "(if (= (get (get {list} {index}) 0) {anchor})
-        (if {ready} (do (let minds (set minds \"{mind}\" {next})) true) false) false)"
-    );
-    mutate(connection, &on_branch(mind, branch, &form, "false")).await?;
+    let publication = |entry: &str| {
+        let publish =
+            format!("(let minds ((fn (completed) (set minds \"{mind}\" {next})) {entry}))");
+        let publish = if let Some((key, original)) = archive {
+            let archive = crate::mind::tool_archive(mind);
+            let occupied = super::result::occupied(&archive, key);
+            let key = print(&Value::String(key.into()));
+            format!(
+                "(if {occupied} false (do (let {archive} (set {archive} {key} {original})) {publish} true))"
+            )
+        } else {
+            format!("(do {publish} true)")
+        };
+        let form = format!(
+            "(if (= (get (get {list} {index}) 0) {anchor}) (if {ready} {publish} false) false)"
+        );
+        on_branch(mind, branch, &form, "false")
+    };
+    let form = publication_frame(publication, entry, clave_kernel_lib::wire::FRAME_LIMIT)?;
+    mutate(connection, &form).await?;
     Ok(())
+}
+
+// r[impl minds.result-budget]
+fn publication_frame(
+    build: impl Fn(&str) -> String,
+    (entry, blocked): (&str, Option<&str>),
+    limit: usize,
+) -> Result<String, String> {
+    let form = build(entry);
+    if let Some(blocked) = blocked {
+        // The wire writes a canonical form, expanding quote abbreviations before its byte check.
+        let encoded = print(&clave_lang::read(&form)?);
+        if encoded.len() > limit {
+            return Ok(build(blocked));
+        }
+    }
+    Ok(form)
 }
 
 // r[impl minds.history-authority]
@@ -304,6 +337,28 @@ pub(crate) fn data_entry(id: &str, at: u128, kind: &str, data: &Value) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // r[verify minds.result-budget]
+    #[test]
+    fn publication_uses_the_blocked_entry_only_when_the_entire_encoded_request_exceeds_the_frame() {
+        let publish = |entry: &str| {
+            format!("(if ready (do (let archived original result {entry}) true) false)")
+        };
+        let entry = "'{status ok output \"éééééééééééééééé\"}";
+        let blocked = "'{status blocked archive-id \"call0001\"}";
+        let exact = publish(entry);
+        let bytes = print(&clave_lang::read(&exact).unwrap()).len();
+        assert!(exact.len() < bytes);
+        assert!(print(&clave_lang::read(&publish(blocked)).unwrap()).len() < bytes);
+        assert_eq!(
+            publication_frame(publish, (entry, Some(blocked)), bytes).unwrap(),
+            exact
+        );
+        assert_eq!(
+            publication_frame(publish, (entry, Some(blocked)), bytes - 1).unwrap(),
+            publish(blocked)
+        );
+    }
 
     // r[verify minds.history-authority]
     // r[verify minds.stream-volatile]

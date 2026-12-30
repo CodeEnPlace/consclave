@@ -4,6 +4,8 @@
 //! the mind's own key, prompts captured into a startup entry, reverse-call binding registered. From there the
 //! driver does one thing in a loop: read the transcript, ask whether r[minds.scheduler] wants a request, and
 //! if so run exactly one.
+// r[impl minds.result-budget]
+mod result;
 // r[impl minds.history-authority]
 mod state;
 // r[impl minds.stream-volatile]
@@ -217,24 +219,29 @@ async fn run_tool(
             fault = Some(reason);
         }
     }
-    let (status, output) = match fault {
-        Some(reason) => ("error", print(&Value::String(reason))),
-        None => ("ok", format!("(eval (list 'quote {output}))")),
+    let original = format!("(eval (list 'quote {output}))");
+    let result = match fault {
+        Some(reason) => result::ToolResult::Fault(reason),
+        None => result::limit(connection, mind, call.id, &result::settled_outer(&output)).await?,
     };
-    let entry = data_entry(
-        &turn.fresh_id(),
-        now(),
-        "tool_result",
-        &Value::Map(
-            map([
-                ("call_id", string(call.id)),
-                ("request_id", string(call.request_id)),
-                ("status", Value::sym(status)),
-            ])
-            .into(),
-        ),
-    );
-    let entry = format!("(set-deep {entry} '(3 output) {output})");
+    let result_id = turn.fresh_id();
+    let entry = result.entry(&result_id, call.id, call.request_id, &original);
+    let blocked = if let result::ToolResult::Reduced { key, .. } = &result {
+        let diagnostic = format!(
+            "Tool result publication exceeds the wire frame limit. Original: (get-deep {} '({})). Select a smaller subtree or compute a summary.",
+            mind::tool_archive(mind),
+            print(&string(key))
+        );
+        Some(
+            result::ToolResult::Blocked {
+                key: key.clone(),
+                diagnostic,
+            }
+            .entry(&result_id, call.id, call.request_id, &original),
+        )
+    } else {
+        None
+    };
     let index = turn.consumed - 1;
     let anchor = turn::Entry::read(&entries[index])
         .ok_or("missing tool result anchor")?
@@ -244,8 +251,9 @@ async fn run_tool(
         mind,
         &history.branch,
         (index, anchor),
-        &entry,
+        (&entry, blocked.as_deref()),
         staged.then_some(call.id),
+        result.archive_id().map(|id| (id, original.as_str())),
     )
     .await?;
     Ok(true)

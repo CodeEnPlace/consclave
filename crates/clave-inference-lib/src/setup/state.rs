@@ -166,6 +166,10 @@ pub(super) async fn initialize(
     relay_url: Option<&str>,
 ) -> Result<(), String> {
     seed_maps(connection).await?;
+    // r[impl minds.result-budget]
+    if !present(connection, "minds/max-lisp-chars").await? {
+        mutate(connection, &format!("(if (clave/is-plain minds/max-lisp-chars) true (do (let minds/max-lisp-chars {}) true))", crate::mind::DEFAULT_BUDGET)).await?;
+    }
     throwaway(peer, relay_url, async |connection| {
         seed_default(connection).await?;
         super::mail::seed(connection).await
@@ -316,7 +320,20 @@ pub(super) async fn ensure(
             return Err(format!("mind {mind} record changed before initialization"));
         }
     }
-    confirm(connection, mind, &expected).await
+    confirm(connection, mind, &expected).await?;
+    // r[impl minds.result-budget]
+    let archive = crate::mind::tool_archive(mind);
+    if !present(connection, &archive).await? {
+        mutate(
+            connection,
+            &format!("(do (let {archive} {{}}) (lock {archive}) true)"),
+        )
+        .await?;
+    }
+    if owner(connection, &archive).await? != Some(expected) {
+        return Err(format!("{archive} must be owned by its mind"));
+    }
+    Ok(())
 }
 
 // r[impl minds.provider]

@@ -11,3 +11,5 @@ pub mod providers;
 pub mod setup;
 // r[impl minds.discovery]
 pub mod registry;
+// r[impl minds.result-budget]
+pub mod reducer;

@@ -43,7 +43,7 @@
   (let tui/tool (fn (entry result)
     (if (= (type-of result) 'list)
         (tui/tool-result (tui/field entry 'source "") (= (tui/field result 'status 'error) 'ok)
-                         (tui/field result 'output ""))
+                         (tui/field result 'output (tui/field result 'diagnostic "")))
         (list 'live 'yellow (tui/field entry 'source "")))))
   ; r[impl tui.tool-renderer]
   (let tui/finish (fn (entry)

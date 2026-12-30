@@ -9,14 +9,14 @@
    - [x] Move `filter` and short-circuiting `find` into Lisp. Verify long lists, effects, evaluation order and lazy fallback.
 2. [x] Correct inferer tool handling.
    - [x] Keep `read` as the native Lisp parser.
-   - [x] Store each successful Lisp tool result as its original value in the inference transcript.
+   - [x] Keep settled Lisp tool results as values through transcript insertion and size limiting.
    - [x] Render transcript values directly in the TUI.
    - [x] Print tool results at the provider API boundary when text is required.
-3. [ ] Design a general result-size limit before transcript insertion.
-   - [ ] Test a call returning `minds` with several full transcripts.
-   - [ ] Explore a printed-byte budget and subtree lookups such as `(get-deep minds '(ID index))`.
-   - [ ] Recover original values after root changes and handle computed values without paths.
-   - [ ] Distinguish generated lookups from identical literal lists.
+3. [x] Limit tool results in the inferer before transcript insertion.
+   - [x] Test a call returning `minds` with several full transcripts.
+   - [x] Limit printed Unicode characters with `minds/max-lisp-chars`. Replace whole depths with archive lookups.
+   - [x] Recover original values after root changes and handle computed values without paths.
+   - [x] Distinguish generated lookups from identical literal lists.
 4. [ ] Define functions as Lisp source plus lexical captures.
    - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
 5. [ ] Choose a performance escape hatch.

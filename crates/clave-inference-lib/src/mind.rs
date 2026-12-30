@@ -27,6 +27,14 @@ pub(crate) fn record(mind: &str) -> String {
     format!("(get minds \"{mind}\")")
 }
 
+// r[impl minds.result-budget]
+pub(crate) const DEFAULT_BUDGET: usize = 16_384;
+
+// r[impl minds.result-budget]
+pub(crate) fn tool_archive(mind: &str) -> String {
+    format!("minds/{mind}/tool-results")
+}
+
 pub(crate) use clave_kernel_lib::{now, random_id};
 
 // r[impl minds.discovery]

@@ -18,7 +18,7 @@ pub const BLOB_ALPN: &[u8] = b"clave-kernel/1";
 // r[impl server.transport]
 const INVOCATION: u8 = 0x80;
 // r[impl server.transport]
-const LIMIT: usize = 64 * 1024 * 1024;
+pub const FRAME_LIMIT: usize = 64 * 1024 * 1024;
 // r[impl server.transport]
 const TOO_LARGE: &str = "control form exceeds 64 MiB";
 
@@ -88,7 +88,7 @@ impl Control {
             }
             let end = chunk.iter().position(|b| *b == b'\n');
             let len = end.unwrap_or(chunk.len());
-            if len > LIMIT - self.pending.len() {
+            if len > FRAME_LIMIT - self.pending.len() {
                 return Err(TOO_LARGE.into());
             }
             self.pending.extend_from_slice(&chunk[..len]);
@@ -117,7 +117,7 @@ async fn line(tx: &mut SendStream, form: &Value) -> Result<(), String> {
 }
 // r[impl server.transport]
 pub(crate) async fn write_line(tx: &mut SendStream, text: &[u8]) -> Result<(), String> {
-    if text.len() > LIMIT {
+    if text.len() > FRAME_LIMIT {
         return Err(TOO_LARGE.into());
     }
     tx.write_all(text).await.map_err(message)?;
@@ -440,7 +440,7 @@ async fn finish_tagged(
         Err(reason) => Value::list([Value::sym("error"), Value::String(reason)]),
     };
     let text = print(&response);
-    if text.len() > LIMIT {
+    if text.len() > FRAME_LIMIT {
         line(
             tx,
             &Value::list([Value::sym("error"), Value::String(TOO_LARGE.into())]),
@@ -457,7 +457,7 @@ pub(crate) async fn blob_frame(rx: &mut RecvStream) -> Result<Frame, String> {
     let mut head = [0; 5];
     rx.read_exact(&mut head).await.map_err(message)?;
     let size = u32::from_be_bytes(head[1..].try_into().unwrap()) as usize;
-    if size > LIMIT {
+    if size > FRAME_LIMIT {
         return Err("reply exceeds frame limit".into());
     }
     let mut data = vec![0; size];
@@ -472,7 +472,7 @@ pub(crate) async fn blob_frame(rx: &mut RecvStream) -> Result<Frame, String> {
 // r[impl blob.transfer]
 // r[impl blob.frames]
 async fn write(tx: &mut SendStream, tag: u8, data: &[u8]) -> Result<(), String> {
-    if data.len() > LIMIT {
+    if data.len() > FRAME_LIMIT {
         return Err("reply exceeds frame limit".into());
     }
     tx.write_all(&[tag]).await.map_err(message)?;

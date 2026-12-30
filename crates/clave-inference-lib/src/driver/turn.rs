@@ -87,10 +87,10 @@ impl<'a> Entry<'a> {
 
     // r[impl minds.tool]
     fn result(&self, call: Call<'a>) -> Option<Message<'a>> {
-        let value = self.field("output")?;
         let output = match symbol(self.field("status")?)? {
-            "ok" => Ok(value),
-            "error" => Err(text(value)?),
+            "ok" => Ok(self.field("output")?),
+            "error" => Err(text(self.field("output")?)?),
+            "blocked" => Err(text(self.field("diagnostic")?)?),
             _ => return None,
         };
         Some(Message::Result { call, output })
