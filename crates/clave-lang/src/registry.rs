@@ -83,8 +83,8 @@ stock! {
     "read" => Eager, Host(Pure), Exact(1), parse;
     "print" => Eager, Host(Pure), Exact(1), render;
     "uneval" => Eager, Host(Pure), Exact(1), uneval;
-    "clave/external-query" => Eager, Host(Pure), Exact(2), external_query;
-    "clave/external-mutation" => Eager, Host(Pure), Exact(2), external_mutation;
+    "clave/external-query" => Eager, Host(Pure), Exact(1), external_query;
+    "clave/external-mutation" => Eager, Host(Pure), Exact(1), external_mutation;
 }
 
 // r[impl kernel.initial]
@@ -598,26 +598,16 @@ native!(uneval, unchanged, |_scope, args| {
 });
 // r[impl external.handle]
 fn external(args: &[Value], query: bool) -> Result<Value, Error> {
-    let [Value::String(peer), Value::List(parts)] = args else {
-        return Err(Error::TypeMismatch("expected peer key and path list"));
+    let [Value::String(peer)] = args else {
+        return Err(Error::TypeMismatch("expected external service key"));
     };
     let peer = peer
         .parse::<crate::PublicKey>()
         .map_err(|e| Error::InvalidPublicKey(e.to_string()))?;
-    if parts.is_empty() {
-        return Err(Error::InvalidArguments("empty external path"));
-    }
-    let path = parts
-        .iter()
-        .map(|part| match part {
-            Value::String(s) => Ok(s.clone()),
-            _ => Err(Error::TypeMismatch("expected string path component")),
-        })
-        .collect::<Result<_, _>>()?;
     Ok(if query {
-        Value::ExternalQuery(peer, path)
+        Value::ExternalQuery(peer)
     } else {
-        Value::ExternalMutation(peer, path)
+        Value::ExternalMutation(peer)
     })
 }
 // r[impl external.handle]

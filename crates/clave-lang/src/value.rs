@@ -32,8 +32,8 @@ pub enum Value {
     List(Vector<Value>),
     Map(crate::Object),
     Blob([u8; 8]),
-    ExternalQuery(PublicKey, Vector<String>),
-    ExternalMutation(PublicKey, Vector<String>),
+    ExternalQuery(PublicKey),
+    ExternalMutation(PublicKey),
     Native(&'static crate::Primitive),
     Volatile(Arc<dyn Pending>),
 }
@@ -116,8 +116,8 @@ impl Ord for Value {
             (Self::List(a), Self::List(b)) => a.cmp(b),
             (Self::Map(a), Self::Map(b)) => a.cmp(b),
             (Self::Blob(a), Self::Blob(b)) => a.cmp(b),
-            (Self::ExternalQuery(a, p), Self::ExternalQuery(b, q))
-            | (Self::ExternalMutation(a, p), Self::ExternalMutation(b, q)) => (a, p).cmp(&(b, q)),
+            (Self::ExternalQuery(a), Self::ExternalQuery(b))
+            | (Self::ExternalMutation(a), Self::ExternalMutation(b)) => a.cmp(b),
             (Self::Volatile(a), Self::Volatile(b)) => a.id().cmp(&b.id()),
             _ => self.rank().cmp(&other.rank()),
         }

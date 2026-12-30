@@ -30,13 +30,6 @@ async fn read_paths_cancel_local_let_before_its_initializer() {
                 let err = wire::once(&conn, op, b"(f)").await.unwrap_err();
                 assert!(err.contains("read-only"), "{op:?}: {err}");
             }
-            let (mut request, mut reply) = conn.open_bi().await.unwrap();
-            request.write_all(&[136]).await.unwrap();
-            request.write_all(b"((\"f\") ())\n").await.unwrap();
-            assert_eq!(
-                reply.read_to_end(256).await.unwrap(),
-                b"(error \"binding in read-only evaluation\")\n"
-            );
             kernel.shutdown().await.unwrap();
         })
         .await;
@@ -54,7 +47,6 @@ async fn query_returns_one_result_and_cannot_publish_bindings() {
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             wire::once(&conn, Op::Eval, b"(let count 7)").await.unwrap();
-            assert_eq!(Op::Query as u8, 8);
             let mut reply = wire::request(&conn, Op::Query, b"(+ count 1)")
                 .await
                 .unwrap();

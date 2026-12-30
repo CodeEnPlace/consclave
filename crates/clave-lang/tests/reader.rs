@@ -61,8 +61,8 @@ fn values_have_stable_order_and_runtime_descriptions() {
     use clave_lang::{Scope, evaluate};
     use futures::executor::block_on;
     let peer = iroh_base::SecretKey::generate().public();
-    let query = Value::ExternalQuery(peer, ["a".to_owned()].into_iter().collect());
-    let mutation = Value::ExternalMutation(peer, Default::default());
+    let query = Value::ExternalQuery(peer);
+    let mutation = Value::ExternalMutation(peer);
     let (_, f) = block_on(evaluate(Scope::default(), &read("(fn () 1)").unwrap())).unwrap();
     assert_eq!(f, f.clone());
     let kinds = [
@@ -96,7 +96,7 @@ fn predicates_inspect_values_without_dispatching_calls() {
     let peer = iroh_base::SecretKey::generate().public();
     let mut scope = Scope::default();
     scope
-        .bind_global("query", Value::ExternalQuery(peer, Default::default()))
+        .bind_global("query", Value::ExternalQuery(peer))
         .unwrap();
     for (source, expected) in [
         ("(clave/is-external query)", true),

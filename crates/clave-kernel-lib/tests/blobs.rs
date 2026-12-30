@@ -39,7 +39,10 @@ async fn file_transfer_streams_past_the_expression_frame_limit() {
             .await
             .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
-            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            let conn = client
+                .connect(kernel.addr(), wire::BLOB_ALPN)
+                .await
+                .unwrap();
             let id = upload(&conn, &src).await.unwrap();
             download(&conn, id, &dst).await.unwrap();
             let digest = |p| {
@@ -57,7 +60,7 @@ async fn file_transfer_streams_past_the_expression_frame_limit() {
 // r[verify blob.frames]
 // r[verify blob.transfer]
 #[tokio::test(flavor = "current_thread")]
-async fn binary_clients_exchange_length_prefixed_frames_on_both_alpns() {
+async fn binary_clients_exchange_length_prefixed_frames_on_the_blob_alpn() {
     use clave_kernel_lib::{Kernel, wire};
     use iroh::{Endpoint, endpoint::presets};
 
@@ -68,8 +71,11 @@ async fn binary_clients_exchange_length_prefixed_frames_on_both_alpns() {
                 .await
                 .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
-            for alpn in [wire::ALPN, wire::BLOB_ALPN] {
-                let conn = client.connect(kernel.addr(), alpn).await.unwrap();
+            {
+                let conn = client
+                    .connect(kernel.addr(), wire::BLOB_ALPN)
+                    .await
+                    .unwrap();
                 let (mut tx, mut rx) = conn.open_bi().await.unwrap();
                 tx.write_all(&[6, 255]).await.unwrap();
                 tx.finish().unwrap();

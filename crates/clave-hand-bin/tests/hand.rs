@@ -63,7 +63,11 @@ async fn hand_registers_one_callable_and_serves_metadata() {
                     .unwrap(),
                 b"1"
             );
-            let expected = format!("\"{}\"", key(&identity).unwrap().public());
+            let service_key = key(&identity).unwrap().public();
+            let caller_path = identity.with_added_extension("caller");
+            assert!(caller_path.is_file());
+            assert_ne!(service_key, key(&caller_path).unwrap().public());
+            let expected = format!("\"{service_key}\"");
             assert_eq!(
                 wire::once(&conn, Op::Eval, format!("({name} 'public-key)").as_bytes())
                     .await
@@ -285,6 +289,7 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
         let addr = kernel.addr();
         let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
         let client = Endpoint::bind(presets::N0).await.unwrap();
+        let binary = client.connect(addr.clone(), wire::BLOB_ALPN).await.unwrap();
         let conn = wire::connect(&client, addr).await.unwrap();
         let mut hand = Command::new(env!("CARGO_BIN_EXE_clave-hand"))
             .env("CLAVE_PEER", peer)
@@ -340,7 +345,7 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
             Value::Blob(expected)
         );
         assert_eq!(
-            wire::once(&conn, Op::BlobGet, &expected).await.unwrap(),
+            wire::once(&binary, Op::BlobGet, &expected).await.unwrap(),
             payload
         );
 
@@ -376,7 +381,7 @@ async fn bash_blob_publishes_only_terminal_stdout_and_bounds_failure_diagnostics
             );
         }
         let discarded = reference.put(b"private-stdout").unwrap();
-        assert!(wire::once(&conn, Op::BlobGet, &discarded).await.is_err());
+        assert!(wire::once(&binary, Op::BlobGet, &discarded).await.is_err());
         hand.kill().await.unwrap();
         kernel.shutdown().await.unwrap();
     };

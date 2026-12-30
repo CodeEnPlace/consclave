@@ -37,15 +37,11 @@ The kernel starts with arithmetic, comparison, list, object, source-text and ext
 
 ## External providers
 
-The [echo process](examples/echo.rs) opens one authenticated connection to the kernel and runs an ordinary mutation to bind its external. For example, `(do (let echo (clave/external-query "PUBLIC_KEY" '("echo"))) true)` registers a query. Use `clave/external-mutation` for a provider with effects. The kernel remembers the authenticated peer’s return connection and opens a fresh bidirectional stream per call. A call addressed to the kernel's own key resolves through its root.
+The [echo process](examples/echo.rs) identifies one service with its own iroh key. It sends `(register)` to the kernel on a unidirectional external-protocol stream and waits for the readiness acknowledgement. A separate caller key publishes `(do (let echo (clave/external-query "SERVICE_KEY")) true)` on the kernel. Use `clave/external-mutation` for services with effects.
 
-The control ALPN is `clave-kernel/3`. Each stream begins with one mode byte. Client requests use 0 for mutation, 1 for subscription and 8 for query. External invocations have two modes, 128 for mutation and 136 for query. Every following message is one LF-terminated UTF-8 S-expression. Use the Clave printer to escape embedded newlines. A forward request contains its Lisp expression. A reverse invocation contains `(path arguments)`, e.g. `(("echo") ("hello"))`. No FIN is required to start processing. The caller may continue sending the advisory symbol `ping` on its send half to request an updated sample.
+A direct request on `clave-kernel/4` carries `(query form)`, `(mutation form)` or `(subscription form)`. The authenticated sender is its caller. The kernel opens an external invocation on the provider’s registered `clave-external/1` connection. Each invocation begins with the initiating caller’s 32-byte key followed by `(query arguments)` or `(mutation arguments)`. For example, calling `(echo 42 "hello")` sends `(query (42 "hello"))` after that key. Each independent request has its own bidirectional stream.
 
-A client mutation or query receives one reply, `(ok value)` on success or `(error payload)` on failure. A subscription receives the initial value and each changed value as a bare S-expression on its own line. A literal `(error payload)` sample leaves the stream open. On failure, the kernel sends `(error payload)` followed by FIN. A client may defer an error-shaped sample until the next form confirms it was data or FIN identifies it as a fault.
-
-For a reverse invocation, provider replies are `(volatile value)`, `(final value)` or `(error "reason")`. A provider sends an initial sample or terminal reply, may publish further samples asynchronously, and finishes a live call with a terminal reply. Aliases observe the same stream. Preview requests can prompt a ping; providers can ignore it. A close before the terminal reply faults that invocation without retrying it. Queries and subscriptions reject reached mutations. Returned lists remain plain data. Each control message has a 64 MiB limit.
-
-Blob requests retain their binary framing and streaming limits. Blob-only clients may still dial ALPN `clave-kernel/1`.
+The kernel and providers use the same reply envelopes. For example, `(ok (sample (error "data")))` immediately delivers a successful sample whose value is `(error "data")`. `(ok (final value))` completes the call and `(error reason)` faults it. A preview can prompt `(ping)` on the live invocation. Each control form is self-delimiting and bounded to 64 MiB. Blobs travel as raw bytes on the dedicated binary protocol `clave-kernel/1`. See the [wire contract](../../docs/spec/iroh.md).
 
 ## Blobs
 
@@ -67,7 +63,7 @@ A plain root object can be written directly. The portable shared-object form is 
 | `(list expr...)` | Ordered elements, including procedure and macro lists with their embedded operands. |
 | `(map key value ...)` | Alternating key and value expressions. |
 | `(locked-map (map ...) (key "owner" ...))` | An object plus entry ownership, with full iroh public keys. |
-| `(external-query "peer" ("path" ...))`, `external-mutation` | Persisted remote handle. |
+| `(external-query "service-key")`, `external-mutation` | Persisted remote handle. |
 | `(fault "reason")` | Terminal failure. An unfinished external saves as an interruption fault. Restart never reissues the call. |
 
 Expressions include literal data, quoted symbols or forms, native names and references. Blob literals use `#blob:` followed by sixteen hexadecimal digits. A symbol resembling a blob literal prints between vertical bars. The saved root contains the installed library and its bindings, including native references. Restart restores that root exactly.

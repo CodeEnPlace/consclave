@@ -31,9 +31,8 @@ Dec 24, 2026 · @Freddie
 ## 4. Make externals remote
 
 - An external is a function served by a process anywhere on the network
-  - Registered with that process’s iroh public key
+  - Identified by a dedicated per-service iroh public key
   - Arguments go out as S-expressions, results come back the same way
-  - The kernel can even message itself
 - Two kinds, distinguished by type rather than a flag
   - **External query:** promises to change nothing; safe in subscriptions and `peek`
   - **External mutation:** may have side effects; never runs in either
@@ -42,21 +41,19 @@ Dec 24, 2026 · @Freddie
 
 ### Invocation protocol
 
-Every connected client may invoke a registered hand. Iroh authenticates the connection. A provider connects to the kernel and registers itself with one ordinary mutation. Constructing a handle has no binding effect; `let` installs it.
+Every connected client may invoke a registered hand. Iroh authenticates the connection. The hand connects to the kernel under its service key, then publishes its handle with an ordinary mutation under a separate caller key. `let` installs the handle.
 
 ```lisp
-(do (let hand/a7k3m2qx (clave/external-mutation "HAND_PUBLIC_KEY" '("hand"))) 'ok)
+(do (let hand/a7k3m2qx (clave/external-mutation "HAND_PUBLIC_KEY")) 'ok)
 (hand/a7k3m2qx 'version)                 ; 1
 (hand/a7k3m2qx 'public-key)              ; hex key string
 (let job (hand/a7k3m2qx 'bash '(5 "echo hello")))
 (peek job)
 ```
 
-A client mutation or query receives one reply, `(ok value)` on success or `(error payload)` on failure. A subscription receives the initial value and each changed value as a bare S-expression on its own line. A literal `(error payload)` sample leaves the stream open. On failure, the kernel sends `(error payload)` followed by FIN. A client may defer an error-shaped sample until the next form confirms it was data or FIN identifies it as a fault.
+Each request opens a bidirectional stream. On the kernel protocol the caller sends a Lisp expression in `(query form)`, `(mutation form)` or `(subscription form)`. On the external protocol the kernel sends the original caller’s 32-byte key followed by the evaluated arguments, for example `(mutation (version))`. The hand can reply immediately with `(ok (final 1))`. The stream reader recognizes a complete parenthesized envelope as soon as its closing delimiter arrives.
 
-Each external invocation opens its own bidirectional iroh stream. The control ALPN is `clave-kernel/3`. The initial byte selects the operation. Client requests use 0 for mutation, 1 for subscription and 8 for query. External invocations have two modes, 128 for mutation and 136 for query. Subsequent control messages are UTF-8 S-expressions, one printed form per line. The reverse call opens with the path and arguments, for example `(("hand") (version))`. The hand may reply immediately with `(final 1)`.
-
-For ongoing work the provider sends an initial observation and may push more at any time. The kernel may send the symbol `ping` to suggest a fresh sample. It neither starts work nor requires a response. Each `(volatile value)` replaces the kernel's latest sample. One `(final value)` settles every alias to the same plain value. An explicit `(error "reason")` or a disconnect before final fails the call. The kernel never replays a mutation. Blob-byte transport is deferred.
+Streams publish `(ok (sample value))`, including samples that resemble errors. A caller may request another sample with `(ping)`. An `(ok (final value))` settles every alias. An `(error reason)` or disconnect before settlement faults the invocation. Blob bytes travel separately on a binary protocol. [Wire specification](docs/spec/iroh.md)
 
 ## 5. Keep identity in the kernel
 

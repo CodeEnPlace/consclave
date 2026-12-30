@@ -10,11 +10,34 @@ const MAX_DEPTH: usize = 256;
 
 // r[impl reader.form]
 pub fn read(source: &str) -> Result<Value, Error> {
+    read_one(source, |reader| reader.form(0))
+}
+
+// r[impl server.transport]
+// r[impl reader.depth]
+/// Read a tagged list containing zero or one payload. The named outer tag may enclose a second tagged list.
+/// Whitespace and comments alone yield None. Envelope structure does not consume the datum's reader depth budget.
+pub fn read_envelope(source: &str, nested_tag: &str) -> Result<Option<Value>, Error> {
+    read_one(source, |reader| {
+        reader.skip_trivia();
+        if reader.rest.is_empty() {
+            Ok(None)
+        } else {
+            reader.envelope(Some(nested_tag)).map(Some)
+        }
+    })
+}
+
+// r[impl reader.form]
+fn read_one<T>(
+    source: &str,
+    parse: impl FnOnce(&mut Reader<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
     let mut reader = Reader {
         rest: source,
         source_len: source.len(),
     };
-    let value = reader.form(0)?;
+    let value = parse(&mut reader)?;
     reader.skip_trivia();
     if !reader.rest.is_empty() {
         return Err(reader.fault("expected exactly one form"));
@@ -60,6 +83,29 @@ impl Reader<'_> {
                 .split_once(['\n', '\r'])
                 .map_or("", |(_, rest)| rest);
         }
+    }
+
+    // r[impl server.transport]
+    fn envelope(&mut self, nested_tag: Option<&str>) -> Result<Value, Error> {
+        self.skip_trivia();
+        if self.bump() != Some('(') {
+            return Err(self.fault("expected a parenthesized envelope"));
+        }
+        let Value::Symbol(tag) = self.form(0)? else {
+            return Err(self.fault("expected an envelope tag"));
+        };
+        if self.close(')') {
+            return Ok(Value::list([Value::Symbol(tag)]));
+        }
+        let body = if nested_tag == Some(tag.as_str()) {
+            self.envelope(None)?
+        } else {
+            self.form(0)?
+        };
+        if !self.close(')') {
+            return Err(self.fault("expected exactly one envelope payload"));
+        }
+        Ok(Value::list([Value::Symbol(tag), body]))
     }
 
     // r[impl reader.atoms]

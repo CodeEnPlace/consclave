@@ -14,7 +14,7 @@ struct Cli {
     /// Kernel public key, optionally followed by @IP:PORT.
     #[arg(long, env = "CLAVE_PEER")]
     peer: String,
-    /// Persistent hand identity. A missing file is created.
+    /// Persistent hand service key. Its outbound caller key is stored in FILE.caller.
     #[arg(long, env = "CLAVE_IDENTITY")]
     identity: Option<PathBuf>,
     /// Home iroh relay URL. Overrides CLAVE_RELAY_URL.

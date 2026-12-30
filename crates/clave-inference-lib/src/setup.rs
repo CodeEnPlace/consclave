@@ -13,10 +13,6 @@ use state::Registration;
 use std::path::{Path, PathBuf};
 
 // r[impl minds.provider]
-/// Reverse-call route a mind serves, mirroring the `hand` route of clave-hand-lib.
-pub const ROUTE: &str = "mind";
-
-// r[impl minds.provider]
 /// Everything the driver needs to run one mind.
 ///
 /// The endpoint travels with the connection because dropping it closes the connection underneath the driver: see
@@ -28,7 +24,8 @@ pub struct MindSetup {
     pub connection: Connection,
     pub mind: String,
     pub binding: String,
-    pub(crate) route: String,
+    pub(crate) service: Endpoint,
+    pub(crate) invocations: Connection,
 }
 
 // r[impl minds.discovery]
@@ -72,34 +69,38 @@ pub(crate) async fn attach(
         .try_lock()
         .map_err(|err| format!("cannot lock identity file {}: {err}", identity.display()))?;
     let mind_key = endpoint.id();
-    let connection = wire::connect(&endpoint, address).await?;
+    let service_key = state.join(format!("{id}.parts.key"));
+    if key(&service_key).map_err(wire::message)?.public() == mind_key {
+        return Err("mind caller and parts service require distinct identity keys".into());
+    }
+    let connection = wire::connect(&endpoint, address.clone()).await?;
     // The record is claimed or confirmed first. A competing inferer whose key does not match fails here, before
     // it can republish the binding of a mind that is already running.
     state::ensure(&connection, peer, relay_url, id, &mind_key, &registration).await?;
-    // A fresh handle tells the kernel which connection now serves this endpoint, even after an abrupt restart.
-    let route = format!("{ROUTE}/{}", crate::mind::random_id());
-    let binding = publish(&connection, id, &mind_key, &route).await?;
+    let service = bind_endpoint_with_relay(Some(&service_key), relay_url).await?;
+    let invocations = wire::register_provider(&service, address).await?;
+    let binding = publish(&connection, id, &service.id()).await?;
     Ok(MindSetup {
         identity_lock,
         endpoint,
         connection,
         mind: id.to_owned(),
         binding,
-        route,
+        service,
+        invocations,
     })
 }
 
 // r[impl minds.provider]
-/// Publish the mind's reverse-call binding. Only reached once the record is owned by this key.
+/// The mind's caller key owns the record; the separate service key receives its parts calls.
 async fn publish(
     connection: &Connection,
     id: &str,
-    mind_key: &PublicKey,
-    route: &str,
+    service_key: &PublicKey,
 ) -> Result<String, String> {
     let binding = format!("minds/{id}/invocation");
     let registration =
-        format!("(do (let {binding} (clave/external-mutation \"{mind_key}\" '(\"{route}\"))) 'ok)");
+        format!("(do (let {binding} (clave/external-mutation \"{service_key}\")) 'ok)");
     let ack = wire::once(connection, wire::Op::Eval, registration.as_bytes()).await?;
     if ack != b"ok" {
         return Err("unexpected mind registration reply".into());

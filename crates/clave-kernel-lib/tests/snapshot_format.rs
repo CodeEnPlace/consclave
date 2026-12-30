@@ -66,7 +66,7 @@ async fn legacy_native_references_save_in_the_current_portable_format() {
                 .unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             for name in ["make", "job"] {
-                let form = format!(r#"((fn () (let handle ({name} "{}" '("test"))) (clave/is-external handle)))"#, client.id());
+                let form = format!(r#"((fn () (let handle ({name} "{}")) (clave/is-external handle)))"#, client.id());
                 assert_eq!(wire::once(&conn, Op::Eval, form.as_bytes()).await.unwrap(), b"true");
             }
             kernel.shutdown().await.unwrap();
@@ -97,6 +97,9 @@ async fn reserved_alias_restores_as_the_same_callable_after_restart() {
                     .unwrap(),
                 b"true"
             );
+            let key = client.id();
+            let handles = format!(r#"(do (let q (clave/external-query "{key}") m (clave/external-mutation "{key}")) true)"#);
+            wire::once(&conn, Op::Eval, handles.as_bytes()).await.unwrap();
             kernel.shutdown().await.unwrap();
 
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
@@ -110,6 +113,8 @@ async fn reserved_alias_restores_as_the_same_callable_after_restart() {
                 b"7"
             );
             assert_eq!(wire::once(&conn, Op::Query, b"(list (= select filter) (= index get) (select (fn (x) x) '(false keep)) (index '(9) -1))").await.unwrap(), b"(true true (keep) 9)");
+            let source = format!(r#"((clave/external-query "{key}") (clave/external-mutation "{key}"))"#);
+            assert_eq!(wire::once(&conn, Op::Query, b"(list (uneval q) (uneval m))").await.unwrap(), source.as_bytes());
             for source in ["(choose)", "(apply choose '())", "(if)"] {
                 assert_eq!(
                     wire::once(&conn, Op::Query, source.as_bytes())
@@ -118,16 +123,6 @@ async fn reserved_alias_restores_as_the_same_callable_after_restart() {
                     "if expects 3 operands, got 0"
                 );
             }
-            let select = format!(
-                r#"((clave/external-query "{}" '("if")) true 6 7)"#,
-                kernel.addr().id
-            );
-            assert_eq!(
-                wire::once(&conn, Op::Query, select.as_bytes())
-                    .await
-                    .unwrap(),
-                b"6"
-            );
             assert_eq!(
                 wire::once(&conn, Op::Query, b"(apply choose '(true 9 missing))")
                     .await

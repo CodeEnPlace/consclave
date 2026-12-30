@@ -69,16 +69,13 @@ impl Writer {
                     tagged("locked-map", [map, Value::list(locks)])
                 }
             }
-            Value::ExternalQuery(k, path) | Value::ExternalMutation(k, path) => tagged(
+            Value::ExternalQuery(k) | Value::ExternalMutation(k) => tagged(
                 if matches!(v, Value::ExternalQuery(..)) {
                     "external-query"
                 } else {
                     "external-mutation"
                 },
-                [
-                    Value::String(k.to_string()),
-                    Value::list(path.iter().cloned().map(Value::String)),
-                ],
+                [Value::String(k.to_string())],
             ),
             Value::Volatile(c) => {
                 if let Some(r) = self.calls.get(&c.id()) {
@@ -214,16 +211,12 @@ fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
                 .map(|v| expr(v, defs))
                 .collect::<Result<Vec<_>, _>>()?,
         )),
-        ("external-query" | "external-mutation", [key, path]) => {
+        ("external-query" | "external-mutation", [key]) => {
             let key = string(key)?.parse().map_err(crate::wire::message)?;
-            let path = list(path)?
-                .iter()
-                .map(|v| Ok(string(v)?.to_owned()))
-                .collect::<Result<_, String>>()?;
             Ok(if tag == "external-query" {
-                Value::ExternalQuery(key, path)
+                Value::ExternalQuery(key)
             } else {
-                Value::ExternalMutation(key, path)
+                Value::ExternalMutation(key)
             })
         }
         ("fault", [reason]) => Ok(Call::interrupted(string(reason)?.into())),

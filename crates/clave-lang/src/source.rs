@@ -53,16 +53,13 @@ pub fn uneval(value: &Value) -> Result<Value, Error> {
                     tagged("locked-map", [map, Value::list(locks)])
                 }
             }
-            Value::ExternalQuery(peer, path) | Value::ExternalMutation(peer, path) => tagged(
+            Value::ExternalQuery(peer) | Value::ExternalMutation(peer) => tagged(
                 if matches!(value, Value::ExternalQuery(..)) {
                     "clave/external-query"
                 } else {
                     "clave/external-mutation"
                 },
-                [
-                    Value::String(peer.to_string()),
-                    quoted(Value::list(path.iter().cloned().map(Value::String))),
-                ],
+                [Value::String(peer.to_string())],
             ),
             Value::Volatile(call) => {
                 if !call.finished() {

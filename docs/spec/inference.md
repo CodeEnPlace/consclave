@@ -1,7 +1,7 @@
 # Inference
 
 r[minds.provider]
-A mind keeps its random registry ID for life. Its record stores its iroh public key in endpoint. Each mind has its own authenticated connection and transcript subscription. Its Lisp calls act with its endpoint key's authority.
+A mind keeps its random registry ID for life. Its record stores its caller’s iroh public key in endpoint. The caller key and the distinct parts-service key both persist across restarts. Each mind has its own authenticated connection and transcript subscription. Its Lisp calls act with its endpoint key's authority.
 
 r[minds.discovery]
 The inferer starts minds only from the minds map. An empty record under a random eight-character lowercase alphanumeric ID starts one mind. It calls both prompts with that ID and begins inference. An empty map stays idle. On restart, registered minds resume with their original keys and histories.
@@ -22,7 +22,7 @@ r[minds.scheduler]
 A mind checks for work on attachment and whenever its last transcript entry ID changes. User input or a completed tool batch can start a request. A mind finishes its current request before acting on new input. An empty transcript or a completed assistant answer leaves it idle.
 
 r[minds.stream-volatile]
-A streaming response occupies one transcript entry with a stable ID. Its external invocation publishes cumulative provisional content. Completion leaves a plain final entry. An interrupted response faults without replaying the request.
+A streaming response occupies one transcript entry with a stable ID. The external handle addresses the mind’s parts service by its service key. Its argument list carries the request ID. This invocation publishes cumulative provisional content. Completion leaves a plain final entry. An interrupted response faults without replaying the request.
 
 r[minds.remote]
 The driver supports test, OpenAI, Anthropic and Moonshot configurations. Provider history carries successful tool outputs as Lisp values and faults as diagnostic strings. A text-only adapter prints a successful value as Clave source, including the quotes on a string. Anthropic sends a fault as a diagnostic with its error flag. OpenAI, Moonshot and the test provider render a fault as `(error "message")`.

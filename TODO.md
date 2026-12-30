@@ -22,8 +22,8 @@
 5. [x] Choose pure blob-backed WASM for explicit acceleration.
    - [x] Profile full-path grep and Collatz against stock Lisp.
    - [x] Call named exports with typed Rust conversions, bounded execution and Lisp faults.
-6. [ ] Standardize wire envelopes across clients and externals.
-   - [ ] Distinguish samples, final values and faults immediately. Decide whose identity reaches a remote callee.
+6. [x] Standardize wire envelopes across clients and externals.
+   - [x] Distinguish samples, final values and faults immediately. Forward the initiating caller key on authenticated external connections.
 7. [ ] Define the portable snapshot as data.
    - [ ] Replace snapshot-only forms such as `ref`, or justify each. Restore captures, sharing, locks and interrupted calls without executing Lisp.
 8. [ ] Choose durable storage independently of the in-memory root.
@@ -39,4 +39,4 @@
    - [ ] PBT against model equality and ordering with shared, separately allocated, edited and differently locked values.
 12. [ ] Spawn minds through an external mutation served by the inference process.
    - [ ] Accept the child's initial provider, model and thinking level. Before creation, verify the tuple is at or below the requesting mind's effective configuration using the catalog order.
-   - [ ] Identify the requesting mind by its authenticated iroh public key. Extend the external invocation envelope from step 6 to carry the kernel-verified caller key if needed.
+   - [ ] Identify the requesting mind using the forwarded caller key in `Request.caller`.

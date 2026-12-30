@@ -273,22 +273,23 @@ async fn recovered_hand_results_settle_once_and_procedures_keep_their_native_ope
         let addr = kernel.addr();
         let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
         let hand = Endpoint::bind(presets::N0).await.unwrap();
-        let conn = wire::connect(&hand, addr).await.unwrap();
+        let caller = Endpoint::bind(presets::N0).await.unwrap();
+        let conn = wire::connect(&caller, addr.clone()).await.unwrap();
+        let service = wire::register_provider(&hand, addr).await.unwrap();
+        let (tx, mut incoming) = tokio::sync::mpsc::channel(4);
+        tokio::spawn(wire::accept_streams(service, tx));
         let prompt = clave_lang::print(&clave_lang::Value::String(r#"(calls "(shell 1)" "(shell 2)" "(do (let ident ((fn (op) (fn (x) (op 0 x))) +)) (list ident protected))" "(ident 42)")"#.into()));
         let setup = format!(r#"(do (let clave/admin-keys '("{}") minds/default-model '(test tool none)
-            shell (clave/external-mutation "{}" '("run")) protected {{item 3}}
+            shell (clave/external-mutation "{}") protected {{item 3}}
             minds/AGENTS.md (fn (id) {prompt}) minds {{"mind000a" {{}}}})
-            (lock protected item) true)"#, hand.id(), hand.id());
+            (lock protected item) true)"#, caller.id(), hand.id());
         wire::once(&conn, Op::Eval, setup.as_bytes()).await.unwrap();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_clave-inference"));
         cmd.args(["--peer", &peer, "--state"]).arg(keys.path()).kill_on_drop(true).stdout(Stdio::null());
         let mut first = cmd.spawn().unwrap();
-        let (mut reply, mut request) = timeout(Duration::from_secs(8), conn.accept_bi())
-            .await.expect("first shell request").unwrap();
-        let mut mode = [0];
-        request.read_exact(&mut mode).await.unwrap();
-        assert_eq!(BufReader::new(request).lines().next_line().await.unwrap().unwrap(), r#"(("run") (1))"#);
-        reply.write_all(b"(volatile {output \"working\" exit-code ()})\n").await.unwrap();
+        let mut request = timeout(Duration::from_secs(8), incoming.recv()).await.expect("first shell request").unwrap();
+        assert_eq!(request.body, b"(1)");
+        wire::sample(&mut request.reply, br#"{output "working" exit-code ()}"#).await.unwrap();
 
         let record = r#"(get minds "mind000a")"#;
         let transcript = format!("(get {record} 'transcript)");
@@ -308,14 +309,10 @@ async fn recovered_hand_results_settle_once_and_procedures_keep_their_native_ope
             (append {transcript} '("side0001" 1 sidebar {{}}))))) true)"#);
         wire::once(&conn, Op::Eval, marker.as_bytes()).await.unwrap();
         let mut restarted = cmd.spawn().unwrap();
-        reply.write_all(b"(final {output \"done\" exit-code 0})\n").await.unwrap();
-        reply.finish().unwrap();
-        let (mut second, mut request) = timeout(Duration::from_secs(10), conn.accept_bi())
-            .await.expect("second shell request after recovery").unwrap();
-        request.read_exact(&mut mode).await.unwrap();
-        assert_eq!(BufReader::new(request).lines().next_line().await.unwrap().unwrap(), r#"(("run") (2))"#);
-        second.write_all(b"(error \"hand fault\")\n").await.unwrap();
-        second.finish().unwrap();
+        request.finish(Ok(br#"{output "done" exit-code 0}"#.to_vec())).await.unwrap();
+        let mut second = timeout(Duration::from_secs(10), incoming.recv()).await.expect("second shell request after recovery").unwrap();
+        assert_eq!(second.body, b"(2)");
+        second.finish(Err("hand fault".into())).await.unwrap();
 
         let results = format!("(filter (fn (e) (= (get e 2) 'tool_result)) {transcript})");
         let finished = format!("(if (= (len {results}) 4) (= (get-deep {transcript} '(-1 3 reason)) 'end_turn) false)");

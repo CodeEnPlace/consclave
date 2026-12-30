@@ -42,13 +42,12 @@ fn external() -> BoxedStrategy<Value> {
     let peer: PublicKey = "3cdc9878de08c355da26249bc1461dd4160d248acc39b309b24087983af49783"
         .parse()
         .unwrap();
-    (any::<bool>(), prop::collection::vec("[a-z]{1,6}", 1..4))
-        .prop_map(move |(query, path)| {
-            let path = path.into_iter().collect();
+    any::<bool>()
+        .prop_map(move |query| {
             if query {
-                Value::ExternalQuery(peer, path)
+                Value::ExternalQuery(peer)
             } else {
-                Value::ExternalMutation(peer, path)
+                Value::ExternalMutation(peer)
             }
         })
         .boxed()

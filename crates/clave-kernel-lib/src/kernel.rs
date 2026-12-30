@@ -34,9 +34,8 @@ impl Kernel {
         let blobs = BlobStore::open(&dir.join("blobs")).map_err(message)?;
         let runtime = Rc::new(Runtime {
             endpoint: endpoint.clone(),
-            peers: Default::default(),
+            providers: Default::default(),
             changed: rt_tx,
-            local: Default::default(),
             calls: Default::default(),
             wasm: std::sync::Arc::new(crate::wasm::Wasm::new(blobs.clone())?),
             blobs,
@@ -45,6 +44,7 @@ impl Kernel {
         let (queue, incoming) = mpsc::channel(64);
         let router = Router::builder(endpoint)
             .accept(wire::ALPN, wire::Protocol(queue.clone()))
+            .accept(wire::EXTERNAL_ALPN, runtime.providers.clone())
             .accept(wire::BLOB_ALPN, wire::BlobProtocol(queue))
             .spawn();
         let (stop, rx) = oneshot::channel();
@@ -118,62 +118,6 @@ impl State {
         Ok(())
     }
 
-    // r[impl external.invocation]
-    pub(crate) async fn call(
-        &self,
-        peer: PublicKey,
-        query: bool,
-        request: &Value,
-    ) -> Result<Value, Error> {
-        let Value::List(fields) = request else {
-            return Err(Error::TypeMismatch("expected (path arguments)"));
-        };
-        let (Some(Value::List(path)), Some(Value::List(args))) = (fields.get(0), fields.get(1))
-        else {
-            return Err(Error::TypeMismatch("invalid external call"));
-        };
-        if fields.len() != 2 || path.is_empty() {
-            return Err(Error::TypeMismatch("invalid external call"));
-        }
-        let scope = self.scope(peer, query);
-        let mut parts = path.iter();
-        let Some(Value::String(first)) = parts.next() else {
-            return Err(Error::TypeMismatch("invalid callable path"));
-        };
-        let mut target = scope
-            .lookup(first)
-            .ok_or_else(|| Error::UnboundSymbol(first.clone()))?;
-        for part in parts {
-            let (Value::String(name), Value::Map(object)) = (part, target) else {
-                return Err(Error::TypeMismatch("invalid callable path"));
-            };
-            target = object
-                .entries
-                .get(&Value::sym(name))
-                .ok_or_else(|| Error::UnboundSymbol(name.clone()))?;
-        }
-        let quote = |v| Value::list([Value::sym("quote"), v]);
-        let form = Value::list(
-            std::iter::once(quote(target.clone())).chain(args.iter().cloned().map(quote)),
-        );
-        if query {
-            let read = self.interpreter.borrow().read(scope, form, false);
-            let result = read.await?;
-            if !result.is_plain() {
-                return Err(Error::TypeMismatch("external result must be plain"));
-            }
-            return Ok(result);
-        }
-        let before = scope.globals.clone();
-        let (next, result) = evaluate(scope, &form).await?;
-        self.commit(&before, next.globals)?;
-        let result = force(result, false).await?;
-        if !result.is_plain() {
-            return Err(Error::TypeMismatch("external result must be plain"));
-        }
-        Ok(result)
-    }
-
     // r[impl server.query]
     // r[impl volatile.publication]
     // r[impl wire.plain]
@@ -203,14 +147,6 @@ impl State {
             op => {
                 let form = read(std::str::from_utf8(&r.body).map_err(message)?)?;
                 self.rt.remember(&form, peer)?;
-                if op == Op::Eval {
-                    let mut peers = self.rt.peers.borrow_mut();
-                    peers.retain(|_, route| route.close_reason().is_none());
-                    peers.entry(peer).or_insert_with(|| r.connection.clone());
-                }
-                if r.is_invocation() {
-                    return plain(self.call(peer, op == Op::Query, &form).await?);
-                }
                 match op {
                     Op::Query => {
                         let read =
@@ -242,7 +178,7 @@ impl State {
                             };
                             let data = plain(value)?;
                             if previous.as_ref() != Some(&data) {
-                                wire::write_line(&mut r.reply, &data).await?;
+                                wire::sample(&mut r.reply, &data).await?;
                                 previous = Some(data);
                             }
                             tokio::select! {_ = r.reply.stopped()=>return Ok(Vec::new()),r=updates.changed()=>r.map_err(message)?}
@@ -260,15 +196,8 @@ impl State {
                         let before = scope.globals.clone();
                         let (next, v) = evaluate(scope, &form).await?;
                         wire_result(&v)?;
-                        let registered = registers_peer(&before, &next.globals, peer);
                         // r[impl volatile.binding]
                         self.commit(&before, next.globals)?;
-                        if registered {
-                            self.rt
-                                .peers
-                                .borrow_mut()
-                                .insert(peer, r.connection.clone());
-                        }
                         plain(force(v, false).await?)
                     }
                     _ => unreachable!(),
@@ -287,21 +216,6 @@ fn preview_call(scope: &Scope, form: &Value) -> bool {
         return false;
     };
     matches!(scope.lookup(name), Some(Value::Native(primitive)) if primitive.name == "peek")
-}
-
-// A plain mutation from another connection using the same key must preserve its live provider route.
-// r[impl external.handle]
-fn registers_peer(before: &Object, after: &Object, peer: PublicKey) -> bool {
-    use im::ordmap::DiffItem;
-    before
-        .entries
-        .diff(&after.entries)
-        .any(|change| match change {
-            DiffItem::Add(_, v) | DiffItem::Update { new: (_, v), .. } => {
-                matches!(v,Value::ExternalQuery(key,_)|Value::ExternalMutation(key,_) if *key==peer)
-            }
-            DiffItem::Remove(..) => false,
-        })
 }
 
 // Pending calls can be published immediately; their provider can deliver only plain samples.
@@ -341,9 +255,6 @@ async fn serve(
         interpreter: RefCell::new(interpreter),
         dispatch,
     });
-    rt.local
-        .set(Rc::downgrade(&state))
-        .map_err(|_| "duplicate kernel runtime")?;
     let mut jobs = tokio::task::JoinSet::new();
     let storage = Rc::new(storage);
     let mut flush: Option<JoinHandle<Result<(), String>>> = None;

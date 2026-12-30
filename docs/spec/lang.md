@@ -15,7 +15,7 @@ r[value.number-order]
 Positive and negative zero compare equal. Negative infinity precedes every finite number. Positive infinity follows them. All NaNs compare equal and sort last.
 
 r[value.callable-order]
-Externals sort by peer then path, natives by name and pending calls by invocation ID. Lisp procedures compare element by element as lists, including when used as map keys.
+Externals sort by service key within each external kind, natives by name and pending calls by invocation ID. Lisp procedures compare element by element as lists, including when used as map keys.
 
 r[reader.form]
 A source string contains exactly one form. Unicode whitespace and semicolon comments may surround or separate tokens. A comment ends at CR, LF or end of input. A syntax error identifies a zero-based UTF-8 byte offset.

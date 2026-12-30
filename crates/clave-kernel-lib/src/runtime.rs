@@ -6,21 +6,14 @@ use crate::{
 use clave_lang::{Host, PublicKey, Value, print, read};
 use iroh::{Endpoint, endpoint::Connection};
 use std::sync::Mutex;
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    fs, io,
-    path::PathBuf,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::BTreeMap, fs, io, path::PathBuf, rc::Rc};
 use tokio::sync::{mpsc, watch};
 
 // r[impl external.invocation]
 pub(crate) struct Runtime {
     pub endpoint: Endpoint,
     pub calls: RefCell<tokio::task::JoinSet<()>>,
-    pub local: std::cell::OnceCell<std::rc::Weak<crate::kernel::State>>,
-    pub peers: RefCell<HashMap<PublicKey, Connection>>,
+    pub providers: wire::ProviderRegistry,
     pub changed: watch::Sender<u64>,
     pub blobs: BlobStore,
     pub wasm: std::sync::Arc<crate::wasm::Wasm>,
@@ -35,13 +28,13 @@ impl Runtime {
     }
     // r[impl external.handle]
     async fn connection(&self, id: PublicKey, alpn: &[u8]) -> Result<Connection, String> {
-        if let Some(c) = self.peers.borrow().get(&id)
-            && c.close_reason().is_none()
+        if alpn == wire::EXTERNAL_ALPN
+            && let Some(conn) = self.providers.get(id)
         {
-            return Ok(c.clone());
+            return Ok(conn);
         }
         if id == self.endpoint.id() {
-            return Err("self call requires a registered local handler".into());
+            return Err("kernel identity does not address an external service".into());
         }
         self.endpoint.connect(id, alpn).await.map_err(message)
     }
@@ -163,14 +156,11 @@ impl Host for Calls {
 
     // r[impl external.invocation]
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error> {
-        let (peer, path) = match external {
-            Value::ExternalMutation(k, p) | Value::ExternalQuery(k, p) => (*k, p),
+        let peer = match external {
+            Value::ExternalMutation(k) | Value::ExternalQuery(k) => *k,
             _ => return Err(Error::TypeMismatch("expected external")),
         };
-        let request = print(&Value::list([
-            Value::list(path.iter().cloned().map(Value::String)),
-            Value::list(args),
-        ]));
+        let request = print(&Value::list(args));
         let key = (external.clone(), request.clone());
         let mut cache = self.query_cache.as_ref().map(|c| c.lock().unwrap());
         if let Some(value) = cache.as_ref().and_then(|c| c.get(&key)) {
@@ -214,28 +204,21 @@ impl Runtime {
         }
         calls.spawn_local(async move {
             let exchange = async {
-                if peer == rt.endpoint.id() {
-                    let state = rt
-                        .local
-                        .get()
-                        .and_then(|weak| weak.upgrade())
-                        .ok_or_else(|| Error::Host("kernel stopped".into()))?;
-                    return state.call(caller, query, &read(&request)?).await;
-                }
                 // r[impl external.connect-timeout]
                 let conn = tokio::time::timeout(
                     std::time::Duration::from_secs(5),
-                    rt.connection(peer, wire::ALPN),
+                    rt.connection(peer, wire::EXTERNAL_ALPN),
                 )
                 .await
                 .map_err(|_| Error::Host("provider connection timeout".into()))?
                 .map_err(Error::Host)?;
-                let (mut control, mut recv) = wire::invocation(&conn, query, request.as_bytes())
-                    .await
-                    .map_err(Error::Host)?;
+                let (mut control, mut recv) =
+                    wire::invocation(&conn, caller, query, request.as_bytes())
+                        .await
+                        .map_err(Error::Host)?;
                 let send_pings = async move {
                     while pings.recv().await.is_some() {
-                        if control.write_all(b"ping\n").await.is_err() {
+                        if wire::ping(&mut control).await.is_err() {
                             break;
                         }
                     }

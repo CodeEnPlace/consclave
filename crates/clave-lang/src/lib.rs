@@ -34,7 +34,7 @@ mod value;
 pub use eval::{evaluate, evaluate_read_only, force};
 
 pub use object::{Authority, Object};
-pub use reader::{print, read};
+pub use reader::{print, read, read_envelope};
 pub use scope::{Bindings, Host, Scope};
 pub use value::*;
 

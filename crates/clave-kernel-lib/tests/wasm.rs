@@ -34,7 +34,8 @@ async fn rust_guest_calls_cross_the_blob_and_lisp_wire() {
         let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path()).await.unwrap();
         let client = Endpoint::bind(presets::N0).await.unwrap();
         let conn = wire::connect(&client, kernel.addr()).await.unwrap();
-        let module = upload(&conn, &guest).await.unwrap();
+        let binary = client.connect(kernel.addr(), wire::BLOB_ALPN).await.unwrap();
+        let module = upload(&binary, &guest).await.unwrap();
         let definitions = format!(
             r#"(do (let module #blob:{:016x})
                    (let grep (fn (needle text) (wasm/call module "grep" (list text needle))))
@@ -73,7 +74,7 @@ async fn rust_guest_calls_cross_the_blob_and_lisp_wire() {
             let source = format!(r#"(wasm/call module "args" {args})"#);
             assert!(wire::once(&conn, Op::Query, source.as_bytes()).await.is_err(), "{source}");
         }
-        let malformed = wire::once(&conn, Op::BlobPut, b"plain bytes").await.unwrap();
+        let malformed = wire::once(&binary, Op::BlobPut, b"plain bytes").await.unwrap();
         let handle = u64::from_be_bytes(malformed.try_into().unwrap());
         let call = format!(r#"(wasm/call #blob:{handle:016x} "args" ())"#);
         assert!(wire::once(&conn, Op::Query, call.as_bytes()).await.is_err());

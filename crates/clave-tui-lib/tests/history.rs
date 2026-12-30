@@ -590,9 +590,10 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             // The mind publishes its own provisional content, exactly as the inference driver does.
             let provider = Endpoint::bind(presets::N0).await.unwrap();
-            let mind = wire::connect(&provider, kernel.addr()).await.unwrap();
+            let mind = &conn;
+            let service_link = wire::register_provider(&provider, kernel.addr()).await.unwrap();
             let (tx, mut incoming) = mpsc::channel(4);
-            tokio::spawn(wire::accept_streams(mind.clone(), tx));
+            tokio::spawn(wire::accept_streams(service_link, tx));
             lisp::install(&conn).await.unwrap();
             wire::once(&conn, Op::Eval, SEED.as_bytes()).await.unwrap();
             let service = tokio::task::spawn_local(async move {
@@ -603,10 +604,10 @@ async fn a_live_inference_blocks_a_change_without_disturbing_its_stream() {
                 request
             });
             let entry = format!(
-                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "e7" 7 'stream (set (set (set {{}} 'request_id "r2") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "r2"))))))))) 'ok)"#,
+                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "e7" 7 'stream (set (set (set {{}} 'request_id "r2") 'status 'active) 'parts ((clave/external-mutation "{}") "r2"))))))) 'ok)"#,
                 provider.id()
             );
-            wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();
+            wire::once(mind, Op::Eval, entry.as_bytes()).await.unwrap();
             let mut request = service.await.unwrap();
 
             // The guard reads the entry's status without reading its parts, so refusing a change never

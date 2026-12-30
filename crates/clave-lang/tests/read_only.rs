@@ -34,7 +34,7 @@ fn blocked_call_skips_all_arguments_including_apply_tail() {
         .parse()
         .unwrap();
     scope
-        .bind_global("write", Value::ExternalMutation(key, Default::default()))
+        .bind_global("write", Value::ExternalMutation(key))
         .unwrap();
     for source in ["(write missing)", "(apply write missing)"] {
         let error = block_on(evaluate_read_only(&scope, &read(source).unwrap())).unwrap_err();

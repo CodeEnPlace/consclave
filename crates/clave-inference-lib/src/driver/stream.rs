@@ -6,7 +6,7 @@
 //!
 //! The entry carrying it is the one transcript entry the driver builds as an *evaluated* form rather than
 //! quoted data, and the handle is *called* rather than merely constructed: a quoted
-//! `(clave/external-mutation ...)` is an inert four-element list, and an uncalled handle is an external
+//! `(clave/external-mutation ...)` is an inert list, and an uncalled handle is an external
 //! reference, not a result. Only running the call stores a Volatile under the entry's stable ID. Every other
 //! entry the driver writes is inert quoted data.
 //!
@@ -100,22 +100,13 @@ impl Parts {
 /// One attachment runs one turn at a time, so one accept loop serves whichever request is live. A call
 /// naming any other request — an entry left behind by an interrupted run, or a restarted process — is
 /// answered with a fault rather than with this request's content.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct Active {
-    pub route: String,
     current: Arc<Mutex<Option<(String, Parts)>>>,
 }
 
 // r[impl minds.stream-volatile]
 impl Active {
-    // r[impl minds.stream-volatile]
-    pub fn new(route: String) -> Self {
-        Self {
-            route,
-            current: Default::default(),
-        }
-    }
-
     // r[impl minds.stream-volatile]
     pub fn begin(&self, request: &str) -> Parts {
         let parts = Parts::new();
@@ -141,44 +132,24 @@ impl Active {
 /// The form that creates the streaming entry.
 ///
 /// Built with `list` and `set` around a called `clave/external-mutation` handle, so the kernel runs the
-/// invocation and stores the resulting Volatile under this entry's stable ID. The path carries only the
-/// agreed route and the request ID, so a caller cannot address anything else in the driver and nothing in it
-/// ever becomes a filesystem path.
-pub(crate) fn entry_form(
-    id: &str,
-    at: u128,
-    mind: &iroh::PublicKey,
-    route: &str,
-    request: &str,
-) -> String {
+/// invocation and stores the resulting Volatile under this entry's stable ID. The service key identifies the mind's parts service; the request ID selects its live stream.
+pub(crate) fn entry_form(id: &str, at: u128, service: &iroh::PublicKey, request: &str) -> String {
     format!(
-        "(list \"{id}\" {at} 'stream (set (set (set {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"{route}\" \"{request}\")))))"
+        "(list \"{id}\" {at} 'stream (set (set (set {{}} 'request_id \"{request}\") 'status 'active) 'parts ((clave/external-mutation \"{service}\") \"{request}\")))"
     )
 }
 
 // r[impl minds.stream-volatile]
-/// The request an invocation body `((path ...) (arguments ...))` addresses, if it is well formed.
-///
-/// The driver's invocation takes no arguments. Anything else — a different route, wrong arity, or any
-/// argument at all — yields `None`, so this binding can never be used to feed the driver provider or tool
-/// input from another caller.
-fn addressed(body: &[u8], route: &str) -> Option<String> {
-    let Ok(Value::List(call)) = std::str::from_utf8(body)
-        .map_err(drop)
-        .and_then(|s| read(s).map_err(drop))
-    else {
+/// A parts call takes the identifier of a single live request.
+// r[impl minds.stream-volatile]
+fn addressed(body: &[u8]) -> Option<String> {
+    let Value::List(args) = read(std::str::from_utf8(body).ok()?).ok()? else {
         return None;
     };
-    let (Some(Value::List(path)), Some(Value::List(arguments))) = (call.front(), call.get(1))
-    else {
-        return None;
-    };
-    let component = |i: usize| match path.get(i) {
-        Some(Value::String(s)) => Some(s.as_str()),
+    match args.front()? {
+        Value::String(id) if args.len() == 1 => Some(id.clone()),
         _ => None,
-    };
-    (call.len() == 2 && path.len() == 2 && arguments.is_empty() && component(0)? == route)
-        .then(|| component(1).map(str::to_owned))?
+    }
 }
 
 /// Answer reverse calls for this attachment until it ends. One loop, whatever request is live.
@@ -199,7 +170,7 @@ pub(crate) async fn serve(mut incoming: mpsc::Receiver<Request>, active: Active)
 
 // r[impl minds.stream-volatile]
 async fn publish(mut req: Request, active: Active) -> Result<(), String> {
-    let parts = match addressed(&req.body, &active.route).filter(|_| req.op == Op::Eval) {
+    let parts = match addressed(&req.body).filter(|_| req.op == Op::Eval) {
         Some(request) => active.get(&request),
         None => None,
     };
@@ -255,11 +226,11 @@ mod tests {
     #[test]
     fn the_streaming_entry_calls_its_invocation_rather_than_quoting_or_naming_it() {
         let mind = iroh::SecretKey::generate().public();
-        let form = entry_form("aaaaaaaa", 1700000000000, &mind, "mind", "req00001");
+        let form = entry_form("aaaaaaaa", 1700000000000, &mind, "req00001");
         assert_eq!(
             form,
             format!(
-                "(list \"aaaaaaaa\" 1700000000000 'stream (set (set (set {{}} 'request_id \"req00001\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\" '(\"mind\" \"req00001\")))))"
+                "(list \"aaaaaaaa\" 1700000000000 'stream (set (set (set {{}} 'request_id \"req00001\") 'status 'active) 'parts ((clave/external-mutation \"{mind}\") \"req00001\")))"
             ),
             "a quoted handle is inert data and an uncalled handle is a reference: only the call stores a Volatile"
         );
@@ -268,31 +239,17 @@ mod tests {
 
     // r[verify minds.stream-volatile]
     #[test]
-    fn only_an_argument_free_call_on_the_agreed_route_addresses_a_request() {
-        assert_eq!(
-            addressed(br#"(("mind" "req00001") ())"#, "mind"),
-            Some("req00001".to_owned())
-        );
-        for rejected in [
-            r#"(("other" "req00001") ())"#,
-            r#"(("mind") ())"#,
-            r#"(("mind" "req00001" "text") ())"#,
-            // An argument would mean a caller trying to feed the driver input of its own.
-            r#"(("mind" "req00001") ("injected"))"#,
-            r#"(("mind" "req00001"))"#,
-        ] {
-            assert_eq!(
-                addressed(rejected.as_bytes(), "mind"),
-                None,
-                "accepted {rejected}"
-            );
+    fn only_a_single_request_id_addresses_a_stream() {
+        assert_eq!(addressed(br#"("req00001")"#), Some("req00001".into()));
+        for bad in ["()", "(1)", "(request)", r#"("id" "extra")"#] {
+            assert_eq!(addressed(bad.as_bytes()), None);
         }
     }
 
     // r[verify minds.stream-volatile]
     #[test]
     fn only_the_live_request_resolves_to_its_parts() {
-        let active = Active::new("mind".into());
+        let active = Active::default();
         assert!(active.get("req00001").is_none(), "nothing is live yet");
         let parts = active.begin("req00001");
         parts.push("text", 0, "hello");

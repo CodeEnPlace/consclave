@@ -252,6 +252,15 @@ async fn an_empty_registry_starts_nothing_and_a_new_record_starts_one_mind() {
                 .public()
                 .to_string();
             assert_eq!(stored, endpoint);
+            let parts = key(&fixture.state().join(format!("{id}.parts.key")))
+                .unwrap()
+                .public()
+                .to_string();
+            assert_ne!(parts, endpoint);
+            assert_eq!(
+                query(&fixture.conn, &format!("(uneval minds/{id}/invocation)")).await,
+                format!(r#"(clave/external-mutation "{parts}")"#)
+            );
 
             // r[verify minds.history-authority] the record is locked to the key that owns the transcript.
             assert_eq!(

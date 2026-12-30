@@ -1,10 +1,10 @@
 # Hands
 
 r[hands.registration]
-At startup a hand publishes an external mutation for its endpoint key at path `("hand")`. Its binding name is `hand/` followed by eight random alphanumeric characters. The hand prints the name after the kernel acknowledges registration.
+At startup a hand opens a service connection to its configured kernel and waits for readiness. It uses a separate caller key to publish an external mutation for its service key. When given an identity file, the hand keeps its service key there and its caller key in the sibling file with `.caller` appended. Its binding name is `hand/` followed by eight random alphanumeric characters. The hand prints the name after the kernel acknowledges registration.
 
 r[hands.metadata]
-At its registered path, a hand accepts mutation calls. With no arguments, `version` returns 1 and `public-key` returns the hand’s public key string. Unknown selectors and malformed requests fault.
+A hand accepts mutation calls on its service connection. With no arguments, `version` returns 1 and `public-key` returns the hand’s service public key string. Unknown selectors and malformed requests fault.
 
 r[hands.execution]
 Each command runs in a fresh `bash -c` in the hand’s working directory with stdin at EOF. A second command can finish while the first still runs. Each caller receives its own output.

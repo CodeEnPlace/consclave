@@ -45,10 +45,10 @@ pub fn print(value: &Value) -> String {
                 write!(rendered, "#blob:{:016x}", u64::from_be_bytes(*id)).unwrap()
             }
             Part::Form(Value::Native(native)) => tagged(&mut rendered, "native", native.name),
-            Part::Form(Value::ExternalQuery(peer, _)) => {
+            Part::Form(Value::ExternalQuery(peer)) => {
                 tagged(&mut rendered, "external-query", &peer.to_string())
             }
-            Part::Form(Value::ExternalMutation(peer, _)) => {
+            Part::Form(Value::ExternalMutation(peer)) => {
                 tagged(&mut rendered, "external-mutation", &peer.to_string())
             }
             Part::Form(Value::Volatile(_)) => rendered.push_str("(volatile)"),

@@ -263,26 +263,27 @@ async fn an_active_stream_renders_the_provisional_text_its_external_invocation_p
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             // The mind publishes its own provisional content, exactly as the inference driver does.
             let provider = Endpoint::bind(presets::N0).await.unwrap();
-            let mind = wire::connect(&provider, kernel.addr()).await.unwrap();
+            let mind = &conn;
+            let service_link = wire::register_provider(&provider, kernel.addr()).await.unwrap();
             let (tx, mut incoming) = mpsc::channel(4);
-            tokio::spawn(wire::accept_streams(mind.clone(), tx));
+            tokio::spawn(wire::accept_streams(service_link, tx));
             lisp::install(&conn).await.unwrap();
             wire::once(&conn, Op::Eval, TRANSCRIPT.as_bytes())
                 .await
                 .unwrap();
             let service = tokio::task::spawn_local(async move {
                 let mut request = incoming.recv().await.unwrap();
-                assert_eq!(request.body, b"((\"parts\" \"request02\") ())");
+                assert_eq!(request.body, b"(\"request02\")");
                 wire::sample(&mut request.reply, br#"{(thinking 0) "working"}"#)
                     .await
                     .unwrap();
                 request
             });
             let entry = format!(
-                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (set (set (set {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}" '("parts" "request02"))))))))) 'ok)"#,
+                r#"(do (let minds (set minds "aaaaaaaa" (set (get minds "aaaaaaaa") 'transcript (append (get (get minds "aaaaaaaa") 'transcript) (list "entry010" 10 'stream (set (set (set {{}} 'request_id "request02") 'status 'active) 'parts ((clave/external-mutation "{}") "request02"))))))) 'ok)"#,
                 provider.id()
             );
-            wire::once(&mind, Op::Eval, entry.as_bytes()).await.unwrap();
+            wire::once(mind, Op::Eval, entry.as_bytes()).await.unwrap();
             let mut request = service.await.unwrap();
             assert_eq!(
                 wire::once(&conn, Op::Query, b"(tui/render-event \"aaaaaaaa\" \"entry010\")")

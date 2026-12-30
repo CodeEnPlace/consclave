@@ -1,4 +1,4 @@
-//! A hand serves reverse calls on its authenticated outbound kernel connection.
+//! A hand accepts external calls through its authenticated connection to the configured kernel.
 // r[impl hands.blob]
 mod blob_command;
 // r[impl hands.bash]
@@ -17,10 +17,10 @@ use std::path::Path;
 use tokio::sync::mpsc;
 
 // r[impl hands.registration]
-const ROUTE: &str = "hand";
-// r[impl hands.registration]
 pub struct Hand {
-    endpoint: Endpoint,
+    service: Endpoint,
+    caller: Endpoint,
+    blobs: Connection,
     connection: Connection,
     binding: String,
 }
@@ -41,22 +41,34 @@ impl Hand {
         relay_url: Option<&str>,
     ) -> Result<Self, String> {
         let address = wire::address(peer)?;
-        let endpoint = bind_endpoint_with_relay(identity, relay_url).await?;
-        let connection = wire::connect(&endpoint, address).await?;
+        let service = bind_endpoint_with_relay(identity, relay_url).await?;
+        let caller_key = identity.map(|path| path.with_added_extension("caller"));
+        let caller = bind_endpoint_with_relay(caller_key.as_deref(), relay_url).await?;
+        if service.id() == caller.id() {
+            return Err("hand service and caller identities must be distinct".into());
+        }
+        let connection = wire::register_provider(&service, address.clone()).await?;
+        let control = wire::connect(&caller, address.clone()).await?;
+        let blobs = caller
+            .connect(address, wire::BLOB_ALPN)
+            .await
+            .map_err(message)?;
         let suffix: String = std::iter::repeat_with(fastrand::alphanumeric)
             .take(8)
             .collect();
         let binding = format!("hand/{suffix}");
         let registration = format!(
-            "(do (let {binding} (clave/external-mutation \"{}\" '(\"{ROUTE}\"))) 'ok)",
-            endpoint.id()
+            "(do (let {binding} (clave/external-mutation \"{}\")) 'ok)",
+            service.id()
         );
-        let ack = wire::once(&connection, Op::Eval, registration.as_bytes()).await?;
+        let ack = wire::once(&control, Op::Eval, registration.as_bytes()).await?;
         if ack != b"ok" {
             return Err("unexpected hand registration reply".into());
         }
         Ok(Self {
-            endpoint,
+            service,
+            caller,
+            blobs,
             connection,
             binding,
         })
@@ -71,11 +83,11 @@ impl Hand {
         let (tx, mut incoming) = mpsc::channel(16);
         let accept = tokio::spawn(wire::accept_streams(self.connection, tx));
         let mut replies = tokio::task::JoinSet::new();
-        let public_key = self.endpoint.id();
+        let public_key = self.service.id();
         loop {
             tokio::select! {
                 req=incoming.recv(), if replies.len()<32 => match req{
-                    Some(req)=>{replies.spawn(reply(req,public_key));}
+                    Some(req)=>{replies.spawn(reply(req,public_key,self.blobs.clone()));}
                     None=>break
                 },
                 Some(done)=replies.join_next(),if !replies.is_empty()=>{done.map_err(message)?;}
@@ -83,7 +95,8 @@ impl Hand {
         }
         replies.shutdown().await;
         accept.await.map_err(message)?;
-        self.endpoint.close().await;
+        self.service.close().await;
+        self.caller.close().await;
         Ok(())
     }
 }
@@ -91,13 +104,13 @@ impl Hand {
 // r[impl hands.metadata]
 // r[impl hands.bash]
 // r[impl hands.blob]
-async fn reply(req: Request, public_key: PublicKey) {
+async fn reply(req: Request, public_key: PublicKey, blobs: Connection) {
     let mut response = Reply::new(req.reply);
     let result = dispatch(
         req.op,
         &req.body,
         public_key,
-        &req.connection,
+        &blobs,
         req.control,
         &mut response,
     )
@@ -119,13 +132,7 @@ async fn dispatch(
     if op != Op::Eval {
         return Err("hand expects a mutation call".into());
     }
-    let Value::List(call) = read(std::str::from_utf8(body).map_err(message)?)? else {
-        return Err("expected (path arguments)".into());
-    };
-    if call.len() != 2 || call.front() != Some(&Value::list([Value::String(ROUTE.into())])) {
-        return Err("unknown hand path".into());
-    }
-    let Some(Value::List(args)) = call.get(1) else {
+    let Value::List(args) = read(std::str::from_utf8(body).map_err(message)?)? else {
         return Err("expected a hand argument list".into());
     };
     let Some(Value::Symbol(selector)) = args.front() else {

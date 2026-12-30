@@ -129,6 +129,9 @@ pub(crate) async fn receive_upload(
 }
 // r[impl blob.transfer]
 pub async fn upload(conn: &Connection, path: &Path) -> Result<[u8; 8], String> {
+    if conn.alpn() != wire::BLOB_ALPN {
+        return Err("blob upload requires the blob protocol".into());
+    }
     let mut file = tokio::fs::File::open(path).await.map_err(message)?;
     let (mut tx, mut rx) = conn.open_bi().await.map_err(message)?;
     tx.write_all(&[Op::BlobPut as u8]).await.map_err(message)?;

@@ -1,9 +1,8 @@
 //! cargo run -p clave-kernel-lib --example echo -- PEER [IDENTITY_FILE]
 use clave_kernel_lib::{
     bind_endpoint,
-    wire::{self, Op, message},
+    wire::{self, Op},
 };
-use clave_lang::{Value, print, read};
 use std::path::Path;
 use tokio::sync::mpsc;
 
@@ -15,33 +14,27 @@ async fn main() -> Result<(), String> {
     let peer = args.next().ok_or("expected a kernel peer address")?;
     let identity = args.next();
     let endpoint = bind_endpoint(identity.as_deref().map(Path::new)).await?;
-    let conn = wire::connect(&endpoint, wire::address(&peer)?).await?;
+    let actor = bind_endpoint(None).await?;
+    if actor.id() == endpoint.id() {
+        return Err("echo caller and service require distinct identity keys".into());
+    }
+    let addr = wire::address(&peer)?;
+    let conn = wire::connect(&actor, addr.clone()).await?;
+    let service = wire::register_provider(&endpoint, addr).await?;
     let (tx, mut incoming) = mpsc::channel(16);
-    tokio::spawn(wire::accept_streams(conn.clone(), tx));
+    tokio::spawn(wire::accept_streams(service, tx));
     let bind = format!(
-        r#"(do (let echo (clave/external-query "{}" '("echo"))) true)"#,
+        r#"(do (let echo (clave/external-query "{}")) true)"#,
         endpoint.id()
     );
     wire::once(&conn, Op::Eval, bind.as_bytes()).await?;
     println!("echo attached as {}", endpoint.id());
     while let Some(mut req) = incoming.recv().await {
-        let result = (|| {
-            if req.op != Op::Query {
-                return Err("unsupported operation".into());
-            }
-            let Value::List(fields) = read(std::str::from_utf8(&req.body).map_err(message)?)?
-            else {
-                return Err("invalid call".into());
-            };
-            let expected = Value::list([Value::String("echo".into())]);
-            if fields.front() != Some(&expected) {
-                return Err("unknown path".into());
-            }
-            let Some(args @ Value::List(_)) = fields.get(1) else {
-                return Err("invalid arguments".into());
-            };
-            Ok(print(args).into_bytes())
-        })();
+        let result = if req.op == Op::Query {
+            Ok(req.body)
+        } else {
+            Err("echo expects a query".into())
+        };
         wire::finish(&mut req.reply, result).await?;
     }
     Ok(())

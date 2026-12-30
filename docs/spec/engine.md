@@ -55,7 +55,7 @@ r[writer.source]
 `state.clave` is one UTF-8 form, either a root map or `(restore-value (definition ...) root)`. A zero-based `(ref n)` may refer forward or backward. Missing definitions and cycles fault. Opening a snapshot never runs Lisp code.
 
 r[snapshot.values]
-Snapshots represent lists as `(list expr ...)`, maps as `(map key value ...)` and their locks as `(locked-map map (key "owner" ...))`. An external stores its kind, peer key and list of path strings. Quoted forms remain data.
+Snapshots represent lists as `(list expr ...)`, maps as `(map key value ...)` and their locks as `(locked-map map (key "owner" ...))`. An external stores its kind and service public key. Quoted forms remain data.
 
 r[writer.host-symbol]
 A saved native uses its registered symbol even when reached through an alias. Loading resolves that name to the kernel primitive. Old snapshots can name the external constructors without the `clave/` prefix.

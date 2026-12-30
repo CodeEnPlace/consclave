@@ -34,21 +34,23 @@ use crate::setup::MindSetup;
 pub async fn run_mind(setup: MindSetup) -> Result<(), String> {
     let MindSetup {
         identity_lock: _identity_lock,
-        route,
+        service,
+        invocations,
         endpoint,
         connection,
         mind,
         ..
     } = setup;
-    let active = stream::Active::new(route);
+    let active = stream::Active::default();
     let (tx, incoming) = tokio::sync::mpsc::channel(16);
     let result = tokio::select! {
         result = watch_model(&connection, &mind) => result,
-        result = drive(&connection, &mind, endpoint.id(), &active) => result,
-        () = wire::accept_streams(connection.clone(), tx) => Ok(()),
+        result = drive(&connection, &mind, service.id(), &active) => result,
+        () = wire::accept_streams(invocations, tx) => Ok(()),
         () = stream::serve(incoming, active.clone()) => Ok(()),
     };
     active.end();
+    service.close().await;
     endpoint.close().await;
     result
 }
@@ -86,7 +88,7 @@ async fn watch_model(connection: &Connection, mind: &str) -> Result<(), String> 
 async fn drive(
     connection: &Connection,
     mind: &str,
-    owner: PublicKey,
+    service: PublicKey,
     active: &stream::Active,
 ) -> Result<(), String> {
     recover(connection, mind).await?;
@@ -101,7 +103,7 @@ async fn drive(
     loop {
         // Each step either changes the transcript or decides there is nothing to do. Changing it produces a
         // watch sample of our own, which the next wait absorbs.
-        while step(connection, mind, owner, active, &mut observed).await? {}
+        while step(connection, mind, service, active, &mut observed).await? {}
         match wire::frame(&mut watch).await? {
             Frame::Sample(_) => continue,
             Frame::Done(_) => return Ok(()),
@@ -114,7 +116,7 @@ async fn drive(
 async fn step(
     connection: &Connection,
     mind: &str,
-    owner: PublicKey,
+    service: PublicKey,
     active: &stream::Active,
     observed: &mut Option<Value>,
 ) -> Result<bool, String> {
@@ -141,7 +143,7 @@ async fn step(
         return on_terminal(connection, mind, tail, &history.branch, observed).await;
     }
     *observed = None;
-    dispatch(connection, mind, owner, active, tail, turn, &history).await
+    dispatch(connection, mind, service, active, tail, turn, &history).await
 }
 
 // r[impl minds.terminal]
@@ -346,7 +348,7 @@ async fn halted(connection: &Connection, mind: &str, mut next: usize) -> Result<
 async fn dispatch(
     connection: &Connection,
     mind: &str,
-    owner: PublicKey,
+    service: PublicKey,
     active: &stream::Active,
     tail: &str,
     mut turn: Turn<'_>,
@@ -412,7 +414,7 @@ async fn dispatch(
         tail,
         &history.branch,
         index,
-        &stream::entry_form(&stream_id, now(), &owner, &active.route, &request),
+        &stream::entry_form(&stream_id, now(), &service, &request),
     )
     .await?;
     if !opened {

@@ -4,17 +4,13 @@ use clave_kernel_lib::{
 };
 use iroh::{Endpoint, endpoint::presets};
 use std::time::Duration;
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    task::LocalSet,
-    time::timeout,
-};
+use tokio::{task::LocalSet, time::timeout};
 
 // r[verify wire.reply]
 // r[verify server.transport]
 // r[verify server.query]
 #[tokio::test(flavor = "current_thread")]
-async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin() {
+async fn control_envelopes_finish_before_fin_and_deliver_error_shaped_samples_immediately() {
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
@@ -23,72 +19,50 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
                 .unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            // Write each byte separately, including UTF-8, delimiters inside strings, and quoted symbols.
             for (mode, form, result) in [
-                (Op::Eval, "(do (let count 1) count)", "1"),
-                (Op::Query, "(+ count 2)", "3"),
-                (Op::Query, "'(ok 3)", "(ok 3)"),
-                (Op::Query, "'(final 3)", "(final 3)"),
-                (Op::Query, "'(volatile x)", "(volatile x)"),
-                (Op::Eval, "'(error \"data\")", "(error \"data\")"),
+                ("mutation", "(do (let count 1) count)", "1"),
+                ("query", "(+ count 2)", "3"),
+                (
+                    "query",
+                    r#"'(ok (sample (error "data")))"#,
+                    r#"(ok (sample (error "data")))"#,
+                ),
+                ("query", r#""雪 (){} \"x\"""#, r#""雪 (){} \"x\"""#),
+                ("query", r#"'|a)b|"#, r#"|a)b|"#),
             ] {
                 let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-                tx.write_all(&[mode as u8]).await.unwrap();
-                tx.write_all(format!("{form}\n").as_bytes()).await.unwrap();
-                assert_eq!(
-                    timeout(Duration::from_secs(2), rx.read_to_end(256))
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                    format!("(ok {result})\n").as_bytes(),
-                    "{form}"
-                );
-                assert_eq!(
-                    wire::once(&conn, mode, form.as_bytes()).await.unwrap(),
-                    result.as_bytes()
-                );
-            }
-
-            let (mut watch_tx, watch_rx) = conn.open_bi().await.unwrap();
-            watch_tx.write_all(&[Op::Watch as u8]).await.unwrap();
-            watch_tx.write_all(b"count\n").await.unwrap();
-            let mut samples = BufReader::new(watch_rx).lines();
-            let first = timeout(Duration::from_secs(2), samples.next_line())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(first.as_deref(), Some("1"));
-            wire::once(&conn, Op::Eval, br#"(do (let count '(error "data")) true)"#)
-                .await
-                .unwrap();
-            let second = timeout(Duration::from_secs(2), samples.next_line())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(second.as_deref(), Some(r#"(error "data")"#));
-
-            let listener = wire::connect(&client, kernel.addr()).await.unwrap();
-            let received = listener.stats().frame_rx.stream;
-            let mut subscription = wire::request(&listener, Op::Watch, b"(if count count missing)")
-                .await
-                .unwrap();
-            // An error-shaped sample needs lookahead. Wait for its bytes on this subscription's dedicated connection.
-            timeout(Duration::from_secs(2), async {
-                while listener.stats().frame_rx.stream == received {
-                    tokio::task::yield_now().await;
+                for byte in format!("({mode} {form})").bytes() {
+                    tx.write_all(&[byte]).await.unwrap();
                 }
-            })
-            .await
-            .unwrap();
-            wire::once(&conn, Op::Eval, b"(do (let count 2) true)")
-                .await
-                .unwrap();
-            for expected in [br#"(error "data")"#.as_slice(), b"2"] {
-                let frame = timeout(Duration::from_secs(2), wire::frame(&mut subscription))
+                let bytes = timeout(Duration::from_secs(2), rx.read_to_end(512))
                     .await
                     .unwrap()
                     .unwrap();
-                assert!(matches!(frame, wire::Frame::Sample(bytes) if bytes == expected));
+                assert_eq!(bytes, format!("(ok (final {result}))").as_bytes(), "{form}");
             }
+            wire::once(&conn, Op::Eval, br#"(do (let count '(error "data")) true)"#)
+                .await
+                .unwrap();
+            let (mut tx, mut rx) = conn.open_bi().await.unwrap();
+            tx.write_all(b"(subscription (if count count missing))")
+                .await
+                .unwrap();
+            let first = br#"(ok (sample (error "data")))"#;
+            let mut raw = vec![0; first.len()];
+            timeout(Duration::from_secs(2), rx.read_exact(&mut raw))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&raw, first);
+            let mut subscription = wire::request(&conn, Op::Watch, b"(if count count missing)")
+                .await
+                .unwrap();
+            let sample = timeout(Duration::from_secs(2), wire::frame(&mut subscription))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(sample, wire::Frame::Sample(bytes) if bytes == br#"(error "data")"#));
             wire::once(&conn, Op::Eval, b"(do (let count false) true)")
                 .await
                 .unwrap();
@@ -96,19 +70,10 @@ async fn control_request_and_response_use_lf_delimited_sexpressions_before_fin()
                 .await
                 .unwrap();
             assert!(matches!(fault, Err(reason) if reason == "unbound symbol missing"));
-
-            for mode in [Op::Eval, Op::Query, Op::Watch] {
-                let (mut tx, mut rx) = conn.open_bi().await.unwrap();
-                tx.write_all(&[mode as u8]).await.unwrap();
-                tx.write_all(b"missing\n").await.unwrap();
-                assert_eq!(
-                    timeout(Duration::from_secs(2), rx.read_to_end(256))
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                    b"(error \"unbound symbol missing\")\n"
-                );
-            }
+            assert_eq!(
+                rx.read_to_end(256).await.unwrap(),
+                br#"(error "unbound symbol missing")"#
+            );
             for mode in [Op::Eval, Op::Query] {
                 let reason = wire::once(&conn, mode, br#"(("+") (1 2))"#)
                     .await
@@ -133,31 +98,26 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
                 .await
                 .unwrap();
-            let external = Endpoint::bind(presets::N0).await.unwrap();
-            let link = wire::connect(&external, kernel.addr()).await.unwrap();
-            let bind = format!(
-                r#"(do (let job (clave/external-mutation "{}" '("test"))) true)"#,
-                external.id()
-            );
-            wire::once(&link, Op::Eval, bind.as_bytes()).await.unwrap();
-            let same_key = wire::connect(&external, kernel.addr()).await.unwrap();
-            wire::once(&same_key, Op::Eval, b"(let ordinary 1)")
-                .await
-                .unwrap();
+            let service = Endpoint::bind(presets::N0).await.unwrap();
+            let link = wire::register_provider(&service, kernel.addr()).await.unwrap();
+            assert_eq!(link.remote_id(), kernel.addr().id);
+            assert_eq!(link.alpn(), wire::EXTERNAL_ALPN);
+            let caller = Endpoint::bind(presets::N0).await.unwrap();
+            let registration = wire::connect(&caller, kernel.addr()).await.unwrap();
+            let bind = format!(r#"(do (let job (clave/external-mutation "{}")) true)"#, service.id());
+            wire::once(&registration, Op::Eval, bind.as_bytes()).await.unwrap();
             let client = Endpoint::bind(presets::N0).await.unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             wire::once(&conn, Op::Eval, b"(do (let x (job 1)) true)")
                 .await
                 .unwrap();
             let (mut first_reply, mut first_call) = link.accept_bi().await.unwrap();
-            let mut mode = [0];
-            first_call.read_exact(&mut mode).await.unwrap();
-            assert_eq!(mode, [128]);
-            let mut messages = BufReader::new(first_call).lines();
-            assert_eq!(
-                messages.next_line().await.unwrap().as_deref(),
-                Some(r#"(("test") (1))"#)
-            );
+            let mut caller_key = [0; 32];
+            first_call.read_exact(&mut caller_key).await.unwrap();
+            assert_eq!(caller_key, *client.id().as_bytes());
+            let mut body = [0; b"(mutation (1))".len()];
+            first_call.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"(mutation (1))");
             let mut peek = wire::request(&conn, Op::Query, b"(peek x)").await.unwrap();
             let projection = b"(list (get (append '(1) x) 0) (get (append (list x) 2) -1) (get (set (list x x) 1 3) -1) (len (list x)) (get-deep (list x (list x 7)) '(-1 -1)) (get-deep (set-deep (list x (list x)) '(1 0) 9) '(1 0)))";
             assert_eq!(
@@ -166,15 +126,10 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                     .expect("list access waited on an unrelated pending value")
                     .unwrap(), b"(1 2 3 1 7 9)"
             );
-            assert_eq!(
-                timeout(Duration::from_secs(3), messages.next_line())
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .as_deref(),
-                Some("ping")
-            );
-            first_reply.write_all(b"(volatile 7)\n").await.unwrap();
+            let mut ping = [0; 6];
+            timeout(Duration::from_secs(3), first_call.read_exact(&mut ping)).await.unwrap().unwrap();
+            assert_eq!(&ping, b"(ping)");
+            first_reply.write_all(b"(ok (sample 7))").await.unwrap();
             assert!(
                 matches!(wire::frame(&mut peek).await.unwrap(),wire::Frame::Done(v) if v==b"7")
             );
@@ -183,14 +138,11 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
             assert!(err.contains("before a terminal reply"), "{err}");
             let mut next = wire::request(&conn, Op::Eval, b"(job 2)").await.unwrap();
             let (mut second_reply, mut second_call) = link.accept_bi().await.unwrap();
-            second_call.read_exact(&mut mode).await.unwrap();
-            assert_eq!(mode, [128]);
-            let mut messages = BufReader::new(second_call).lines();
-            assert_eq!(
-                messages.next_line().await.unwrap().as_deref(),
-                Some(r#"(("test") (2))"#)
-            );
-            second_reply.write_all(b"(final 8)\n").await.unwrap();
+            second_call.read_exact(&mut caller_key).await.unwrap();
+            assert_eq!(caller_key, *client.id().as_bytes());
+            second_call.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"(mutation (2))");
+            second_reply.write_all(b"(ok (sample (error retry)))(ok (final 8))").await.unwrap();
             second_reply.finish().unwrap();
             assert!(
                 matches!(wire::frame(&mut next).await.unwrap(),wire::Frame::Done(v) if v==b"8")
@@ -199,10 +151,10 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                 .await
                 .unwrap();
             let (mut interrupted_reply, mut interrupted_call) = link.accept_bi().await.unwrap();
-            interrupted_call.read_exact(&mut mode).await.unwrap();
-            assert_eq!(mode, [128]);
+            interrupted_call.read_exact(&mut caller_key).await.unwrap();
+            assert_eq!(caller_key, *client.id().as_bytes());
             wire::once(&conn, Op::Eval, b"(let late 42)").await.unwrap();
-            interrupted_reply.write_all(b"(final 1)\n").await.unwrap();
+            interrupted_reply.write_all(b"(ok (final 1))").await.unwrap();
             interrupted_reply.finish().unwrap();
             assert!(
                 wire::frame(&mut stale)
@@ -212,22 +164,17 @@ async fn reverse_stream_accepts_ping_and_faults_on_fin_before_terminal() {
                     .contains("root changed during evaluation")
             );
             assert_eq!(wire::once(&conn, Op::Query, b"late").await.unwrap(), b"42");
-            let query = format!(
-                r#"((clave/external-query "{}" '("test")) 3)"#,
-                external.id()
-            );
-            let mut result = wire::request(&conn, Op::Query, query.as_bytes())
-                .await
-                .unwrap();
-            let (mut third_reply, mut third_call) = link.accept_bi().await.unwrap();
-            third_call.read_exact(&mut mode).await.unwrap();
-            assert_eq!(mode, [136]);
-            let mut messages = BufReader::new(third_call).lines();
-            assert_eq!(
-                messages.next_line().await.unwrap().as_deref(),
-                Some(r#"(("test") (3))"#)
-            );
-            third_reply.write_all(b"(final 9)\n").await.unwrap();
+            let search = Endpoint::bind(presets::N0).await.unwrap();
+            let search_link = wire::register_provider(&search, kernel.addr()).await.unwrap();
+            let query = format!(r#"((clave/external-query "{}") 3)"#, search.id());
+            let mut result = wire::request(&registration, Op::Query, query.as_bytes()).await.unwrap();
+            let (mut third_reply, mut third_call) = search_link.accept_bi().await.unwrap();
+            third_call.read_exact(&mut caller_key).await.unwrap();
+            assert_eq!(caller_key, *caller.id().as_bytes());
+            let mut query = [0; b"(query (3))".len()];
+            third_call.read_exact(&mut query).await.unwrap();
+            assert_eq!(&query, b"(query (3))");
+            third_reply.write_all(b"(ok (final 9))").await.unwrap();
             third_reply.finish().unwrap();
             assert!(
                 matches!(wire::frame(&mut result).await.unwrap(), wire::Frame::Done(v) if v == b"9")
@@ -257,7 +204,7 @@ async fn fresh_call_to_disconnected_provider_times_out() {
             let kernel = Kernel::start(endpoint, dir.path()).await.unwrap();
             let link = wire::connect(&provider, kernel.addr()).await.unwrap();
             let bind = format!(
-                r#"(do (let job (clave/external-mutation "{}" '("test"))) true)"#,
+                r#"(do (let job (clave/external-mutation "{}")) true)"#,
                 provider.id()
             );
             wire::once(&link, Op::Eval, bind.as_bytes()).await.unwrap();
@@ -279,86 +226,162 @@ async fn fresh_call_to_disconnected_provider_times_out() {
 }
 
 // r[verify external.invocation]
-// r[verify blob.sources]
-// r[verify blob.transfer]
+// r[verify external.handle]
 #[tokio::test(flavor = "current_thread")]
-async fn fallback_dials_a_second_kernel_for_external_calls_and_binary_blobs() {
+async fn kernel_dials_unregistered_service_with_original_caller_and_evaluated_arguments() {
     use iroh::address_lookup::memory::MemoryLookup;
+    use tokio::sync::mpsc;
     LocalSet::new()
         .run_until(async {
-            let dirs = tempfile::tempdir().unwrap();
-            let secondary = Kernel::start(
-                Endpoint::bind(presets::N0).await.unwrap(),
-                &dirs.path().join("secondary"),
-            )
-            .await
-            .unwrap();
-            let client = Endpoint::bind(presets::N0).await.unwrap();
-            let binary = client
-                .connect(secondary.addr(), wire::BLOB_ALPN)
+            let dir = tempfile::tempdir().unwrap();
+            let service = Endpoint::builder(presets::N0)
+                .alpns(vec![wire::EXTERNAL_ALPN.to_vec()])
+                .bind()
                 .await
                 .unwrap();
-            let id = wire::once(&binary, Op::BlobPut, b"remote blob")
-                .await
-                .unwrap();
-            let literal = format!(
-                "#blob:{:016x}",
-                u64::from_be_bytes(id.clone().try_into().unwrap())
-            );
-            let setup = format!("(do (let remote (fn (a b) (list a b {literal}))) true)");
-            let remote = wire::connect(&client, secondary.addr()).await.unwrap();
-            wire::once(&remote, Op::Eval, setup.as_bytes())
-                .await
-                .unwrap();
-            wire::once(
-                &remote,
-                Op::Eval,
-                b"(do (let box {a 1} modify (fn () (get (set box 'a 7) 'a))) (lock box a) true)",
-            )
-            .await
-            .unwrap();
-            let own_call = format!(
-                r#"((clave/external-mutation "{}" '("modify")))"#,
-                secondary.addr().id
-            );
-            assert_eq!(
-                wire::once(&remote, Op::Eval, own_call.as_bytes())
-                    .await
-                    .unwrap(),
-                b"7"
-            );
-            let stranger = Endpoint::bind(presets::N0).await.unwrap();
-            let other = wire::connect(&stranger, secondary.addr()).await.unwrap();
-            assert!(
-                wire::once(&other, Op::Eval, own_call.as_bytes())
-                    .await
-                    .unwrap_err()
-                    .contains("locked")
-            );
-            let lookup = MemoryLookup::from_endpoint_info([secondary.addr()]);
+            let lookup = MemoryLookup::from_endpoint_info([service.addr()]);
             let endpoint = Endpoint::builder(presets::N0)
                 .address_lookup(lookup)
                 .bind()
                 .await
                 .unwrap();
-            let primary = Kernel::start(endpoint, &dirs.path().join("primary"))
-                .await
-                .unwrap();
-            let local = wire::connect(&client, primary.addr()).await.unwrap();
-            let expr = format!(
-                r#"((clave/external-query "{}" '("remote")) 'unbound "message")"#,
-                secondary.addr().id
-            );
+            let kernel = Kernel::start(endpoint, dir.path()).await.unwrap();
+            let kernel_key = kernel.addr().id;
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let client_key = client.id();
+            let service_id = service.id();
+            let listener = service.clone();
+            let worker = tokio::task::spawn_local(async move {
+                let connection = listener.accept().await.unwrap().await.unwrap();
+                assert_eq!(connection.alpn(), wire::EXTERNAL_ALPN);
+                assert_eq!(connection.remote_id(), kernel_key);
+                let (tx, mut incoming) = mpsc::channel(1);
+                let server = tokio::spawn(wire::accept_streams(connection, tx));
+                let mut external = incoming.recv().await.unwrap();
+                assert_eq!(external.caller, client_key);
+                assert_eq!(external.body, br#"(unbound "message")"#);
+                external.finish(Ok(external.body.clone())).await.unwrap();
+                server.await.unwrap();
+            });
+            let local = wire::connect(&client, kernel.addr()).await.unwrap();
+            let source = format!(r#"((clave/external-query "{service_id}") 'unbound "message")"#);
             assert_eq!(
-                wire::once(&local, Op::Eval, expr.as_bytes()).await.unwrap(),
-                format!(r#"(unbound "message" {literal})"#).as_bytes()
+                wire::once(&local, Op::Query, source.as_bytes())
+                    .await
+                    .unwrap(),
+                br#"(unbound "message")"#
             );
-            assert_eq!(
-                wire::once(&local, Op::BlobGet, &id).await.unwrap(),
-                b"remote blob"
+            let self_call = format!(r#"((clave/external-query "{kernel_key}"))"#);
+            assert!(
+                wire::once(&local, Op::Query, self_call.as_bytes())
+                    .await
+                    .is_err()
             );
-            primary.shutdown().await.unwrap();
-            secondary.shutdown().await.unwrap();
+            service.close().await;
+            worker.await.unwrap();
+            kernel.shutdown().await.unwrap();
         })
         .await;
+}
+
+// r[verify external.handle]
+// r[verify external.invocation]
+#[tokio::test(flavor = "current_thread")]
+async fn misaddressed_invocations_between_kernels_fault_without_registering_the_dialer() {
+    use iroh::address_lookup::memory::MemoryLookup;
+    LocalSet::new()
+        .run_until(async {
+            let state = tempfile::tempdir().unwrap();
+            let routes = MemoryLookup::new();
+            let a = Endpoint::builder(presets::N0)
+                .address_lookup(routes.clone())
+                .bind()
+                .await
+                .unwrap();
+            let b = Endpoint::builder(presets::N0)
+                .address_lookup(routes.clone())
+                .bind()
+                .await
+                .unwrap();
+            routes.add_endpoint_info(a.addr());
+            routes.add_endpoint_info(b.addr());
+            let first = Kernel::start(a.clone(), &state.path().join("first"))
+                .await
+                .unwrap();
+            let second = Kernel::start(b, &state.path().join("second"))
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+
+            // Keep A's misdirected connection live so an erroneous reverse route would capture B's call back to A.
+            let wrong = a.connect(second.addr(), wire::EXTERNAL_ALPN).await.unwrap();
+            let (_tx, mut reply) = wire::invocation(&wrong, client.id(), true, b"()")
+                .await
+                .unwrap();
+            let result = timeout(Duration::from_secs(3), wire::frame(&mut reply))
+                .await
+                .unwrap();
+            assert!(matches!(result, Err(reason) if reason == "kernel is not an external service"));
+            let link = wire::connect(&client, second.addr()).await.unwrap();
+            let query = format!(r#"((clave/external-query "{}"))"#, first.addr().id);
+            let response = timeout(
+                Duration::from_secs(3),
+                wire::once(&link, Op::Query, query.as_bytes()),
+            )
+            .await;
+            assert_eq!(
+                response
+                    .expect("wrong caller registered as reverse route")
+                    .unwrap_err(),
+                "kernel is not an external service"
+            );
+            assert_eq!(
+                wire::once(&link, Op::Query, b"(+ 1 1)").await.unwrap(),
+                b"2"
+            );
+            first.shutdown().await.unwrap();
+            second.shutdown().await.unwrap();
+        })
+        .await;
+}
+
+// r[verify wire.reply]
+// r[verify external.samples]
+#[tokio::test]
+async fn terminal_envelopes_end_the_reply_immediately_even_with_further_bytes_on_the_stream() {
+    let provider = Endpoint::builder(presets::N0)
+        .alpns(vec![wire::EXTERNAL_ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    let client = Endpoint::bind(presets::N0).await.unwrap();
+    let (out, incoming) = tokio::join!(
+        client.connect(provider.addr(), wire::EXTERNAL_ALPN),
+        async { provider.accept().await.unwrap().await }
+    );
+    let out = out.unwrap();
+    let incoming = incoming.unwrap();
+    for success in [true, false] {
+        let (_request, mut response) = wire::invocation(&out, client.id(), true, b"()")
+            .await
+            .unwrap();
+        let (mut tx, _rx) = incoming.accept_bi().await.unwrap();
+        if success {
+            tx.write_all(b"(ok (final (error data)))(ok (sample late))")
+                .await
+                .unwrap();
+            assert!(
+                matches!(wire::frame(&mut response).await, Ok(wire::Frame::Done(bytes)) if bytes == b"(error data)")
+            );
+        } else {
+            tx.write_all(b"(error \"failed\")(ok (final late))")
+                .await
+                .unwrap();
+            assert!(matches!(wire::frame(&mut response).await, Err(reason) if reason == "failed"));
+        }
+        let next = timeout(Duration::from_secs(2), wire::frame(&mut response))
+            .await
+            .unwrap();
+        assert!(matches!(next, Err(reason) if reason == "reply already ended"));
+    }
 }
