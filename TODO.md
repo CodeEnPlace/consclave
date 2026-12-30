@@ -24,10 +24,9 @@
    - [x] Call named exports with typed Rust conversions, bounded execution and Lisp faults.
 6. [x] Standardize wire envelopes across clients and externals.
    - [x] Distinguish samples, final values and faults immediately. Forward the initiating caller key on authenticated external connections.
-7. [ ] Define the portable snapshot as data.
-   - [ ] Replace snapshot-only forms such as `ref`, or justify each. Restore captures, sharing, locks and interrupted calls without executing Lisp.
-8. [ ] Choose durable storage independently of the in-memory root.
-   - [ ] Compare full checkpoints, an append-only log with checkpoints, and SQLite transactions. Define crash boundaries and recover without replaying external effects.
+7. [x] Dump state as a readable executable `(do …)` program.
+   - [x] Round-trip generated roots structurally. Preserve lock owners, late-bound symbols and multiline strings.
+8. [x] Keep immutable state in memory. Atomically replace periodic dumps and keep hourly copies.
 9. [ ] Set runtime invariants. Until freeze, target the current kernel only. Add deployment migrations only on explicit request.
    - [ ] Keep cheap root copies for [isolated reads](crates/clave-lang/tests/threads.rs#L52) and tentative writes. Reject stale writes. Pending aliases share live samples.
 10. [ ] Freeze the agreed kernel as the reference model.

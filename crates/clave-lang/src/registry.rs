@@ -40,8 +40,9 @@ macro_rules! stock {
 // r[impl eval.namespace]
 stock! {
     "do" => Raw, Reserved(Rule::Sequence), AtLeast(0), sequence_forms;
-    "lock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(true);
-    "unlock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(false);
+    "lock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(Lock::Caller);
+    "unlock" => Raw, Reserved(Rule::Lock), AtLeast(1), lock(Lock::Unlock);
+    "lock-for" => Raw, Reserved(Rule::Lock), AtLeast(2), lock(Lock::Named);
     "clave/locked-by" => Raw, Reserved(Rule::Literal), AtLeast(1), owner;
     "eval" => Expand, Reserved(Rule::Unknown), Exact(1), eval;
     "quasiquote" => Raw, Reserved(Rule::Unknown), Exact(1), quasiquote;
@@ -177,15 +178,41 @@ async fn owner(call: Call<'_>, path: Vec<Value>) -> Step<Value> {
         .unwrap_or_else(|| Value::sym("false")))
 }
 
+// r[impl locks.for]
+enum Lock {
+    Caller,
+    Named,
+    Unlock,
+}
+
 // r[impl locks.entries]
-async fn lock(call: Call<'_>, path: Vec<Value>, lock: bool) -> Step<Value> {
+// r[impl locks.for]
+async fn lock(call: Call<'_>, path: Vec<Value>, lock: Lock) -> Step<Value> {
     if call.ctx.peeking {
         return Err(Stop::Impure(Box::new(call.form.clone())));
     }
     if call.scope.inspect {
         return Err(Error::ReadOnly("lock change in read-only evaluation").into());
     }
-    call.scope.lock_global(&path, lock)?;
+    match lock {
+        Lock::Caller => call.scope.lock_global(&path, true)?,
+        Lock::Unlock => call.scope.lock_global(&path, false)?,
+        Lock::Named => {
+            let who = call.scope.effective_authority();
+            if !who.is_admin {
+                return Err(Error::AdminMembershipRequired.into());
+            }
+            let [Value::String(text), path @ ..] = path.as_slice() else {
+                return Err(
+                    Error::TypeMismatch("lock-for expects a literal owner key string").into(),
+                );
+            };
+            let owner = text
+                .parse()
+                .map_err(|_| Error::InvalidArguments("invalid lock owner public key"))?;
+            call.scope.globals.assign_lock(path, who, Some(owner))?;
+        }
+    }
     Ok(Value::sym("true"))
 }
 

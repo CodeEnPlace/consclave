@@ -11,17 +11,14 @@ The serving kernel gives mutation evaluation and each reader thread a 32 MiB sta
 r[kernel.initial]
 A fresh kernel starts with its native primitives and stock Lisp bindings for `filter` and `find`. On restart, clients see the bindings in the saved root, including any library they installed.
 
-r[kernel.list-upgrade]
-When a saved root contains the native `list` binding, restart supplies missing stock bindings for `uneval`, `append`, `concat`, `fresh-id`, `now-ms` and `type-of`. Existing bindings keep their values and owners.
-
 r[server.durability]
-The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. A clean shutdown saves the latest root. After a crash, changes since the last save can be lost.
+The kernel checks for changed state, external samples or a new UTC hour every two seconds. Each completed save atomically replaces `state.clave`. Shutdown attempts one final save. A failed dump leaves the previous checkpoint available and the running kernel retries at the next tick. After a crash, changes since the last save can be lost.
 
 r[server.retention]
 The first snapshot saved in each UTC hour remains available at `hourly/<epoch-hour>.clave`. Subsequent saves in that hour leave it intact.
 
 r[server.recovery]
-A kernel with invalid saved state refuses to serve it. This includes a saved `clave/admin-keys` binding without its permanent lock.
+A kernel with invalid saved state refuses to serve it. An invalid archive or a replay error leaves the file in place.
 
 r[volatile.publication]
 Other clients can read a published binding while its mutation awaits a pending result. A suspended writer whose changes depend on a superseded root fails to commit. Its effects do not repeat.
@@ -49,25 +46,34 @@ On lists, `get` reads and `set` replaces an element by integer index. Zero selec
 r[primitive.serialization]
 `read` turns a string containing one form into data and faults on invalid input. `print` returns a value’s printed representation as a string.
 
-## Snapshot format
+## Executable archives
+
+r[archive.dump]
+A dump is a pretty-printed UTF-8 `(do …)` program written using ordinary Clave forms. Replaying on a fresh stock root reconstructs the bindings, including procedure bodies, locked entries, their owners and native overrides. Replay evaluates the program locally with offline administrative authority and no external host. Structural equality is the round-trip contract for the recoverable root. Object identity may change.
 
 r[writer.source]
-`state.clave` is one UTF-8 form, either a root map or `(restore-value (definition ...) root)`. A zero-based `(ref n)` may refer forward or backward. Missing definitions and cycles fault. Opening a snapshot never runs Lisp code.
+The writer indents nested expressions and writes literal newlines within multiline strings, preserving every character. Repeated structures can be named using ordinary Lisp bindings. For example:
+
+```lisp
+(do
+  (let rate 2)
+  (let scale (proc (x) (* x rate))))
+```
 
 r[snapshot.values]
-Snapshots represent lists as `(list expr ...)`, maps as `(map key value ...)` and their locks as `(locked-map map (key "owner" ...))`. An external stores its kind and service public key. Quoted forms remain data.
+Quoted symbols and lists retain their data interpretation, including map keys. Ordinary external constructors rebuild handles by service key. Blob literals identify bytes held separately in the blob store. An archive that cannot represent its input faithfully fails before replacing the previous dump. The writer permits 256 levels below a binding value; projected map keys must remain distinct and the resulting program must fit the ordinary reader’s nesting limit.
 
 r[writer.host-symbol]
-A saved native uses its registered symbol even when reached through an alias. Loading resolves that name to the kernel primitive. Old snapshots can name the external constructors without the `clave/` prefix.
+Evaluation on fresh stock bindings can recover a native under its original name. The dump recreates native aliases even when the original name was rebound in the saved root.
 
 r[writer.closures]
-Procedures, macros and partially applied procedures use ordinary list definitions in snapshots. Their bodies retain embedded values, including native and external callables.
+Procedures, macros and partial applications retain their stored source and captured values. Free global references stay symbolic and track subsequent changes to those bindings.
 
 r[writer.identity]
 Procedure equality and ordering after restart follow their list contents. Equal procedures address the same map key.
 
 r[volatile.snapshot]
-A restored invocation yields its saved result or terminal fault. A call pending at the time of the snapshot yields an interruption fault. Reading the restored binding cannot repeat the call.
+A settled invocation is represented by its final value. A failed invocation becomes ordinary `(error "diagnostic")` data, and a still-sampling one becomes `(error "interrupted by archive")` data. Replay never invokes the provider.
 
 ## Blob storage and transfer
 

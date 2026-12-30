@@ -56,14 +56,6 @@ Use the handle printed by the upload in the second command. It contains the firs
 
 `state.clave` is UTF-8 containing one S-expression. The kernel atomically replaces it in the background, checking for changes every two seconds, and writes an independent hourly copy. A crash can lose changes since the last completed save. No other process can open the same kernel directory for writing while it is serving.
 
-A plain root object can be written directly. The portable shared-object form is `(restore-value (definition...) root-expression)`. `(ref n)` names zero-based table entry `n`; references may point forward or backward. Each reference reconstructs the same value. The loader resolves dependencies and rejects cycles and missing references. It interprets snapshot tags without executing callbacks or Lisp.
+The archive is a pretty-printed `(do …)` program in ordinary Clave. To recover, stop the kernel, place the chosen archive at `state.clave` and start it with the matching `blobs/` directory. Restart evaluates this trusted local program on fresh stock bindings. The explicit `lock-for` operations restore the original owners. Failed and interrupted calls return as error data. The archive preserves multiline strings literally and free procedure symbols remain late bound.
 
-| Definition | Contents |
-| --- | --- |
-| `(list expr...)` | Ordered elements, including procedure and macro lists with their embedded operands. |
-| `(map key value ...)` | Alternating key and value expressions. |
-| `(locked-map (map ...) (key "owner" ...))` | An object plus entry ownership, with full iroh public keys. |
-| `(external-query "service-key")`, `external-mutation` | Persisted remote handle. |
-| `(fault "reason")` | Terminal failure. An unfinished external saves as an interruption fault. Restart never reissues the call. |
-
-Expressions include literal data, quoted symbols or forms, native names and references. Blob literals use `#blob:` followed by sixteen hexadecimal digits. A symbol resembling a blob literal prints between vertical bars. The saved root contains the installed library and its bindings, including native references. Restart restores that root exactly.
+See the [archive contract](../../docs/spec/engine.md#executable-archives).

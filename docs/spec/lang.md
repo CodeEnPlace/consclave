@@ -184,6 +184,9 @@ Each read sees the root published when the read began. Other reads and subsequen
 r[locks.entries]
 A lock protects a map entry at a literal path from the root. Its owner or a current admin can change or unlock it. Copies retain locks. Replacing an ancestor preserves entries protected from the caller.
 
+r[locks.for]
+An admin may use `(lock-for "OWNER_KEY" root key ...)` to assign an existing entry to an iroh public key. The owner string and path are literal. Assigning the registry lock preserves its membership and permanent protection. Trusted offline archive replay can assign owners before a registry exists. Network requests derive admin rights from authenticated registry membership.
+
 r[locks.owner]
 `clave/locked-by` follows literal keys from the root. It yields the first protecting owner’s hex public key or `false` when no entry on the path is locked. An empty path or a path through a non-map faults.
 

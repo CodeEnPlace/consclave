@@ -92,13 +92,13 @@ async fn network_bindings_survive_restart_and_locks_follow_copies() {
 // r[verify snapshot.values]
 // r[verify wire.plain]
 #[tokio::test(flavor = "current_thread")]
-async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authority() {
+async fn ordinary_do_archives_restore_wrappers_and_authority() {
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(
                 dir.path().join("state.clave"),
-                "(restore-value ((map '+ + 'answer (ref 1)) (list 42)) (ref 0))",
+                "(do (let answer (list 42)))",
             )
             .unwrap();
             let admin = Endpoint::bind(presets::N0).await.unwrap();
@@ -284,13 +284,13 @@ async fn registry_membership_governs_lock_overrides_across_restart() {
 
 // r[verify server.recovery]
 #[tokio::test(flavor = "current_thread")]
-async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
+async fn invalid_admin_registry_in_archive_rejects_startup() {
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
             let server = Endpoint::bind(presets::N0).await.unwrap();
             let old = format!(
-                r#"(restore-value ((list "{}") (map 'clave/admin-keys (ref 0))) (ref 1))"#,
+                r#"(do (let clave/admin-keys '("{}" "broken")))"#,
                 server.id()
             );
             let state = dir.path().join("state.clave");
@@ -298,7 +298,7 @@ async fn unlocked_admin_registry_in_legacy_snapshot_rejects_startup() {
             let error = Kernel::start(server, dir.path())
                 .await
                 .err()
-                .expect("unlocked registry must reject startup");
+                .expect("invalid registry must reject startup");
             assert!(error.contains("clave/admin-keys"), "{error}");
             assert_eq!(std::fs::read_to_string(state).unwrap(), old);
         })
@@ -420,9 +420,8 @@ async fn exclusive_writer_preserves_structural_procedures_and_the_hourly_copy() 
                 .unwrap();
             assert!(backup.path().is_file());
             let saved = std::fs::read_to_string(backup.path()).unwrap();
-            assert!(saved.starts_with("(restore-value "));
-            assert!(saved.contains("(list (quote proc)"));
-            assert!(!saved.contains("(closure "));
+            assert!(saved.starts_with("(do"));
+            clave_kernel_lib::snapshot::load(&saved).unwrap();
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
                 .await
                 .unwrap();
@@ -459,4 +458,40 @@ fn endpoint_identity_survives_reopen_and_rejects_malformed_key() {
     std::fs::write(&path, [0; 31]).unwrap();
     assert!(clave_kernel_lib::key(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), [0; 31]);
+}
+
+// r[verify server.durability]
+// r[verify server.retention]
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_checkpoint_preserves_the_last_dump_and_retries() {
+    LocalSet::new()
+        .run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let current = dir.path().join("state.clave");
+            let backups = dir.path().join("hourly");
+            let original = "(do (let prior 9))";
+            std::fs::write(&current, original).unwrap();
+            std::fs::write(&backups, "blocks directory creation").unwrap();
+            let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
+                .await
+                .unwrap();
+            let client = Endpoint::bind(presets::N0).await.unwrap();
+            let conn = wire::connect(&client, kernel.addr()).await.unwrap();
+            wire::once(&conn, Op::Eval, b"(let later 10)")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2400)).await;
+            assert_eq!(std::fs::read_to_string(&current).unwrap(), original);
+            assert_eq!(wire::once(&conn, Op::Query, b"later").await.unwrap(), b"10");
+            std::fs::remove_file(backups).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                while !std::fs::read_to_string(&current).unwrap().contains("later") {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap();
+            kernel.shutdown().await.unwrap();
+        })
+        .await;
 }

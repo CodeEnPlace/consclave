@@ -1,345 +1,510 @@
-//! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
-use crate::pending::Call;
-use clave_lang::{Object, PublicKey, Value, print, read};
+//! Compile published values into ordinary Clave expressions. Only repeated collections need names.
 use clave_lang::{
+    Object, Value,
     source::{quoted, tagged},
-    stock,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-// r[impl writer.source]
+pub use crate::archive::load;
+
+// r[impl archive.dump]
+mod pretty;
+
+// r[impl archive.dump]
 #[derive(Default)]
-struct Writer {
-    defs: Vec<Value>,
-    calls: HashMap<u64, Value>,
-    collections: HashMap<*const Value, Vec<(Value, Value)>>,
+struct Graph {
+    nodes: Vec<Node>,
+    collections: HashMap<*const Value, Vec<(Value, usize)>>,
+    calls: HashMap<u64, usize>,
 }
-// r[impl writer.source]
-impl Writer {
-    // r[impl writer.closures]
-    // r[impl writer.identity]
-    // r[impl snapshot.values]
-    // r[impl volatile.snapshot]
-    // r[impl writer.host-symbol]
-    fn encode(&mut self, v: &Value) -> Result<Value, String> {
-        // Persistent collections may share their first leaf even when later entries differ.
-        let first = match v {
+
+// r[impl archive.dump]
+struct Node {
+    value: Value,
+    children: Vec<usize>,
+    uses: usize,
+}
+
+// r[impl archive.dump]
+impl Graph {
+    // r[impl archive.dump]
+    fn visit(&mut self, value: &Value, depth: usize) -> Result<usize, String> {
+        if depth > 256 {
+            return Err("archive value exceeds nesting limit".into());
+        }
+        // A shared first leaf alone does not establish that the collection roots are identical.
+        let identity = match value {
             Value::List(xs) if !xs.is_inline() => xs.front(),
-            Value::Map(obj) => obj.entries.get_min().map(|(key, _)| key),
+            Value::Map(obj) => obj.entries.get_min().map(|(k, _)| k),
             _ => None,
         }
         .map(std::ptr::from_ref);
-        if let Some(versions) = first.and_then(|key| self.collections.get(&key)) {
-            for (prior, reference) in versions {
-                let shared = match (v, prior) {
-                    (Value::List(a), Value::List(b)) => a.ptr_eq(b),
-                    (Value::Map(a), Value::Map(b)) => {
-                        a.entries.ptr_eq(&b.entries) && a.owners.ptr_eq(&b.owners)
-                    }
-                    _ => false,
-                };
-                if shared {
-                    return Ok(reference.clone());
-                }
-            }
-        }
-        let def = match v {
-            Value::Number(_) | Value::Blob(_) | Value::String(_) => return Ok(v.clone()),
-            Value::Symbol(_) => return Ok(quoted(v.clone())),
-            Value::Native(native) => return Ok(Value::sym(native.name)),
-            Value::List(xs) => tagged(
-                "list",
-                xs.iter()
-                    .map(|v| self.encode(v))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ),
-            Value::Map(obj) => {
-                let mut fields = Vec::new();
-                for (k, v) in &obj.entries {
-                    fields.extend([self.encode(k)?, self.encode(v)?]);
-                }
-                let map = tagged("map", fields);
-                if obj.owners.is_empty() {
-                    map
-                } else {
-                    let mut locks = Vec::new();
-                    for (k, owner) in &obj.owners {
-                        locks.extend([self.encode(k)?, Value::String(owner.to_string())]);
-                    }
-                    tagged("locked-map", [map, Value::list(locks)])
-                }
-            }
-            Value::ExternalQuery(k) | Value::ExternalMutation(k) => tagged(
-                if matches!(v, Value::ExternalQuery(..)) {
-                    "external-query"
-                } else {
-                    "external-mutation"
-                },
-                [Value::String(k.to_string())],
-            ),
-            Value::Volatile(c) => {
-                if let Some(r) = self.calls.get(&c.id()) {
-                    return Ok(r.clone());
-                }
-                let why = if c.finished() {
-                    match c.sample() {
-                        Ok(Some(v)) => return self.encode(&v),
-                        Err(e) => e.to_string(),
-                        _ => "missing terminal value".into(),
-                    }
-                } else {
-                    "external call interrupted by restart".into()
-                };
-                tagged("fault", [Value::String(why)])
-            }
+        let prior = match value {
+            Value::Volatile(call) => self.calls.get(&call.id()).copied(),
+            _ => identity
+                .and_then(|k| self.collections.get(&k))
+                .and_then(|versions| {
+                    versions
+                        .iter()
+                        .find(|(old, _)| match (old, value) {
+                            (Value::List(a), Value::List(b)) => a.ptr_eq(b),
+                            (Value::Map(a), Value::Map(b)) => {
+                                a.entries.ptr_eq(&b.entries) && a.owners.ptr_eq(&b.owners)
+                            }
+                            _ => false,
+                        })
+                        .map(|(_, index)| *index)
+                }),
         };
-        let reference = tagged("ref", [Value::num(self.defs.len() as f64)]);
-        self.defs.push(def);
-        if let Value::Volatile(c) = v {
-            self.calls.insert(c.id(), reference.clone());
+        if let Some(index) = prior {
+            self.nodes[index].uses += 1;
+            return Ok(index);
         }
-        if let Some(key) = first {
-            self.collections
-                .entry(key)
-                .or_default()
-                .push((v.clone(), reference.clone()));
-        }
-        Ok(reference)
-    }
-}
-// r[impl writer.source]
-pub fn save(root: &Object) -> Result<String, String> {
-    let mut w = Writer::default();
-    let r = w.encode(&Value::Map(root.clone()))?;
-    Ok(print(&tagged("restore-value", [Value::list(w.defs), r])))
-}
-// r[impl writer.source]
-fn list(v: &Value) -> Result<Vec<Value>, String> {
-    match v {
-        Value::List(xs) => Ok(xs.iter().cloned().collect()),
-        _ => Err("expected a list".into()),
-    }
-}
-// r[impl writer.source]
-fn string(v: &Value) -> Result<&str, String> {
-    match v {
-        Value::String(s) => Ok(s),
-        _ => Err("expected a string".into()),
-    }
-}
-// r[impl writer.source]
-fn integer(v: &Value) -> Result<u64, String> {
-    match v {
-        Value::Number(n) if n.0 >= 0. && n.0 <= (1u64 << 53) as f64 && n.0.fract() == 0. => {
-            Ok(n.0 as u64)
-        }
-        _ => Err("invalid object index".into()),
-    }
-}
-
-// r[impl snapshot.values]
-// r[impl writer.host-symbol]
-fn expr(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
-    match v {
-        Value::Symbol(s) => stock(match s.as_str() {
-            // Stored native references predate the namespaced external constructors.
-            "external-query" => "clave/external-query",
-            "external-mutation" => "clave/external-mutation",
-            name => name,
-        })
-        .cloned()
-        .ok_or_else(|| format!("unknown native {s}")),
-        Value::List(_) => match list(v)?.as_slice() {
-            [Value::Symbol(tag), v] if tag == "quote" => Ok(v.clone()),
-            [Value::Symbol(tag), i] if tag == "ref" => defs
-                .get(integer(i)? as usize)
-                .and_then(Clone::clone)
-                .ok_or_else(|| "invalid object reference".into()),
-            _ => Err("invalid snapshot expression".into()),
-        },
-        _ => Ok(v.clone()),
-    }
-}
-// r[impl snapshot.values]
-fn map(fields: &[Value], defs: &[Option<Value>]) -> Result<Object, String> {
-    if fields.len() % 2 != 0 {
-        return Err("incomplete map".into());
-    }
-    let mut obj = Object::default();
-    for pair in fields.as_chunks::<2>().0 {
-        if obj
-            .entries
-            .insert(expr(&pair[0], defs)?, expr(&pair[1], defs)?)
-            .is_some()
-        {
-            return Err("duplicate map key".into());
-        }
-    }
-    Ok(obj)
-}
-// r[impl writer.closures]
-// r[impl writer.identity]
-// r[impl snapshot.values]
-// r[impl volatile.snapshot]
-fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
-    let fields = list(v)?;
-    let [Value::Symbol(tag), args @ ..] = fields.as_slice() else {
-        return Err("invalid definition".into());
-    };
-    match (tag.as_str(), args) {
-        ("map", xs) => Ok(Value::Map(map(xs, defs)?)),
-        ("locked-map", [m, locks]) => {
-            let Value::Map(mut obj) = definition(m, defs)? else {
-                return Err("expected map".into());
-            };
-            let owners = map(&list(locks)?, defs)?;
-            for (k, v) in owners.entries {
-                if !obj.entries.contains_key(&k) {
-                    return Err("lock on missing key".into());
+        let mut children = Vec::new();
+        let projected = match value {
+            Value::Volatile(call) => {
+                let sample = if call.finished() {
+                    call.sample()
+                        .map_err(|e| e.to_string())
+                        .and_then(|v| v.ok_or_else(|| "missing terminal value".into()))
+                } else {
+                    Err("interrupted by archive".into())
+                };
+                let data = sample.unwrap_or_else(|why| tagged("error", [Value::String(why)]));
+                let index = self.visit(&data, depth + 1)?;
+                self.calls.insert(call.id(), index);
+                return Ok(index);
+            }
+            Value::List(xs) => {
+                for child in xs {
+                    children.push(self.visit(child, depth + 1)?);
                 }
-                obj.owners.insert(
-                    k,
-                    string(&v)?
-                        .parse::<PublicKey>()
-                        .map_err(crate::wire::message)?,
-                );
+                Value::list(children.iter().map(|&i| self.nodes[i].value.clone()))
             }
-            Ok(Value::Map(obj))
+            Value::Map(map) => {
+                validate_owners(map)?;
+                let mut projected = Object::default();
+                for (k, v) in &map.entries {
+                    let key = self.visit(k, depth + 1)?;
+                    let val = self.visit(v, depth + 1)?;
+                    let projected_key = self.nodes[key].value.clone();
+                    if projected
+                        .entries
+                        .insert(projected_key.clone(), self.nodes[val].value.clone())
+                        .is_some()
+                    {
+                        return Err("map keys collide after archiving call results".into());
+                    }
+                    if let Some(owner) = map.owners.get(k) {
+                        projected.owners.insert(projected_key, *owner);
+                    }
+                    children.extend([key, val]);
+                }
+                Value::Map(projected)
+            }
+            Value::Symbol(name) if name.starts_with('\0') => {
+                return Err("a generated symbol has no ordinary source literal".into());
+            }
+            Value::Native(p) if !matches!(clave_lang::stock(p.name),Some(Value::Native(stock)) if std::ptr::eq(*stock,*p)) =>
+            {
+                return Err(format!("unregistered native {}", p.name));
+            }
+            atom => atom.clone(),
+        };
+        let index = self.nodes.len();
+        self.nodes.push(Node {
+            value: projected,
+            children,
+            uses: 1,
+        });
+        if let Some(k) = identity {
+            self.collections
+                .entry(k)
+                .or_default()
+                .push((value.clone(), index));
         }
-        ("list", xs) => Ok(Value::list(
-            xs.iter()
-                .map(|v| expr(v, defs))
-                .collect::<Result<Vec<_>, _>>()?,
-        )),
-        ("external-query" | "external-mutation", [key]) => {
-            let key = string(key)?.parse().map_err(crate::wire::message)?;
-            Ok(if tag == "external-query" {
-                Value::ExternalQuery(key)
-            } else {
-                Value::ExternalMutation(key)
-            })
-        }
-        ("fault", [reason]) => Ok(Call::interrupted(string(reason)?.into())),
-        _ => Err(format!("invalid snapshot definition {tag}")),
-    }
-}
-// r[impl writer.source]
-pub fn load(text: &str) -> Result<Object, String> {
-    let parsed = read(text)?;
-    if let Value::Map(root) = parsed {
-        return Ok(root);
-    }
-    let fields = list(&parsed)?;
-    let [Value::Symbol(tag), nodes, root] = fields.as_slice() else {
-        return Err("invalid snapshot".into());
-    };
-    if tag != "restore-value" {
-        return Err("expected restore-value".into());
-    }
-    let nodes = list(nodes)?;
-    let mut defs = vec![None; nodes.len()];
-    let mut visiting = vec![false; nodes.len()];
-    for start in 0..nodes.len() {
-        let mut work = vec![(start, false)];
-        while let Some((i, ready)) = work.pop() {
-            let node = nodes.get(i).ok_or("invalid object reference")?;
-            if defs[i].is_some() {
-                continue;
-            }
-            if ready {
-                defs[i] = Some(definition(node, &defs)?);
-                visiting[i] = false;
-                continue;
-            }
-            if visiting[i] {
-                return Err("cyclic snapshot reference".into());
-            }
-            visiting[i] = true;
-            work.push((i, true));
-            references(node, &mut work)?;
-        }
-    }
-    match expr(root, &defs)? {
-        Value::Map(o) => Ok(o),
-        _ => Err("expected root object".into()),
+        Ok(index)
     }
 }
 
-// r[impl writer.source]
-fn references(v: &Value, work: &mut Vec<(usize, bool)>) -> Result<(), String> {
-    if let Value::List(xs) = v {
-        if xs.front() == Some(&Value::sym("quote")) {
-            return Ok(());
-        }
-        if xs.front() == Some(&Value::sym("ref")) && xs.len() == 2 {
-            work.push((integer(&xs[1])? as usize, false));
-        } else {
-            for x in xs {
-                references(x, work)?;
-            }
-        }
+// r[impl archive.dump]
+fn validate_owners(map: &Object) -> Result<(), String> {
+    if map.owners.keys().any(|key| !map.entries.contains_key(key)) {
+        return Err("archive lock has no matching entry".into());
     }
     Ok(())
 }
 
-// r[verify volatile.snapshot]
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // r[verify volatile.snapshot]
-    // r[verify writer.source]
-    #[test]
-    fn restart_interrupts_pending_work_and_rejects_invalid_graphs() {
-        let (_sender, pending, _) = Call::channel();
-        let mut root = Object::default();
-        root.entries.insert(Value::sym("job"), pending);
-        let restored = load(&save(&root).unwrap()).unwrap();
-        let Value::Volatile(job) = &restored.entries[&Value::sym("job")] else {
-            panic!("expected fault")
-        };
-        assert!(job.finished());
-        assert!(job.sample().unwrap_err().to_string().contains("restart"));
-        for invalid in [
-            "(restore-value ((list (ref 0))) {})",
-            "(restore-value () (ref 9))",
-            "(restore-value () (let a {}))",
-        ] {
-            assert!(load(invalid).is_err(), "{invalid}");
+// r[impl archive.dump]
+/// Locks on ordinary named map paths can be applied after publishing all values. Locks inside lists,
+/// keys, or other unaddressable positions are reconstructed on the scratch map before copying it.
+fn detach_path_locks(
+    value: &Value,
+    path: &mut Vec<Value>,
+    locks: &mut Vec<Value>,
+    seen: &mut HashSet<*const Value>,
+) -> Result<Option<Value>, String> {
+    let Value::Map(map) = value else {
+        return Ok(None);
+    };
+    validate_owners(map)?;
+    if path.len() > 257 {
+        return Err("archive value exceeds nesting limit".into());
+    }
+    if map
+        .entries
+        .get_min()
+        .is_some_and(|(k, _)| !seen.insert(std::ptr::from_ref(k)))
+    {
+        return Ok(None);
+    }
+    let mut out = None;
+    for (key, child) in &map.entries {
+        if !matches!(
+            key,
+            Value::String(_) | Value::Number(_) | Value::Symbol(_) | Value::Blob(_)
+        ) {
+            continue;
         }
+        path.push(key.clone());
+        if let Some(v) = detach_path_locks(child, path, locks, seen)? {
+            out.get_or_insert_with(|| map.clone())
+                .entries
+                .insert(key.clone(), v);
+        }
+        if let Some(owner) = map.owners.get(key) {
+            locks.push(tagged(
+                "lock-for",
+                std::iter::once(Value::String(owner.to_string())).chain(path.iter().cloned()),
+            ));
+            out.get_or_insert_with(|| map.clone()).owners.remove(key);
+        }
+        path.pop();
+    }
+    Ok(out.map(Value::Map))
+}
+
+// r[impl archive.dump]
+fn literal(value: &Value) -> Value {
+    match value {
+        Value::Symbol(_) => quoted(value.clone()),
+        Value::List(xs) if !xs.is_empty() && !value.is_procedure() => quoted(value.clone()),
+        _ => value.clone(),
     }
 }
 
-// r[verify eval.uneval]
+// r[impl archive.dump]
+struct Expression {
+    form: Value,
+    literal: bool,
+    height: usize,
+}
+
+// r[impl archive.dump]
+fn expression(node: &Node, built: &[Expression]) -> Expression {
+    let form = match &node.value {
+        Value::Native(p) => Value::sym(p.name),
+        Value::ExternalQuery(k) | Value::ExternalMutation(k) => tagged(
+            if matches!(node.value, Value::ExternalQuery(_)) {
+                "clave/external-query"
+            } else {
+                "clave/external-mutation"
+            },
+            [Value::String(k.to_string())],
+        ),
+        value
+            if node.children.iter().all(|&i| built[i].literal)
+                && !matches!(value, Value::Map(m) if !m.owners.is_empty()) =>
+        {
+            return Expression {
+                form: literal(value),
+                literal: true,
+                height: node
+                    .children
+                    .iter()
+                    .map(|&i| built[i].height + 1)
+                    .max()
+                    .unwrap_or(0),
+            };
+        }
+        Value::List(_) => tagged("list", node.children.iter().map(|&i| built[i].form.clone())),
+        Value::Map(_) => {
+            let mut template = Object::default();
+            for (n, pair) in node.children.as_chunks::<2>().0.iter().enumerate() {
+                let [key, val] = [pair[0], pair[1]];
+                // Different keys may be constructed with the same source shape.
+                let k = tagged("do", [Value::num(n as f64), built[key].form.clone()]);
+                template.entries.insert(
+                    tagged("unquote", [k]),
+                    tagged("unquote", [built[val].form.clone()]),
+                );
+            }
+            tagged("quasiquote", [Value::Map(template)])
+        }
+        _ => unreachable!(),
+    };
+    Expression {
+        form,
+        literal: false,
+        height: 1 + node
+            .children
+            .iter()
+            .map(|&i| built[i].height)
+            .max()
+            .unwrap_or(0),
+    }
+}
+
+// r[impl archive.dump]
+fn bind(name: Value, value: Value) -> Value {
+    tagged("let", [name, value])
+}
+
+// r[impl archive.dump]
+fn staged_binding(name: Value, value: Value) -> Value {
+    tagged(
+        "list",
+        [
+            quoted(Value::sym("let")),
+            quoted(name),
+            tagged("list", [quoted(Value::sym("quote")), value]),
+        ],
+    )
+}
+
+// r[impl archive.dump]
+// r[impl writer.source]
+// r[impl writer.identity]
+// r[impl writer.closures]
+// r[impl writer.host-symbol]
+// r[impl snapshot.values]
+// r[impl volatile.snapshot]
+pub fn save(root: &Object) -> Result<String, String> {
+    root.validate_admin_keys().map_err(|e| e.to_string())?;
+    let initial = clave_lang::initial();
+    validate_owners(root)?;
+    if initial
+        .entries
+        .keys()
+        .any(|k| !root.entries.contains_key(k))
+    {
+        return Err("archive root is missing a stock binding".into());
+    }
+    let mut graph = Graph::default();
+    let mut fields = BTreeMap::new();
+    let mut path_locks = Vec::new();
+    let mut paths_seen = HashSet::new();
+    for (key, value) in &root.entries {
+        let Value::Symbol(name) = key else {
+            return Err("a global binding must have a symbol name".into());
+        };
+        if name.starts_with('\0') {
+            return Err("a generated binding has no ordinary source literal".into());
+        }
+        if initial.entries.get(key) != Some(value) {
+            let detached = detach_path_locks(
+                value,
+                &mut vec![key.clone()],
+                &mut path_locks,
+                &mut paths_seen,
+            )?;
+            fields.insert(
+                name.clone(),
+                graph.visit(detached.as_ref().unwrap_or(value), 0)?,
+            );
+        }
+    }
+    let scratch = Value::sym("filter");
+    let global_scratch = graph
+        .nodes
+        .iter()
+        .any(|n| matches!(&n.value,Value::Map(m) if !m.owners.is_empty()));
+    if global_scratch && !fields.contains_key("filter") {
+        let original = root
+            .entries
+            .get(&scratch)
+            .ok_or("no scratch binding for locked map")?;
+        fields.insert("filter".into(), graph.visit(original, 0)?);
+    }
+    let mut script = Vec::new();
+    if global_scratch {
+        script.push(bind(scratch.clone(), Value::Map(Object::default())));
+    }
+    let mut built = Vec::new();
+    let mut locals = Vec::new();
+    for (index, node) in graph.nodes.iter().enumerate() {
+        let mut expr = expression(node, &built);
+        let locks = match &node.value {
+            Value::Map(m) if !m.owners.is_empty() => Some(&m.owners),
+            _ => None,
+        };
+        // Keep constructor nesting well inside the evaluator budget on replay.
+        if locks.is_some()
+            || expr.height >= if expr.literal { 48 } else { 12 }
+            || (node.uses > 1 && !node.children.is_empty())
+        {
+            let id = Value::num(index as f64);
+            expr.form = if global_scratch {
+                script.push(bind(
+                    scratch.clone(),
+                    tagged("set", [scratch.clone(), id.clone(), expr.form]),
+                ));
+                if let Some(owners) = locks {
+                    for pair in node.children.as_chunks::<2>().0 {
+                        if let Some(owner) = owners.get(&graph.nodes[pair[0]].value) {
+                            let command = tagged(
+                                "list",
+                                [
+                                    quoted(Value::sym("lock-for")),
+                                    Value::String(owner.to_string()),
+                                    quoted(scratch.clone()),
+                                    id.clone(),
+                                    built[pair[0]].form.clone(),
+                                ],
+                            );
+                            script.push(tagged("eval", [command]));
+                        }
+                    }
+                }
+                tagged("get", [scratch.clone(), id])
+            } else {
+                let name = Value::sym(format!("archive/value-{index}"));
+                locals.push(bind(name.clone(), expr.form));
+                name
+            };
+            expr.literal = false;
+            expr.height = 0;
+        }
+        built.push(expr);
+    }
+    // Restore application bindings while all native names still denote their stock functions.
+    if !global_scratch && locals.is_empty() {
+        let (overrides, ordinary): (BTreeMap<_, _>, _) = fields
+            .into_iter()
+            .partition(|(name, _)| clave_lang::stock(name).is_some());
+        script.extend(
+            ordinary
+                .into_iter()
+                .map(|(name, i)| bind(Value::sym(name), built[i].form.clone())),
+        );
+        fields = overrides;
+    }
+    let complex = global_scratch || !locals.is_empty() || fields.len() > 1;
+    if complex {
+        // Compute all values with pristine constructor bindings. The macro publishes literal results at top level.
+        let mut writes = vec![quoted(Value::sym("do"))];
+        if global_scratch {
+            writes.push(quoted(bind(scratch, Value::list([]))));
+        }
+        writes.extend(
+            fields
+                .into_iter()
+                .map(|(s, i)| staged_binding(Value::sym(s), built[i].form.clone())),
+        );
+        locals.push(tagged("list", writes));
+        let procedure = tagged("macro", std::iter::once(Value::list([])).chain(locals));
+        script.push(Value::list([procedure]));
+    } else {
+        script.extend(
+            fields
+                .into_iter()
+                .map(|(s, i)| bind(Value::sym(s), built[i].form.clone())),
+        );
+    }
+    script.extend(path_locks);
+    for (name, owner) in &root.owners {
+        script.push(tagged(
+            "lock-for",
+            [Value::String(owner.to_string()), name.clone()],
+        ));
+    }
+    let dump = pretty::script(&script);
+    clave_lang::read(&dump).map_err(|e| format!("archive cannot be read: {e}"))?;
+    Ok(dump)
+}
+
 #[cfg(test)]
-mod inspection {
+// r[verify archive.dump]
+mod tests {
     use super::*;
 
-    // r[verify eval.uneval]
+    // r[verify archive.dump]
     #[test]
-    fn inspecting_pending_and_failed_calls_never_requests_a_sample() {
-        let (updates, call, mut requests) = Call::channel();
-        let Value::Volatile(handle) = &call else {
-            unreachable!()
-        };
-        let expected = tagged(
-            "volatile",
-            [
-                Value::String(handle.id().to_string()),
-                Value::sym("pending"),
-            ],
+    fn enormous_shared_tree_replays_from_a_small_script() {
+        let mut leaf = Value::num(1.);
+        for _ in 0..44 {
+            leaf = Value::list([leaf.clone(), leaf]);
+        }
+        let mut root = clave_lang::initial();
+        root.entries.insert(Value::sym("data"), leaf.clone());
+        let mut protected = Object::default();
+        protected.entries.insert(Value::sym("x"), leaf);
+        protected
+            .owners
+            .insert(Value::sym("x"), iroh::SecretKey::generate().public());
+        root.entries.insert(
+            Value::sym("protected"),
+            Value::list([Value::Map(protected)]),
         );
-        assert_eq!(clave_lang::source::uneval(&call).unwrap(), expected);
-        assert!(matches!(
-            requests.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
-        updates.send_replace(crate::pending::Sample::Done(Err(clave_lang::Error::Host(
-            "failed".into(),
-        ))));
-        assert_eq!(
-            clave_lang::source::uneval(&call).unwrap(),
-            tagged("fault", [Value::String("failed".into())])
-        );
+        let script = save(&root).unwrap();
+        assert!(script.len() < 20_000, "dump expanded a shared tree");
+        let restored = load(&script).unwrap();
+        let mut value = &restored.entries[&Value::sym("data")];
+        for _ in 0..44 {
+            let Value::List(xs) = value else {
+                panic!("missing subtree")
+            };
+            assert_eq!(xs.len(), 2);
+            value = &xs[0];
+        }
+        assert_eq!(value, &Value::num(1.));
+    }
+
+    // r[verify archive.dump]
+    #[test]
+    fn deepest_readable_list_replays_via_shallow_lexical_bindings() {
+        let mut nested = Value::num(7.);
+        for _ in 0..256 {
+            nested = Value::list([nested]);
+        }
+        let mut root = clave_lang::initial();
+        root.entries.insert(Value::sym("tree"), nested);
+        let text = save(&root).unwrap();
+        let restored = load(&text).unwrap();
+        assert!(restored == root);
+    }
+
+    // r[verify archive.dump]
+    #[test]
+    fn locks_on_maps_inside_lists_and_map_keys_survive_scratch_reuse() {
+        let owner = iroh::SecretKey::generate().public();
+        let mut root = clave_lang::initial();
+        let mut protected = Object::default();
+        protected.entries.insert(Value::sym("item"), Value::num(4.));
+        protected.owners.insert(Value::sym("item"), owner);
+        let protected = Value::Map(protected);
+        let mut outside = Object::default();
+        outside
+            .entries
+            .insert(protected.clone(), Value::list([protected]));
+        outside.entries.insert(Value::sym("inner"), Value::num(5.));
+        outside.owners.insert(Value::sym("inner"), owner);
+        root.entries.insert(Value::sym("tree"), Value::Map(outside));
+        let script = save(&root).unwrap();
+        let restored = load(&script).unwrap();
+        assert!(restored == root);
+    }
+
+    // r[verify archive.dump]
+    #[test]
+    fn deep_or_unrepresentable_state_fails_at_dump_time() {
+        let mut root = clave_lang::initial();
+        let mut nested = Value::num(0.);
+        for _ in 0..300 {
+            nested = Value::list([nested]);
+        }
+        root.entries.insert(Value::sym("nested"), nested);
+        assert!(save(&root).unwrap_err().contains("nesting"));
+        assert!(save(&Object::default()).is_err());
     }
 }

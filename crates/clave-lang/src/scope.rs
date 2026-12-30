@@ -37,6 +37,19 @@ pub trait Host: Send + Sync {
 
 // r[impl scope.root]
 impl Scope {
+    // r[impl locks.for]
+    /// Trusted local replay uses stock bindings and no host. Network scopes derive admin rights from membership.
+    pub fn for_archive_replay(caller: PublicKey) -> Self {
+        Self {
+            globals: crate::initial(),
+            authority: Authority {
+                caller: Some(caller),
+                is_admin: true,
+            },
+            ..Self::default()
+        }
+    }
+
     // r[impl host.native]
     pub fn install(&mut self, primitive: &'static crate::Primitive) -> Result<(), Error> {
         self.bind_global(primitive.name, Value::Native(primitive))
@@ -67,7 +80,8 @@ impl Scope {
         let caller = self.authority.caller;
         Authority {
             caller,
-            is_admin: caller.is_some_and(|key| self.globals.is_admin(key)),
+            is_admin: caller
+                .is_some_and(|key| self.authority.is_admin || self.globals.is_admin(key)),
         }
     }
 

@@ -1,5 +1,5 @@
 use crate::{snapshot, wire::message};
-use clave_lang::{Object, Value};
+use clave_lang::Object;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -35,23 +35,7 @@ impl Storage {
             .map_err(message)?;
         lock.try_lock().map_err(message)?;
         let root = match fs::read_to_string(dir.join("state.clave")) {
-            Ok(text) => {
-                // r[impl kernel.list-upgrade]
-                let mut saved = snapshot::load(&text)?;
-                if matches!(saved.entries.get(&Value::sym("list")), Some(Value::Native(native)) if native.name == "list")
-                {
-                    for name in [
-                        "uneval", "append", "concat", "fresh-id", "now-ms", "type-of",
-                    ] {
-                        let native = clave_lang::stock(name).expect("stock native");
-                        saved
-                            .entries
-                            .entry(Value::sym(name))
-                            .or_insert_with(|| native.clone());
-                    }
-                }
-                saved
-            }
+            Ok(text) => snapshot::load(&text)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => clave_lang::initial(),
             Err(e) => return Err(message(e)),
         };
@@ -67,13 +51,13 @@ impl Storage {
     // r[impl server.durability]
     // r[impl server.retention]
     pub async fn write(&self, root: &Object) -> Result<(), String> {
-        let text = snapshot::save(root)?;
+        let root = root.clone();
         let dir = self.dir.clone();
         tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let text = snapshot::save(&root).map_err(io::Error::other)?;
             let mut file = NamedTempFile::new_in(&dir)?;
-            writeln!(file, "{text}")?;
+            file.write_all(text.as_bytes())?;
             file.as_file().sync_all()?;
-            file.persist(dir.join("state.clave"))?;
             let backups = dir.join("hourly");
             fs::create_dir_all(&backups)?;
             let hour = Self::hour()?;
@@ -81,11 +65,11 @@ impl Storage {
             if !backup.try_exists()? {
                 let mut copy = NamedTempFile::new_in(&backups)?;
                 copy.write_all(text.as_bytes())?;
-                copy.write_all(b"\n")?;
                 copy.as_file().sync_all()?;
                 copy.persist_noclobber(backup)?;
                 File::open(backups)?.sync_all()?;
             }
+            file.persist(dir.join("state.clave"))?;
             File::open(dir)?.sync_all()
         })
         .await

@@ -37,12 +37,6 @@ impl Call {
             requests,
         )
     }
-    // r[impl volatile.snapshot]
-    pub fn interrupted(reason: String) -> Value {
-        let (tx, value, _) = Self::channel();
-        tx.send_replace(Sample::Done(Err(Error::Host(reason))));
-        value
-    }
 }
 // r[impl external.samples]
 impl Pending for Call {
@@ -90,6 +84,66 @@ impl Pending for Call {
 mod tests {
     use super::*;
     use clave_lang::{Scope, evaluate, read};
+
+    // r[verify archive.dump]
+    // r[verify volatile.snapshot]
+    #[test]
+    fn archive_observes_calls_without_demanding_or_replaying_them() {
+        let (waiting_tx, waiting, mut waiting_pings) = Call::channel();
+        let (preview_tx, preview, mut preview_pings) = Call::channel();
+        let (ok_tx, success, _) = Call::channel();
+        let (error_tx, failure, _) = Call::channel();
+        preview_tx.send_replace(Sample::Preview(Value::num(4.0)));
+        ok_tx.send_replace(Sample::Done(Ok(Value::num(5.0))));
+        let reason = Error::Host("service unavailable".into());
+        error_tx.send_replace(Sample::Done(Err(reason.clone())));
+        let mut root = clave_lang::initial();
+        root.entries.insert(
+            Value::sym("calls"),
+            Value::list([waiting, preview.clone(), preview, success, failure]),
+        );
+        let archive = crate::snapshot::save(&root).unwrap();
+        let restored = crate::snapshot::load(&archive).unwrap();
+        let interrupted = Value::list([
+            Value::sym("error"),
+            Value::String("interrupted by archive".into()),
+        ]);
+        let failed = Value::list([Value::sym("error"), Value::String(reason.to_string())]);
+        assert_eq!(
+            restored.entries[&Value::sym("calls")],
+            Value::list([
+                interrupted.clone(),
+                interrupted.clone(),
+                interrupted,
+                Value::num(5.0),
+                failed
+            ])
+        );
+        assert!(matches!(
+            waiting_pings.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            preview_pings.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(waiting_tx);
+    }
+
+    // r[verify archive.dump]
+    // r[verify volatile.snapshot]
+    #[test]
+    fn two_live_keys_with_the_same_archive_value_cannot_overwrite_one_another() {
+        let (_first_tx, first, _) = Call::channel();
+        let (_second_tx, second, _) = Call::channel();
+        let mut keyed = clave_lang::Object::default();
+        keyed.entries.insert(first, Value::num(1.0));
+        keyed.entries.insert(second, Value::num(2.0));
+        assert_eq!(keyed.entries.len(), 2);
+        let mut root = clave_lang::initial();
+        root.entries.insert(Value::sym("jobs"), Value::Map(keyed));
+        assert!(crate::snapshot::save(&root).unwrap_err().contains("collid"));
+    }
 
     // r[verify eval.list-traversal]
     // r[verify volatile.demand]

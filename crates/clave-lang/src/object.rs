@@ -78,6 +78,21 @@ impl Object {
 
     // r[impl locks.entries]
     pub fn lock(&mut self, path: &[Value], who: Authority, lock: bool) -> Result<(), Error> {
+        let owner = if lock {
+            Some(who.caller.ok_or(Error::MissingIdentity)?)
+        } else {
+            None
+        };
+        self.assign_lock(path, who, owner)
+    }
+
+    // r[impl locks.for]
+    pub(crate) fn assign_lock(
+        &mut self,
+        path: &[Value],
+        who: Authority,
+        owner: Option<PublicKey>,
+    ) -> Result<(), Error> {
         let (key, rest) = path
             .split_first()
             .ok_or(Error::TypeMismatch("expected an object key"))?;
@@ -86,9 +101,8 @@ impl Object {
             if !self.entries.contains_key(key) {
                 return Err(Error::MissingKey);
             }
-            if lock {
-                self.owners
-                    .insert(key.clone(), who.caller.ok_or(Error::MissingIdentity)?);
+            if let Some(owner) = owner {
+                self.owners.insert(key.clone(), owner);
             } else {
                 self.owners.remove(key);
             }
@@ -96,7 +110,7 @@ impl Object {
             let Some(Value::Map(child)) = self.entries.get_mut(key) else {
                 return Err(Error::TypeMismatch("expected an object on lock path"));
             };
-            child.lock(rest, who, lock)?;
+            child.assign_lock(rest, who, owner)?;
         }
         Ok(())
     }
@@ -105,7 +119,14 @@ impl Object {
 // An ancestor replacement cannot silently drop a descendant's lock.
 // r[impl locks.entries]
 pub(crate) fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(), Error> {
-    if old == new {
+    let unchanged = match (old, &*new) {
+        (Value::List(a), Value::List(b)) => a.ptr_eq(b),
+        (Value::Map(a), Value::Map(b)) => {
+            a.entries.ptr_eq(&b.entries) && a.owners.ptr_eq(&b.owners)
+        }
+        _ => old == new,
+    };
+    if unchanged {
         return Ok(());
     }
     match old {
@@ -152,6 +173,9 @@ pub(crate) fn preserve(old: &Value, new: &mut Value, who: Authority) -> Result<(
 }
 // r[impl locks.entries]
 fn protected(v: &Value, who: Authority) -> bool {
+    if who.is_admin && who.caller.is_some() {
+        return false;
+    }
     match v {
         Value::Map(o) => {
             o.owners.values().any(|owner| !who.permits(*owner))

@@ -11,7 +11,9 @@ mod pending;
 // r[impl external.invocation]
 mod runtime;
 // r[impl writer.source]
-mod snapshot;
+pub mod snapshot;
+// r[impl archive.dump]
+mod archive;
 // r[impl server.durability]
 mod storage;
 // r[impl wasm.call]

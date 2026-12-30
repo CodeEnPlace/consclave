@@ -276,7 +276,10 @@ async fn serve(
             }
             result=async {flush.as_mut().unwrap().await}, if flush.is_some() => {
                 flush=None;
-                result.map_err(message)??;
+                if let Err(reason) = result.map_err(message).and_then(|result| result) {
+                    eprintln!("checkpoint failed: {reason}");
+                    saved = None;
+                }
             }
             Some(mut request)=incoming.recv(), if jobs.len()<256 => {
                 let state=state.clone();
@@ -290,8 +293,10 @@ async fn serve(
     }
     jobs.shutdown().await;
     rt.calls.borrow_mut().abort_all();
-    if let Some(active) = flush {
-        active.await.map_err(message)??;
+    if let Some(active) = flush
+        && let Err(reason) = active.await.map_err(message).and_then(|result| result)
+    {
+        eprintln!("checkpoint failed: {reason}");
     }
     let root = state.interpreter.borrow().root().clone();
     storage.write(&root).await
