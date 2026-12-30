@@ -20,6 +20,8 @@ specs (
                     crates/clave-tui-lib/**/*.cl
                     crates/clave-repl-bin/**/*.rs
                     crates/clave-repl-lib/**/*.rs
+                    crates/clave-wasm/**/*.rs
+                    crates/clave-wasm-macros/**/*.rs
                 )
             }
         )

@@ -1,0 +1,21 @@
+[package]
+name = "clave-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "clave"
+
+[features]
+default = ["guest"]
+guest = ["dep:clave-wasm-macros"]
+
+[dependencies]
+clave-wasm-macros = { path = "../clave-wasm-macros", optional = true }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+
+[[example]]
+name = "guest"
+crate-type = ["cdylib"]
+required-features = ["guest"]

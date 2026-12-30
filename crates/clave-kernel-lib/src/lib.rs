@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Authenticated Clave kernel process, external RPC and durable state.
 // r[impl blob.store]
 mod blobs;
@@ -13,6 +14,8 @@ mod runtime;
 mod snapshot;
 // r[impl server.durability]
 mod storage;
+// r[impl wasm.call]
+mod wasm;
 // r[impl server.transport]
 pub mod wire;
 

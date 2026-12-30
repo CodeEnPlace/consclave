@@ -31,13 +31,15 @@ impl Kernel {
     pub async fn start(endpoint: Endpoint, dir: &Path) -> Result<Self, String> {
         let (storage, root) = Storage::open(dir)?;
         let (rt_tx, _) = watch::channel(0);
+        let blobs = BlobStore::open(&dir.join("blobs")).map_err(message)?;
         let runtime = Rc::new(Runtime {
             endpoint: endpoint.clone(),
             peers: Default::default(),
             changed: rt_tx,
             local: Default::default(),
             calls: Default::default(),
-            blobs: BlobStore::open(&dir.join("blobs")).map_err(message)?,
+            wasm: std::sync::Arc::new(crate::wasm::Wasm::new(blobs.clone())?),
+            blobs,
             sources: dir.join("sources"),
         });
         let (queue, incoming) = mpsc::channel(64);
@@ -92,6 +94,7 @@ impl State {
             host: Some(std::sync::Arc::new(Calls {
                 dispatch: self.dispatch.clone(),
                 caller: peer,
+                wasm: self.rt.wasm.clone(),
                 query_cache: inspect.then(Default::default),
             })),
             ..Scope::default()

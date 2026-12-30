@@ -23,6 +23,7 @@ pub(crate) struct Runtime {
     pub peers: RefCell<HashMap<PublicKey, Connection>>,
     pub changed: watch::Sender<u64>,
     pub blobs: BlobStore,
+    pub wasm: std::sync::Arc<crate::wasm::Wasm>,
     pub sources: PathBuf,
 }
 
@@ -138,6 +139,7 @@ pub struct Calls {
     pub dispatch: mpsc::Sender<Dispatch>,
     pub caller: PublicKey,
     pub query_cache: Option<QueryCache>,
+    pub wasm: std::sync::Arc<crate::wasm::Wasm>,
 }
 
 use clave_lang::Error;
@@ -147,6 +149,16 @@ impl Host for Calls {
     // r[impl kernel.initial]
     fn pure_native(&self, name: &str) -> bool {
         clave_lang::stock(name).is_some()
+    }
+
+    // r[impl wasm.call]
+    fn wasm_call(
+        &self,
+        id: [u8; 8],
+        export: String,
+        args: im::Vector<Value>,
+    ) -> futures::future::BoxFuture<'_, Result<Value, Error>> {
+        Box::pin(self.wasm.call(id, export, args))
     }
 
     // r[impl external.invocation]

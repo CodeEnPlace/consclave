@@ -19,9 +19,9 @@
    - [x] Distinguish generated lookups from identical literal lists.
 4. [x] Represent functions and macros as structural procedure lists with lexical values substituted.
    - [x] Return the procedure itself from `uneval`. Test structural equality, lexical captures, partial application and late-bound globals.
-5. [ ] Choose a performance escape hatch.
-   - [ ] Profile numeric and string workloads. Accelerate stock Lisp functions only while their definitions match. Compare externals with pure user-supplied WASM identified by blob and export.
-   - [ ] For WASM, settle the value ABI, determinism, imports, fuel, memory limits and traps.
+5. [x] Choose pure blob-backed WASM for explicit acceleration.
+   - [x] Profile full-path grep and Collatz against stock Lisp.
+   - [x] Call named exports with typed Rust conversions, bounded execution and Lisp faults.
 6. [ ] Standardize wire envelopes across clients and externals.
    - [ ] Distinguish samples, final values and faults immediately. Decide whose identity reaches a remote callee.
 7. [ ] Define the portable snapshot as data.

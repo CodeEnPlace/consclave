@@ -23,6 +23,15 @@ pub struct Scope {
 // r[impl value.plain]
 pub trait Host: Send + Sync {
     fn pure_native(&self, name: &str) -> bool;
+    // r[impl wasm.call]
+    fn wasm_call(
+        &self,
+        _module: [u8; 8],
+        _export: String,
+        _args: im::Vector<Value>,
+    ) -> futures::future::BoxFuture<'_, Result<Value, Error>> {
+        Box::pin(async { Err(Error::NoHost) })
+    }
     fn call(&self, external: &Value, args: Vec<Value>) -> Result<Value, Error>;
 }
 

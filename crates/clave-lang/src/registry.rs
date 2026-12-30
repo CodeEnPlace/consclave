@@ -79,6 +79,7 @@ stock! {
     "type-of" => Eager, Host(Pure), Exact(1), type_of;
     "fresh-id" => Eager, Host(Impure), Exact(0), fresh_id;
     "now-ms" => Eager, Host(Impure), Exact(0), now_ms;
+    "wasm/call" => Eager, Host(Pure), Exact(3), wasm_call;
     "read" => Eager, Host(Pure), Exact(1), parse;
     "print" => Eager, Host(Pure), Exact(1), render;
     "uneval" => Eager, Host(Pure), Exact(1), uneval;
@@ -138,6 +139,27 @@ pub fn initial() -> Object {
         .chain(stock_lisp())
         .collect::<OrdMap<_, _>>()
         .into()
+}
+
+// r[impl wasm.call]
+async fn wasm_call(call: Call<'_>, args: Vec<Value>) -> Step<Value> {
+    let [module, export, args]: [Value; 3] = args.try_into().expect("registry checked arity");
+    let Value::String(export) = export else {
+        return Err(Error::TypeMismatch("wasm/call expects an export name string").into());
+    };
+    let (Value::Blob(module), Value::List(args)) = (module, args) else {
+        return Err(Error::Host(format!(
+            "wasm/call {export:?}: expected a module blob and a list of arguments"
+        ))
+        .into());
+    };
+    Ok(call
+        .scope
+        .host
+        .as_ref()
+        .ok_or(Error::NoHost)?
+        .wasm_call(module, export, args)
+        .await?)
 }
 
 // r[impl form.do]

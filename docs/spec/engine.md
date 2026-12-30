@@ -28,6 +28,9 @@ Other clients can read a published binding while its mutation awaits a pending r
 
 ## Primitive bindings
 
+r[wasm.call]
+`(wasm/call module export args)` is a pure primitive. The kernel evaluates its three operands, loads the locally stored, verified WebAssembly blob, calls the named string export with the supplied list, and returns a Lisp value. Each call gets a fresh, import-free instance with bounded compilation input, memory, tables and fuel. A module may expose multiple functions. Unknown exports, invalid signatures, guest errors, traps, resource exhaustion and invalid arguments or results raise Lisp faults. The Rust guest attribute `#[clave::export]` uses the function name as the export name and converts arguments and results at the guest boundary. The ABI carries numbers, symbols, strings, lists, unlocked maps and blob IDs, preserving arbitrary map key types. Runtime-only values and protected map entries cannot cross. [Guest API and buffer format](../../crates/clave-wasm/README.md)
+
 r[primitive.number]
 `+` sums its numeric arguments and `*` multiplies them. Their empty results compare equal to zero and one respectively. With one number, `-` negates it. With more, it subtracts the rest from the first in order. Nonnumeric arguments fault.
 

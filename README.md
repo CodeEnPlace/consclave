@@ -4,6 +4,7 @@ Clave runs a persistent Lisp kernel. The REPL, hands and local inference driver 
 
 - [Language](crates/clave-lang/README.md)
 - [Kernel and external providers](crates/clave-kernel-lib/README.md)
+- [Rust WASM guests](crates/clave-wasm/README.md)
 - [Hands](crates/clave-hand-lib/README.md)
 - [System requirements](docs/spec/)
 - [Architecture](<Clave the path to a kernel.md>)

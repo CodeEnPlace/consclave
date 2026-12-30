@@ -34,15 +34,33 @@ impl BlobStore {
     // r[impl blob.store]
     pub(crate) fn verified(&self, id: [u8; 8]) -> io::Result<File> {
         let mut file = File::open(self.path(id))?;
-        if Self::digest(&mut file)?.as_bytes()[..8] != id {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt blob"));
-        }
+        Self::check_id(Self::digest(&mut file)?, id)?;
         Ok(file)
     }
     // r[impl blob.store]
+    fn check_id(digest: blake3::Hash, id: [u8; 8]) -> io::Result<()> {
+        if digest.as_bytes()[..8] != id {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "corrupt blob"));
+        }
+        Ok(())
+    }
+    // r[impl blob.store]
     pub fn get(&self, id: [u8; 8]) -> io::Result<Vec<u8>> {
+        self.get_with_limit(id, u64::MAX)
+    }
+    // r[impl wasm.call]
+    pub(crate) fn get_with_limit(&self, id: [u8; 8], max_bytes: u64) -> io::Result<Vec<u8>> {
+        let file = File::open(self.path(id))?;
         let mut data = Vec::new();
-        self.verified(id)?.read_to_end(&mut data)?;
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "blob exceeds size limit",
+            ));
+        }
+        Self::check_id(blake3::hash(&data), id)?;
         Ok(data)
     }
     // r[impl blob.store]
