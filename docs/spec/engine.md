@@ -58,10 +58,10 @@ r[writer.host-symbol]
 A saved native uses its registered symbol even when reached through an alias. Loading resolves that name to the kernel primitive. Old snapshots can name the external constructors without the `clave/` prefix.
 
 r[writer.closures]
-A saved `(closure rank code frames ())` restores a function or macro with its source and lexical captures. Each frame holds alternating names and values. Partially applied functions remain callable after restart.
+Procedures, macros and partially applied procedures use ordinary list definitions in snapshots. Their bodies retain embedded values, including native and external callables.
 
 r[writer.identity]
-After restart, aliases of one function still compare equal and distinct functions retain their relative order. A snapshot that assigns the same rank to two function definitions is invalid.
+Procedure equality and ordering after restart follow their list contents. Equal procedures address the same map key.
 
 r[volatile.snapshot]
 A restored invocation yields its saved result or terminal fault. A call pending at the time of the snapshot yields an interruption fault. Reading the restored binding cannot repeat the call.

@@ -1,5 +1,5 @@
 //! Shrinking strategies for Clave values. Enable the `proptest` feature in downstream test dependencies.
-use crate::{Bindings, Error, Pending, PublicKey, Value, function, stock_primitives};
+use crate::{Error, Pending, PublicKey, Value, stock_primitives};
 use futures::{FutureExt, future::BoxFuture};
 use proptest::prelude::*;
 use std::sync::{
@@ -56,22 +56,19 @@ fn external() -> BoxedStrategy<Value> {
 
 // r[verify function.capture]
 // r[verify eval.fresh]
-fn closure(captured: BoxedStrategy<Value>) -> BoxedStrategy<Value> {
+fn procedure(captured: BoxedStrategy<Value>) -> BoxedStrategy<Value> {
     (0usize..4, any::<bool>(), any::<bool>(), captured)
-        .prop_flat_map(|(required, variadic, is_macro, value)| {
+        .prop_map(|(required, variadic, is_macro, value)| {
             let mut parameters: im::Vector<_> =
                 (0..required).map(|i| Value::sym(format!("p{i}"))).collect();
             if variadic {
                 parameters.extend([Value::sym("&"), Value::sym("rest")]);
             }
-            let captures = Bindings::unit("captured".to_owned(), value);
-            // Allocate once per generated tree so repeated current() calls preserve function identity.
-            Just(function::function(
-                parameters,
-                im::Vector::unit(Value::sym("captured")),
-                captures,
-                is_macro,
-            ))
+            Value::list([
+                Value::sym(if is_macro { "macro-proc" } else { "proc" }),
+                Value::List(parameters),
+                crate::source::quoted(value),
+            ])
         })
         .boxed()
 }
@@ -137,7 +134,7 @@ impl Arbitrary for Value {
         .prop_recursive(3, 32, 4, |inner| {
             prop_oneof![
                 3 => collection(inner.clone()),
-                1 => closure(inner),
+                1 => procedure(inner),
             ]
         })
         .boxed()

@@ -98,6 +98,7 @@ proptest! {
         let mut scope = Scope { globals: initial(), ..Scope::default() };
         scope.bind_global("answer", value).unwrap();
         let (_, archived) = block_on(evaluate(scope.clone(), &read("(uneval answer)").unwrap())).unwrap();
+        let archived = read(&print(&archived)).unwrap();
         let literal = lookup(&[Value::num(0.)]);
         let nested = map([(key.clone(), Value::String(format!("{}{suffix}", "界".repeat(padding))))]);
         let original = Value::list([literal, nested, archived]);
@@ -137,7 +138,7 @@ proptest! {
     fn exact_printed_limit_retains_every_value_and_smaller_budgets_bound_every_fit(
         value in any::<Value>(), limit in 0usize..256
     ) {
-        let archived = source::uneval(&value).unwrap();
+        let archived = read(&print(&source::uneval(&value).unwrap())).unwrap();
         let root = Value::sym(ARCHIVE);
         let base = [Value::String("call".into())];
         let size = chars(&archived);
@@ -310,10 +311,9 @@ fn references_stop_before_keys_that_the_lisp_printer_cannot_reconstruct() {
         .unwrap();
     locked.entries.insert(Value::sym("item"), Value::num(1.));
     locked.owners.insert(Value::sym("item"), owner);
-    let scope = Scope::default();
-    let (_, function) = block_on(evaluate(scope, &read("(fn () 42)").unwrap())).unwrap();
+    let native = clave_lang::stock("+").unwrap().clone();
 
-    for key in [Value::Map(locked), Value::list([function])] {
+    for key in [Value::Map(locked), Value::list([native])] {
         assert_ne!(read(&print(&key)).unwrap(), key);
         let inner = map([(key, Value::String("x".repeat(1000)))]);
         let source = Value::list([inner.clone()]);
@@ -334,13 +334,13 @@ fn references_stop_before_keys_that_the_lisp_printer_cannot_reconstruct() {
 
 // r[verify minds.result-budget]
 #[test]
-fn reducing_inside_a_loaded_subtree_keeps_its_closure_and_entry_owners() {
+fn reducing_inside_a_loaded_subtree_keeps_its_entry_owners() {
     let (_, closure) = block_on(evaluate(Scope::default(), &read("(fn () 42)").unwrap())).unwrap();
     let owner = "3cdc9878de08c355da26249bc1461dd4160d248acc39b309b24087983af49783"
         .parse()
         .unwrap();
     let mut original = Object::default();
-    original.entries.insert(Value::sym("kept"), closure);
+    original.entries.insert(Value::sym("kept"), closure.clone());
     original.owners.insert(Value::sym("kept"), owner);
     let large = Value::String("多".repeat(1000));
     original
@@ -348,6 +348,15 @@ fn reducing_inside_a_loaded_subtree_keeps_its_closure_and_entry_owners() {
         .insert(Value::sym("nested"), Value::list([large.clone()]));
     let reference = lookup(&[Value::num(0.), Value::sym("nested"), Value::num(0.)]);
     let mut preview = original.clone();
+    if let Value::List(ref items) = closure {
+        preview.entries.insert(
+            Value::sym("kept"),
+            Value::list(
+                (0..items.len())
+                    .map(|i| lookup(&[Value::num(0.), Value::sym("kept"), Value::num(i as f64)])),
+            ),
+        );
+    }
     preview
         .entries
         .insert(Value::sym("nested"), Value::list([reference.clone()]));

@@ -46,7 +46,7 @@ fn inspection_follows_rebindings_and_never_runs_an_external() {
 // r[verify function.partial]
 // r[verify form.quasiquote]
 #[test]
-fn macro_wrappers_keep_operands_unevaluated_and_templates_splice_in_order() {
+fn partial_macros_keep_operands_unevaluated_and_templates_splice_in_order() {
     let form =
         read("(do (let m (macro (a b) '42) p (m missing)) (let xs '(2 3)) `(,(p missing) ,@xs))")
             .unwrap();
@@ -161,12 +161,12 @@ fn malformed_parameters_excess_arguments_and_splices_fault() {
 
 // r[verify eval.fresh]
 #[test]
-fn evaluating_stored_function_syntax_allocates_a_fresh_identity() {
+fn evaluating_stored_function_syntax_reproduces_its_structural_value() {
     use futures::executor::block_on;
     let form = read("(let code '(fn () 1) f (eval code) alias f g (eval code))").unwrap();
     let (scope, _) = block_on(evaluate(Scope::default(), &form)).unwrap();
     assert_eq!(scope.lookup("f"), scope.lookup("alias"));
-    assert_ne!(scope.lookup("f"), scope.lookup("g"));
+    assert_eq!(scope.lookup("f"), scope.lookup("g"));
 }
 
 // r[verify form.do]
@@ -181,4 +181,67 @@ fn do_publishes_to_the_current_frame_and_a_lambda_confines_its_bindings() {
     assert_eq!(scope.lookup("x"), Some(&Value::num(1.)));
     assert_eq!(scope.lookup("seen"), Some(&Value::num(2.)));
     assert!(clave_lang::stock("begin").is_none());
+}
+
+// r[verify volatile.demand]
+// r[verify value.plain]
+// r[verify eval.uneval]
+// r[verify function.capture]
+#[test]
+fn inspecting_a_procedure_or_calling_an_unrelated_branch_leaves_its_capture_undemanded() {
+    // r[verify volatile.demand]
+    struct Capture(bool);
+    // r[verify volatile.demand]
+    impl clave_lang::Pending for Capture {
+        // r[verify volatile.alias]
+        fn id(&self) -> u64 {
+            u64::from(self.0)
+        }
+        // r[verify value.volatile]
+        fn finished(&self) -> bool {
+            self.0
+        }
+        // r[verify volatile.demand]
+        fn sample(&self) -> Result<Option<Value>, clave_lang::Error> {
+            Ok(self.0.then(|| Value::num(12.)))
+        }
+        // r[verify volatile.demand]
+        fn read(
+            &self,
+            _: bool,
+        ) -> futures::future::BoxFuture<'static, Result<Value, clave_lang::Error>> {
+            panic!("inspect or call demanded an embedded capture")
+        }
+    }
+    for settled in [false, true] {
+        let mut scope = Scope {
+            globals: clave_lang::initial(),
+            ..Scope::default()
+        };
+        scope
+            .bind_global(
+                "pending",
+                Value::Volatile(std::sync::Arc::new(Capture(settled))),
+            )
+            .unwrap();
+        let (scope, _) = futures::executor::block_on(evaluate(
+            scope,
+            &read("(let f ((fn (x) (fn (take) (if take x 7))) pending))").unwrap(),
+        ))
+        .unwrap();
+        for (source, expected) in [
+            ("(f false)", Value::num(7.)),
+            ("(uneval f)", scope.lookup("f").unwrap().clone()),
+            ("(clave/is-plain f)", Value::sym("false")),
+            (
+                "(clave/is-volatile f)",
+                Value::sym(if settled { "false" } else { "true" }),
+            ),
+        ] {
+            let (_, actual) =
+                futures::executor::block_on(evaluate(scope.clone(), &read(source).unwrap()))
+                    .unwrap();
+            assert_eq!(actual, expected, "{source}");
+        }
+    }
 }

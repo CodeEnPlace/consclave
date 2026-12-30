@@ -1,5 +1,5 @@
 //! Authenticated transcript reads, guarded writes and recovery.
-use crate::mind::{mutate, query, record};
+use crate::mind::{mutate, query, record, tool_archive};
 use clave_lang::{Value, print};
 use im::Vector;
 use iroh::endpoint::Connection;
@@ -40,7 +40,7 @@ pub(super) async fn transcript(connection: &Connection, mind: &str) -> Result<Hi
           ((fn (output) (if (clave/is-plain output) entry
             (list (get entry 0) (get entry 1) 'tool_result
               `{{call_id ,(get-deep entry '(3 call_id)) request_id ,(get-deep entry '(3 request_id))
-                status ,(get-deep entry '(3 status)) output ,(uneval output)}})))
+                status ,(get-deep entry '(3 status)) output ,((fn (source) (if (clave/is-plain source) source (read (print source)))) (uneval output))}})))
            (get-deep entry '(3 output)))
           entry)) {})",
         entries(mind)
@@ -204,6 +204,22 @@ pub(super) fn tool_slot(mind: &str) -> String {
     format!("(get {} 'tool-output '())", record(mind))
 }
 
+// r[impl minds.tool-recovery]
+pub(super) fn staged_index(slot: &Value, id: &str) -> Option<usize> {
+    let Value::List(fields) = slot else {
+        return None;
+    };
+    let Some(Value::Number(index)) = fields.get(1) else {
+        return None;
+    };
+    (fields.len() == 2
+        && fields.front() == Some(&Value::String(id.into()))
+        && index.0 >= 0.0
+        && index.0.fract() == 0.0
+        && index.0 <= (1u64 << 53) as f64)
+        .then_some(index.0 as usize)
+}
+
 // r[impl minds.tool]
 // r[impl minds.tool-recovery]
 pub(super) async fn stage_tool(
@@ -212,18 +228,26 @@ pub(super) async fn stage_tool(
     branch: &Value,
     id: &str,
     source: &str,
-) -> Result<bool, String> {
-    let id = print(&Value::String(id.into()));
+) -> Result<Option<usize>, String> {
+    let name = print(&Value::String(id.into()));
     let source = print(&clave_lang::read(source)?);
-    // Evaluate the argument at top level so the tool keeps its normal binding authority. The closure
-    // holds the value without forcing a live external or acquiring ownership of locked descendants.
-    let slot = format!("(list {id} ((fn (value) (fn () value)) {source}))");
+    let archive = tool_archive(mind);
+    let cursor = format!("(get {archive} 'stage-index 0)");
+    let slot = format!("(list {name} {cursor})");
+    // The user form evaluates at top level once. The archive owns the value, so clearing the
+    // transcript marker never removes borrowed locks from a mind record.
     let form = format!(
-        "(do (let minds ((fn (slot)
-        (set minds \"{mind}\" (set {} 'tool-output slot))) {slot})) true)",
+        "(do (let {archive} ((fn (value) (set {archive} {cursor} value)) {source}))
+        (let minds (set minds \"{mind}\" (set {} 'tool-output {slot}))) {slot})",
         record(mind)
     );
-    Ok(mutate(connection, &on_branch(mind, branch, &form, "false")).await? == Value::sym("true"))
+    let value = mutate(connection, &on_branch(mind, branch, &form, "false")).await?;
+    if value == Value::sym("false") {
+        return Ok(None);
+    }
+    staged_index(&value, id)
+        .map(Some)
+        .ok_or_else(|| "invalid tool staging index".into())
 }
 
 // r[impl minds.tool]
@@ -234,7 +258,7 @@ pub(super) async fn finish_tool(
     branch: &Value,
     anchor: (usize, &str),
     entry: (&str, Option<&str>),
-    staged_id: Option<&str>,
+    staged: Option<(&str, usize)>,
     archive: Option<(&str, &str)>,
 ) -> Result<(), String> {
     let (index, anchor) = anchor;
@@ -246,20 +270,31 @@ pub(super) async fn finish_tool(
         tail_form(mind)
     );
     let next = format!("(set {} 'transcript {updated})", record(mind));
-    let (ready, next) = if let Some(id) = staged_id {
+    let (ready, next) = if let Some((id, slot)) = staged {
         let id = print(&Value::String(id.into()));
         (
-            format!("(= (get {} 0 false) {id})", tool_slot(mind)),
+            format!("(= {} (list {id} {slot}))", tool_slot(mind)),
             format!("(set {next} 'tool-output '())"),
         )
     } else {
         ("true".into(), next)
     };
-    let publication = |entry: &str| {
+    let publication = |entry: &str, keep_slot: bool| {
         let publish =
             format!("(let minds ((fn (completed) (set minds \"{mind}\" {next})) {entry}))");
+        let publish = if let Some((_, index)) = staged {
+            let store = tool_archive(mind);
+            let cleanup = if keep_slot {
+                format!("(set {store} 'stage-index {})", index + 1)
+            } else {
+                format!("(set {store} {index} '())")
+            };
+            format!("(do {publish} (let {store} {cleanup}))")
+        } else {
+            publish
+        };
         let publish = if let Some((key, original)) = archive {
-            let archive = crate::mind::tool_archive(mind);
+            let archive = tool_archive(mind);
             let occupied = super::result::occupied(&archive, key);
             let key = print(&Value::String(key.into()));
             format!(
@@ -273,8 +308,21 @@ pub(super) async fn finish_tool(
         );
         on_branch(mind, branch, &form, "false")
     };
-    let form = publication_frame(publication, entry, clave_kernel_lib::wire::FRAME_LIMIT)?;
-    mutate(connection, &form).await?;
+    let form = |keep| {
+        publication_frame(
+            |entry| publication(entry, keep),
+            entry,
+            clave_kernel_lib::wire::FRAME_LIMIT,
+        )
+    };
+    if let Err(reason) = mutate(connection, &form(false)?).await {
+        if staged.is_none() || reason != clave_lang::Error::RemovesLockedEntry.to_string() {
+            return Err(reason);
+        }
+        // The failed transaction published nothing. Keep the foreign-owned subtree and use a new
+        // reusable integer slot for the next call. The same branch, anchor and call marker must match.
+        mutate(connection, &form(true)?).await?;
+    }
     Ok(())
 }
 

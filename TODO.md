@@ -17,8 +17,8 @@
    - [x] Limit printed Unicode characters with `minds/max-lisp-chars`. Replace whole depths with archive lookups.
    - [x] Recover original values after root changes and handle computed values without paths.
    - [x] Distinguish generated lookups from identical literal lists.
-4. [ ] Define functions as Lisp source plus lexical captures.
-   - [ ] Decide what `uneval` returns. Test equal source with different captures, identity, partial application and late-bound globals.
+4. [x] Represent functions and macros as structural procedure lists with lexical values substituted.
+   - [x] Return the procedure itself from `uneval`. Test structural equality, lexical captures, partial application and late-bound globals.
 5. [ ] Choose a performance escape hatch.
    - [ ] Profile numeric and string workloads. Accelerate stock Lisp functions only while their definitions match. Compare externals with pure user-supplied WASM identified by blob and export.
    - [ ] For WASM, settle the value ABI, determinism, imports, fuel, memory limits and traps.

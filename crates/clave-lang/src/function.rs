@@ -1,15 +1,47 @@
-//! Lexical capture, parameter binding and wrapper closures for partial calls.
+//! Procedures are tagged lists. Calls specialize their source or evaluate it in a fresh parameter frame.
 use crate::{
     Bindings, Error, Scope, Value,
     eval::{expression, name, sequence},
 };
 use im::Vector;
-use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::collections::HashSet;
+
 // r[impl value.callable-order]
-static NEXT_FUNCTION: AtomicU64 = AtomicU64::new(1);
+// r[impl function.arguments]
+pub(crate) struct Procedure<'a> {
+    pub fields: &'a Vector<Value>,
+    pub parameters: &'a Vector<Value>,
+    pub is_macro: bool,
+}
+
+// r[impl function.arguments]
+pub(crate) fn procedure(value: &Value) -> Result<Option<Procedure<'_>>, Error> {
+    let Value::List(fields) = value else {
+        return Ok(None);
+    };
+    let Some(Value::Symbol(head)) = fields.front() else {
+        return Ok(None);
+    };
+    let is_macro = match head.as_str() {
+        "proc" => false,
+        "macro-proc" => true,
+        _ => return Ok(None),
+    };
+    let Some(Value::List(parameters)) = fields.get(1) else {
+        return Err(Error::InvalidArguments(
+            "expected a procedure parameter list",
+        ));
+    };
+    if fields.len() < 3 {
+        return Err(Error::InvalidArguments("expected a procedure body"));
+    }
+    validate(parameters)?;
+    Ok(Some(Procedure {
+        fields,
+        parameters,
+        is_macro,
+    }))
+}
 
 // r[impl function.arguments]
 // r[impl function.capture]
@@ -19,13 +51,15 @@ pub(crate) fn function(
     captures: Bindings,
     is_macro: bool,
 ) -> Value {
-    Value::Function {
-        id: NEXT_FUNCTION.fetch_add(1, Ordering::Relaxed),
-        parameters,
-        body,
-        captures,
-        is_macro,
-    }
+    let (parameters, body) = if captures.is_empty() {
+        (parameters, body)
+    } else {
+        crate::capture::inline(&parameters, &body, &captures)
+    };
+    crate::source::tagged(
+        if is_macro { "macro-proc" } else { "proc" },
+        std::iter::once(Value::List(parameters)).chain(body),
+    )
 }
 
 // r[impl eval.parameter-validation]
@@ -70,43 +104,31 @@ pub(crate) async fn call(
     args: Vec<Value>,
     ctx: crate::eval::Context,
 ) -> crate::eval::Step<Value> {
-    let Value::Function {
-        parameters,
-        body,
-        captures,
-        is_macro,
-        ..
-    } = &callee
-    else {
-        return Err(Error::TypeMismatch("expected a function").into());
-    };
+    let proc = procedure(&callee)?.ok_or(Error::TypeMismatch("expected a procedure"))?;
+    let parameters = proc.parameters;
     let required = parameters
         .iter()
         .take_while(|p| matches!(p,Value::Symbol(s) if s!="&"))
         .count();
     if args.len() < required {
-        // The wrapper has its own frame. Its body contains only these synthetic names.
-        let is_macro = *is_macro;
-        let target = Value::sym("$callee");
-        let rest = Value::sym("$rest");
-        let mut env = Bindings::new();
-        env.insert("$callee".into(), callee);
-        let mut call = vec![Value::sym("apply"), target];
-        for (i, v) in args.into_iter().enumerate() {
-            let key = format!("$arg{i}");
-            env.insert(key.clone(), v);
-            call.push(Value::sym(key));
+        if args.is_empty() {
+            return Ok(callee);
         }
-        call.push(rest.clone());
+        let supplied = args.len();
+        let bindings = parameters
+            .iter()
+            .zip(args)
+            .map(|(p, value)| Ok((name(p)?.to_owned(), value)))
+            .collect::<Result<Bindings, Error>>()?;
         return Ok(function(
-            [Value::sym("&"), rest].into_iter().collect(),
-            [Value::list(call)].into_iter().collect(),
-            env,
-            is_macro,
+            parameters.iter().skip(supplied).cloned().collect(),
+            proc.fields.iter().skip(2).cloned().collect(),
+            bindings,
+            proc.is_macro,
         ));
     }
     let mut local = scope.clone();
-    local.locals = captures.clone();
+    local.locals = Bindings::new();
     local.local_frame = true;
     let mut args = args.into_iter();
     let mut params = parameters.iter();
@@ -142,29 +164,7 @@ pub(crate) async fn call(
     if args.next().is_some() {
         return Err(Error::InvalidArguments("too many arguments").into());
     }
-    let forms: Vec<_> = body.iter().cloned().collect();
-    let result = sequence(&mut local, &forms, ctx).await?;
+    let result = sequence(&mut local, proc.fields.iter().skip(2), ctx).await?;
     scope.globals = local.globals;
     Ok(result)
-}
-// r[impl value.callable-order]
-pub fn restore_function(
-    id: u64,
-    parameters: Vector<Value>,
-    body: Vector<Value>,
-    captures: Bindings,
-    is_macro: bool,
-) -> Result<Value, Error> {
-    validate(&parameters)?;
-    NEXT_FUNCTION.fetch_max(
-        id.checked_add(1).ok_or(Error::IdentityOverflow)?,
-        Ordering::Relaxed,
-    );
-    Ok(Value::Function {
-        id,
-        parameters,
-        body,
-        captures,
-        is_macro,
-    })
 }

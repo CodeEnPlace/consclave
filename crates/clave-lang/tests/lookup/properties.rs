@@ -114,7 +114,7 @@ proptest! {
                 if name == "fn" && valid {
                     // Separate evaluations allocate distinct closures. Compare the bodies by calling them.
                     let result = result?;
-                    prop_assert!(matches!(result, Value::Function { .. }), "{}", spelling);
+                    prop_assert!(result.is_procedure(), "{}", spelling);
                     let (_, value) = block_on(evaluate(scope.clone(), &call(result, [])))?;
                     prop_assert_eq!(value, sample.clone());
                 } else {
@@ -173,11 +173,11 @@ proptest! {
                     let result = block_on(evaluate(scope.clone(), &form)).map(|(_, v)| v);
                     match &binding {
                         Value::Native(_) => prop_assert_eq!(result, Ok(Value::list(values[..arity].to_owned()))),
-                        Value::Function { is_macro: true, .. } => prop_assert_eq!(result, Ok(Value::num(47.))),
-                        Value::Function { .. } if binding == fixed => match arity {
+                        Value::List(xs) if xs.front() == Some(&Value::sym("macro-proc")) => prop_assert_eq!(result, Ok(Value::num(47.))),
+                        proc if proc.is_procedure() && binding == fixed => match arity {
                             n if n < required => {
                                 let partial = result?;
-                                prop_assert!(matches!(partial, Value::Function { .. }), "expected a partial");
+                                prop_assert!(partial.is_procedure(), "expected a partial");
                                 let rest = quoted_values[arity..required].iter().cloned();
                                 let (_, value) = block_on(evaluate(scope.clone(), &call(partial, rest))).unwrap();
                                 prop_assert_eq!(&value, &values[0]);
@@ -185,7 +185,7 @@ proptest! {
                             n if n <= required + optional => prop_assert_eq!(result, Ok(values[0].clone())),
                             _ => prop_assert!(matches!(result, Err(Error::InvalidArguments(_)))),
                         },
-                        Value::Function { .. } => prop_assert_eq!(result, Ok(Value::list(values[..arity].to_owned()))),
+                        proc if proc.is_procedure() => prop_assert_eq!(result, Ok(Value::list(values[..arity].to_owned()))),
                         _ => prop_assert!(matches!(result, Err(Error::TypeMismatch(_)))),
                     }
                 }

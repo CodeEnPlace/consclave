@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use clave_lang::{
     Call, Error, Host, Interpreter, NativeEffect::Pure, Primitive, Scope, Step, Value, evaluate,
     read,
@@ -90,14 +92,14 @@ fn readers_use_distinct_threads_and_keep_their_snapshot_across_publication() {
 }
 
 // r[verify volatile.demand]
-#[tokio::test]
-async fn demanding_plain_collections_preserves_their_persistent_storage() {
+#[test]
+fn demanding_plain_collections_preserves_their_persistent_storage() {
     use clave_lang::{Value, force};
     let list = Value::list((0..256).map(|i| Value::num(i as f64)));
     let Value::List(original) = &list else {
         unreachable!()
     };
-    let Value::List(ready) = force(list.clone(), false).await.unwrap() else {
+    let Value::List(ready) = block_on(force(list.clone(), false)).unwrap() else {
         unreachable!()
     };
     assert!(original.ptr_eq(&ready));
@@ -106,7 +108,7 @@ async fn demanding_plain_collections_preserves_their_persistent_storage() {
     let Value::Map(original) = &map else {
         unreachable!()
     };
-    let Value::Map(ready) = force(map.clone(), false).await.unwrap() else {
+    let Value::Map(ready) = block_on(force(map.clone(), false)).unwrap() else {
         unreachable!()
     };
     assert!(original.entries.ptr_eq(&ready.entries));

@@ -3,7 +3,7 @@
 ## Values and text
 
 r[value.variants]
-Clave values are binary64 numbers, symbols, strings, lists, maps, eight-byte blob IDs, external queries, external mutations, natives, functions and pending calls. Macros are functions.
+Clave values are binary64 numbers, symbols, strings, lists, maps, eight-byte blob IDs, external queries, external mutations, natives and pending calls. Lisp functions and macros are lists tagged with the symbol `proc` or `macro-proc`.
 
 r[value.persistence]
 Changing a binding or collection in one scope leaves earlier versions available with their original contents.
@@ -15,7 +15,7 @@ r[value.number-order]
 Positive and negative zero compare equal. Negative infinity precedes every finite number. Positive infinity follows them. All NaNs compare equal and sort last.
 
 r[value.callable-order]
-Within each callable kind, externals sort by peer then path, natives by name, and functions by identity. Pending calls sort by invocation ID. A restored function keeps its identity distinct from newly created functions.
+Externals sort by peer then path, natives by name and pending calls by invocation ID. Lisp procedures compare element by element as lists, including when used as map keys.
 
 r[reader.form]
 A source string contains exactly one form. Unicode whitespace and semicolon comments may surround or separate tokens. A comment ends at CR, LF or end of input. A syntax error identifies a zero-based UTF-8 byte offset.
@@ -42,7 +42,7 @@ r[reader.generated-symbol]
 A source symbol cannot start with U+0000. An internal symbol with this prefix prints as `(generated-symbol "name")`, with the prefix omitted from the name.
 
 r[reader.host-repr]
-A printed native identifies its name, and a printed external identifies its kind and peer. Functions print as `(function)` and pending calls as `(volatile)`. These forms read back as data.
+A printed native identifies its name, and a printed external identifies its kind and peer. Pending calls print as `(volatile)`. Procedures print their list elements, using the ordinary representation of each embedded value.
 
 ## Evaluation and bindings
 
@@ -56,7 +56,7 @@ r[limits.evaluation-depth]
 With sufficient host stack, evaluation and quasiquote expansion report a nesting error at depth 128. Embedded callers supply the stack for direct evaluation. A default-sized host thread can overflow before the debug evaluator reaches the guard.
 
 r[eval.namespace]
-Every lookup selects a single binding by name within its scope. A reserved operator name denotes its built-in primitive in both value and operator position, including when used through an alias. Other names resolve to their nearest local binding, then their global binding, even when the selected value cannot be called. Each primitive declares its operand count and any raw syntax requirements. Direct calls validate these after lookup. An approved eager primitive rejects the wrong operand count before evaluating any operand. A malformed reserved call such as `(if)` faults even when a same-named local or global callable accepts those operands. Variadic calls and partial application use the selected callable's parameter rules. Effect inspection uses the same resolution as evaluation. Numbers, strings, blobs, maps and the empty list evaluate to themselves.
+Every lookup selects a single binding by name within its scope. A reserved operator name denotes its built-in primitive in both value and operator position, including when used through an alias. Other names resolve to their nearest local binding, then their global binding, even when the selected value cannot be called. Each primitive declares its operand count and any raw syntax requirements. Direct calls validate these after lookup. An approved eager primitive rejects the wrong operand count before evaluating any operand. A malformed reserved call such as `(if)` faults even when a same-named local or global callable accepts those operands. Variadic calls and partial application use the selected callable's parameter rules. Effect inspection uses the same resolution as evaluation. Numbers, strings, blobs, maps and the empty list evaluate to themselves. A well-formed `(proc parameters body …)` or `(macro-proc parameters body …)` evaluates to itself and can be called. Malformed tagged lists fault on evaluation or invocation. Quoting preserves them as ordinary data.
 
 r[value.boolean]
 The booleans are the self-evaluating symbols `true` and `false`. Every value except `false` selects the true branch.
@@ -83,10 +83,10 @@ r[eval.eval]
 `eval` takes one operand. Its resulting value is evaluated as code with the caller’s bindings and authority.
 
 r[eval.uneval]
-`uneval` returns Lisp data describing a value. Functions and macros expose their parameter list and body forms in order. Captured bindings surround that form. Inspecting an external handle or volatile value never calls or waits for its provider.
+`uneval` returns Lisp data describing a value. For a Lisp procedure it returns the procedure unchanged. For example, `(uneval (fn (x) x))` returns `(proc (x) x)`, which can be printed, read and called. Inspecting an external handle or volatile value never calls or waits for its provider.
 
 r[eval.fresh]
-Each `eval` runs its code anew. Evaluating the same function form twice creates distinct functions. Two bindings to one evaluated function retain the same identity.
+Each `eval` runs its code anew. Two evaluations of `(fn (x) x)` produce equal lists. Procedures with different bodies or different embedded values compare by their resulting source.
 
 r[eval.apply]
 `apply` calls its first argument with the intervening arguments followed by the elements of its final list. A final argument of any other kind faults. A primitive target validates the combined prefix and spread before its handler runs.
@@ -109,7 +109,7 @@ r[function.defaults]
 An omitted optional argument takes its default in the callee’s scope. Defaults run left to right and see earlier bindings. A supplied argument skips its default.
 
 r[function.partial]
-A partial call keeps its target and supplied arguments. Defaults and the body wait for the remaining required arguments. A partial macro continues to accept unevaluated forms.
+A partial call removes the supplied parameters and substitutes their values where referenced. For example, `((fn (x y) (+ x y)) 7)` yields `(proc (y) (+ 7 y))`. Defaults and the body wait for the remaining required arguments. A partial macro continues to accept unevaluated forms.
 
 r[function.excess]
 Calling a function or macro with excess operands and no rest parameter faults.
@@ -121,7 +121,7 @@ r[function.body]
 A call runs its body forms in order and returns the last result. Parameters and body-local bindings leave scope when the call returns.
 
 r[function.capture]
-A closure can read its defining locals after their scope returns. Those bindings take precedence over names supplied by a later caller.
+Creating a procedure substitutes its referenced lexical values into defaults and body forms, respecting local binders and quotation. Only visible source carries captures into later calls. For example, `(((fn (secret) (fn () (eval 'secret))) 7))` faults if there is no global `secret`. The same rule applies to supplied parameters after partial application. An active call can use `eval` to resolve its current parameters and body-local bindings.
 
 r[function.late]
 Rebinding a global changes what an existing closure sees on its next call, unless the name resolves to a captured local.
@@ -150,10 +150,10 @@ r[value.predicates]
 `clave/is-external` recognizes an external query or mutation. `clave/is-plain` recognizes recursively plain data, including a call that has settled successfully to a plain value.
 
 r[value.plain]
-Numbers, symbols, strings and blobs are plain. A list is plain when every element is plain. A map requires plain keys and values. An external invocation demands its arguments and faults before dispatch if any is non-plain.
+Numbers, symbols, strings and blobs are plain. A list is plain when every element is plain. This includes procedures, for which `type-of` returns `list`. Procedure source preserves embedded handles even after settlement; a procedure containing such a handle does not qualify as plain. A map requires plain keys and values. An external invocation demands its arguments and faults before dispatch if any is non-plain.
 
 r[value.volatile]
-`clave/is-volatile` finds an unfinished call in the value itself, a list element, a map key or value, or a closure’s captured locals.
+`clave/is-volatile` finds an unfinished call in the value itself, a list element, a map key or value, or a value embedded in procedure source. Invoking or inspecting a procedure does not demand pending values embedded in unexecuted code.
 
 r[inspect.effects]
 `clave/is-pure` and `clave/is-unwindable` follow current bindings. Binding and locking are impure but unwindable. Unknown calls, external mutations and unapproved natives satisfy neither predicate. External queries and unary `peek` are pure. Calls that violate their primitive’s declared operand requirements satisfy neither effect predicate. Inspection can check an `apply` spread or traversal elements when their values are statically available.

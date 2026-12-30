@@ -120,7 +120,13 @@ async fn forward_references_load_and_new_snapshots_restore_wrappers_and_authorit
             .await
             .unwrap();
             assert!(wire::once(&b, Op::Eval, b"(let m {a 7})").await.is_err());
-            assert!(wire::once(&b, Op::Eval, b"(let leaked f)").await.is_err());
+            assert_eq!(
+                wire::once(&b, Op::Eval, b"(do (let shared f) shared)")
+                    .await
+                    .unwrap(),
+                b"(proc (x y (z 5)) (+ x y z))"
+            );
+            assert!(wire::once(&b, Op::Eval, b"(let leaked +)").await.is_err());
             assert!(wire::once(&a, Op::Eval, b"leaked").await.is_err());
             wire::once(&a, Op::Eval, b"(let m {a 7})").await.unwrap();
             assert!(wire::once(&b, Op::Eval, b"(let m {a 9})").await.is_err());
@@ -385,7 +391,7 @@ async fn new_root_supplies_arithmetic_collections_and_source_primitives() {
 // r[verify server.retention]
 // r[verify writer.identity]
 #[tokio::test(flavor = "current_thread")]
-async fn exclusive_writer_flushes_closure_aliases_and_preserves_hourly_copy() {
+async fn exclusive_writer_preserves_structural_procedures_and_the_hourly_copy() {
     LocalSet::new()
         .run_until(async {
             let dir = tempfile::tempdir().unwrap();
@@ -402,7 +408,7 @@ async fn exclusive_writer_flushes_closure_aliases_and_preserves_hourly_copy() {
             wire::once(
                 &conn,
                 Op::Eval,
-                b"(do (let f (fn (x) x) a f g (fn (x) x)) true)",
+                b"(do (let f (fn (x) x) a f g (fn (x) x) use-op ((fn (op) (fn (x) (op x 1))) +)) true)",
             )
             .await
             .unwrap();
@@ -415,15 +421,17 @@ async fn exclusive_writer_flushes_closure_aliases_and_preserves_hourly_copy() {
             assert!(backup.path().is_file());
             let saved = std::fs::read_to_string(backup.path()).unwrap();
             assert!(saved.starts_with("(restore-value "));
+            assert!(saved.contains("(list (quote proc)"));
+            assert!(!saved.contains("(closure "));
             let kernel = Kernel::start(Endpoint::bind(presets::N0).await.unwrap(), dir.path())
                 .await
                 .unwrap();
             let conn = wire::connect(&client, kernel.addr()).await.unwrap();
             assert_eq!(
-                wire::once(&conn, Op::Query, b"(list (= f a) (= f g) (< f g))")
+                wire::once(&conn, Op::Query, b"(list (= f a) (= f g) (< f g) (use-op 41))")
                     .await
                     .unwrap(),
-                b"(true false true)"
+                b"(true true false 42)"
             );
             kernel.shutdown().await.unwrap();
             assert_eq!(std::fs::read_to_string(backup.path()).unwrap(), saved);

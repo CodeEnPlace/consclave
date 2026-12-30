@@ -1,4 +1,4 @@
-use crate::{Bindings, Scope};
+use crate::Scope;
 use futures::future::BoxFuture;
 use im::Vector;
 pub use iroh_base::PublicKey;
@@ -35,13 +35,6 @@ pub enum Value {
     ExternalQuery(PublicKey, Vector<String>),
     ExternalMutation(PublicKey, Vector<String>),
     Native(&'static crate::Primitive),
-    Function {
-        id: u64,
-        parameters: Vector<Value>,
-        body: Vector<Value>,
-        captures: Bindings,
-        is_macro: bool,
-    },
     Volatile(Arc<dyn Pending>),
 }
 
@@ -58,6 +51,11 @@ impl Value {
     // r[impl value.variants]
     pub fn list(items: impl IntoIterator<Item = Value>) -> Self {
         Self::List(items.into_iter().collect())
+    }
+
+    // r[impl function.arguments]
+    pub fn is_procedure(&self) -> bool {
+        crate::function::procedure(self).is_ok_and(|p| p.is_some())
     }
 
     // r[impl value.plain]
@@ -84,7 +82,6 @@ impl Value {
                 .entries
                 .iter()
                 .any(|(k, v)| k.is_volatile() || v.is_volatile()),
-            Self::Function { captures, .. } => captures.values().any(Self::is_volatile),
             _ => false,
         }
     }
@@ -101,8 +98,7 @@ impl Value {
             Self::ExternalQuery(..) => 6,
             Self::ExternalMutation(..) => 7,
             Self::Native(..) => 8,
-            Self::Function { .. } => 9,
-            Self::Volatile(_) => 10,
+            Self::Volatile(_) => 9,
         }
     }
 }
@@ -122,7 +118,6 @@ impl Ord for Value {
             (Self::Blob(a), Self::Blob(b)) => a.cmp(b),
             (Self::ExternalQuery(a, p), Self::ExternalQuery(b, q))
             | (Self::ExternalMutation(a, p), Self::ExternalMutation(b, q)) => (a, p).cmp(&(b, q)),
-            (Self::Function { id: a, .. }, Self::Function { id: b, .. }) => a.cmp(b),
             (Self::Volatile(a), Self::Volatile(b)) => a.id().cmp(&b.id()),
             _ => self.rank().cmp(&other.rank()),
         }

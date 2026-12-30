@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use clave_lang::{
     Error, Host,
     NativeEffect::{Impure, Pure},

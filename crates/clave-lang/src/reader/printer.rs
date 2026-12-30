@@ -52,7 +52,6 @@ pub fn print(value: &Value) -> String {
                 tagged(&mut rendered, "external-mutation", &peer.to_string())
             }
             Part::Form(Value::Volatile(_)) => rendered.push_str("(volatile)"),
-            Part::Form(Value::Function { .. }) => rendered.push_str("(function)"),
         }
     }
     rendered

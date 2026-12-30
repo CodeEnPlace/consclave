@@ -12,6 +12,8 @@ pub use registry::{initial, now, random_id, stock, stock_primitives};
 pub mod source;
 // r[impl function.arguments]
 mod function;
+// r[impl function.capture]
+mod capture;
 // r[impl host.native]
 mod primitive;
 pub use eval::{Step, Stop};
@@ -30,7 +32,7 @@ mod template;
 mod value;
 
 pub use eval::{evaluate, evaluate_read_only, force};
-pub use function::restore_function;
+
 pub use object::{Authority, Object};
 pub use reader::{print, read};
 pub use scope::{Bindings, Host, Scope};

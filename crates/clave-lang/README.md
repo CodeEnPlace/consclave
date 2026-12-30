@@ -1,6 +1,6 @@
 # Clave language
 
-A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A symbol reads a binding. A nonempty list calls its first element with the remaining elements as arguments. Quote a form to keep it as data.
+A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A symbol reads a binding. A procedure list tagged `proc` or `macro-proc` evaluates to itself. Other nonempty lists call their first element with the remaining elements as arguments. Quote a form to keep it as data.
 
 ```lisp
 (do
@@ -9,7 +9,7 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
   (add-two 3))                         ; 15
 ```
 
-`do` evaluates forms left to right in the current scope. `let` binds alternating names and values, also left to right. At the root, successful bindings persist across requests. `((fn () …))` opens a local frame and returns its last result. A function captures its locals and looks up globals when called. A missing required argument produces a wrapper closure that calls the original function. Optional defaults run once enough required arguments arrive. A final `& name` collects the remaining arguments.
+`do` evaluates forms left to right in the current scope. `let` binds alternating names and values, also left to right. At the root, successful bindings persist across requests. `((fn () …))` opens a local frame and returns its last result. A function embeds referenced locals in its procedure list and looks up globals when called. A partial call specializes its source, leaving the remaining parameters. Optional defaults run once enough required arguments arrive. A final `& name` collects the remaining arguments.
 
 | Form | Rule |
 | --- | --- |
@@ -23,7 +23,7 @@ A form is a value. Numbers, strings, blobs and maps evaluate to themselves. A sy
 | `(lock m key)`, `(unlock m key)` | Walk literal object keys from the root. A lock belongs to its entry and follows persistent copies. The owner or a current member of the global `clave/admin-keys` registry may change an ordinary lock. |
 | `(clave/locked-by m key)` | Return the protecting public key as a hex string, or `false`. |
 
-`clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections and captured locals. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. A settled call counts as plain when its terminal value is plain. A preview or terminal fault does not. These forms inspect without invoking the operand.
+`clave/is-pure` and `clave/is-unwindable` inspect effects against current bindings. A function containing `let` can be unwindable while impure. An external mutation is neither. An unresolved callee receives the conservative answer. `clave/is-external` inspects the value itself. `clave/is-volatile` also looks inside collections, including captures in procedure source. `clave/is-plain` accepts numbers, symbols, strings, blobs, and recursively plain lists and maps. A settled call counts as plain when its terminal value is plain. Procedure source preserves embedded handles, including settled ones. A preview or terminal fault does not. These forms inspect without invoking the operand.
 
 Rust callers can use `evaluate_read_only(&scope, &form)` to evaluate a persistent snapshot. Reaching a `let` binding, lock change, external mutation or impure native aborts immediately, including in a local frame. An untaken branch can contain a write. An ordinary function call can still bind its parameters.
 
@@ -31,7 +31,7 @@ The root is an object. If Alice locks `m.a`, Bob can bind `n` to `(set m 'b 3)`.
 
 ## Read the implementation
 
-Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. The [primitive registry](src/registry.rs) defines every stock handler, operand convention and effect rule. Reserved names denote their built-in callable in every position. Other symbols select the nearest local binding, then the global binding. Validation checks the selected callable’s operands. [Evaluation](src/eval.rs) dispatches calls. [Functions](src/function.rs) handles parameter binding and constructs partial wrappers. [Analysis](src/analysis.rs) inspects values, calls and effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
+Start with [Value](src/value.rs) for the available data and [Scope](src/scope.rs) for name lookup. The [primitive registry](src/registry.rs) defines every stock handler, operand convention and effect rule. Reserved names denote their built-in callable in every position. Other symbols select the nearest local binding, then the global binding. Validation checks the selected callable’s operands. [Evaluation](src/eval.rs) dispatches calls. [Functions](src/function.rs) handles parameter binding and specializes partial applications. [Analysis](src/analysis.rs) inspects values, calls and effects. [Objects](src/object.rs) defines lock inheritance and rebinding. The host supplies native bindings and serves external calls.
 
 ## Concurrent evaluation
 

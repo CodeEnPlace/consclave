@@ -11,7 +11,7 @@ fn stock_find_is_a_lisp_macro_with_a_lazy_caller_scoped_fallback() {
     };
     assert!(matches!(
         scope.lookup("find"),
-        Some(Value::Function { is_macro: true, .. })
+        Some(Value::List(xs)) if xs.front() == Some(&Value::sym("macro-proc"))
     ));
     for (source, expected) in [
         ("(find (fn (x) true) '(false unreachable) missing)", "false"),

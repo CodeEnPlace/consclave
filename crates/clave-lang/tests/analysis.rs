@@ -37,3 +37,38 @@ fn analysis_uses_the_selected_primitive_through_aliases() {
         );
     }
 }
+
+// r[verify inspect.effects]
+// r[verify peek.dependencies]
+// r[verify function.capture]
+#[test]
+fn captured_callables_remain_inspectable_in_operator_position() {
+    for (source, expected) in [
+        (
+            "(do (let f ((fn (p) (fn () (p ok))) quote)) (clave/is-pure f))",
+            "true",
+        ),
+        (
+            "(do (let f ((fn (p) (fn () (p ok))) quote)) (peek (f)))",
+            "ok",
+        ),
+        (
+            "(do (let f ((fn (p) (fn () (p))) (fn () 9))) (clave/is-pure f))",
+            "true",
+        ),
+        (
+            "(do (let f ((fn (p) (fn () (p))) (fn () 9))) (peek (f)))",
+            "9",
+        ),
+        ("(clave/is-pure ('(proc () 9)))", "true"),
+        ("(do (let proc (fn () 4)) (clave/is-pure (proc)))", "false"),
+        ("(clave/is-pure ('(macro-proc () 9)))", "false"),
+        (
+            "(do (let f ((fn (p) (fn () (p))) if)) (clave/is-pure f))",
+            "false",
+        ),
+    ] {
+        let (_, value) = block_on(evaluate(Scope::default(), &read(source).unwrap())).unwrap();
+        assert_eq!(value, read(expected).unwrap(), "{source}");
+    }
+}

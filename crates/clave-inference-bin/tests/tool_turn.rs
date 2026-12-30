@@ -265,7 +265,7 @@ async fn restarting_kernel_and_driver_closes_the_interrupted_entry_without_repla
 // r[verify minds.tool-recovery]
 // r[verify minds.history-authority]
 #[tokio::test(flavor = "current_thread")]
-async fn recovered_hand_results_settle_once_and_callable_results_keep_their_identity() {
+async fn recovered_hand_results_settle_once_and_procedures_keep_their_native_operands() {
     LocalSet::new().run_until(timeout(Duration::from_secs(35), async {
         let state = tempfile::tempdir().unwrap();
         let keys = tempfile::tempdir().unwrap();
@@ -274,7 +274,7 @@ async fn recovered_hand_results_settle_once_and_callable_results_keep_their_iden
         let peer = format!("{}@{}", addr.id, addr.ip_addrs().next().unwrap());
         let hand = Endpoint::bind(presets::N0).await.unwrap();
         let conn = wire::connect(&hand, addr).await.unwrap();
-        let prompt = clave_lang::print(&clave_lang::Value::String(r#"(calls "(shell 1)" "(shell 2)" "(do (let ident (fn (x) x)) (list ident protected))")"#.into()));
+        let prompt = clave_lang::print(&clave_lang::Value::String(r#"(calls "(shell 1)" "(shell 2)" "(do (let ident ((fn (op) (fn (x) (op 0 x))) +)) (list ident protected))" "(ident 42)")"#.into()));
         let setup = format!(r#"(do (let clave/admin-keys '("{}") minds/default-model '(test tool none)
             shell (clave/external-mutation "{}" '("run")) protected {{item 3}}
             minds/AGENTS.md (fn (id) {prompt}) minds {{"mind000a" {{}}}})
@@ -301,7 +301,7 @@ async fn recovered_hand_results_settle_once_and_callable_results_keep_their_iden
                 wire::Frame::Done(_) => panic!("staging watch closed"),
             }
         }
-        let preview = format!("(get (peek ((get (get {record} 'tool-output) 1))) 'output)");
+        let preview = format!("(get (peek (get minds/mind000a/tool-results (get (get {record} 'tool-output) 1))) 'output)");
         assert_eq!(wire::once(&conn, Op::Query, preview.as_bytes()).await.unwrap(), br#""working""#);
         first.kill().await.unwrap();
         let marker = format!(r#"(do (let minds (set minds "mind000a" (set {record} 'transcript
@@ -318,7 +318,7 @@ async fn recovered_hand_results_settle_once_and_callable_results_keep_their_iden
         second.finish().unwrap();
 
         let results = format!("(filter (fn (e) (= (get e 2) 'tool_result)) {transcript})");
-        let finished = format!("(if (= (len {results}) 3) (= (get-deep {transcript} '(-1 3 reason)) 'end_turn) false)");
+        let finished = format!("(if (= (len {results}) 4) (= (get-deep {transcript} '(-1 3 reason)) 'end_turn) false)");
         let mut ready = wire::request(&conn, Op::Watch, finished.as_bytes()).await.unwrap();
         loop {
             match timeout(Duration::from_secs(8), wire::frame(&mut ready)).await.expect("provider replay stalled").unwrap() {
@@ -329,9 +329,11 @@ async fn recovered_hand_results_settle_once_and_callable_results_keep_their_iden
         }
         let check = format!("(list {staged} (get-deep {results} '(0 3 output)) (type-of (get-deep {results} '(0 3 output)))
             (get-deep {results} '(1 3 status)) (get-deep {results} '(1 3 output))
-            (= ident (get-deep {results} '(2 3 output 0))) (get-deep {results} '(2 3 output 1 item)))");
+            ((get-deep {results} '(2 3 output 0)) 21) (get-deep {results} '(2 3 output 1 item))
+            (get-deep {results} '(3 3 output)) (get minds/mind000a/tool-results 'stage-index)
+            (get minds/mind000a/tool-results 1 'absent))");
         assert_eq!(wire::once(&conn, Op::Query, check.as_bytes()).await.unwrap(),
-            br#"(0 {exit-code 0 output "done"} map error "hand fault" true 3)"#);
+            br#"(0 {exit-code 0 output "done"} map error "hand fault" 21 3 42 1 ())"#);
         let outsider = Endpoint::bind(presets::N0).await.unwrap();
         let connection = wire::connect(&outsider, kernel.addr()).await.unwrap();
         let denied = format!("(set-deep (get-deep {results} '(2 3 output)) '(1 item) 4)");

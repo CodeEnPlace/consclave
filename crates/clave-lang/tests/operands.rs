@@ -154,7 +154,7 @@ fn validation_checks_lambda_syntax_through_aliases_before_running_any_body() {
         }
         let form = read(&format!("({name} (x (y 3) & tail) missing)")).unwrap();
         let (_, value) = block_on(evaluate(scope.clone(), &form)).unwrap();
-        assert!(matches!(value, Value::Function { .. }));
+        assert!(value.is_procedure());
     }
 }
 

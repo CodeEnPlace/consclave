@@ -60,7 +60,7 @@
          (if (= op 'quote) form
          (if (= op 'quasiquote) (list op (tui/context-template (get form 1) mind 1))
          (if (= op 'let) (cons op (tui/context-pairs (rest form) mind))
-         (if (find (fn (s) (= op s)) '(fn macro) false)
+         (if (find (fn (s) (= op s)) '(fn macro proc macro-proc) false)
            ((fn (params body)
               (cons op (cons (tui/context-params params mind)
                 (if (find (fn (p) (= (tui/context-param p) 'tui/current-mind)) params false)

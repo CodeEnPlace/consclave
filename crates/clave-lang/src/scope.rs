@@ -1,4 +1,4 @@
-//! A call reads captured locals first and current globals second.
+//! Each call binds parameters locally and resolves remaining names against the current globals.
 use crate::{Authority, Error, Object, PublicKey, Value};
 use im::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};

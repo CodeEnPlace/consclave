@@ -58,32 +58,23 @@ fn bounds_reader_depth() {
 // r[verify reader.host-repr]
 #[test]
 fn values_have_stable_order_and_runtime_descriptions() {
-    use clave_lang::{Bindings, Scope, evaluate, restore_function};
+    use clave_lang::{Scope, evaluate};
     use futures::executor::block_on;
     let peer = iroh_base::SecretKey::generate().public();
     let query = Value::ExternalQuery(peer, ["a".to_owned()].into_iter().collect());
     let mutation = Value::ExternalMutation(peer, Default::default());
-    let restored = restore_function(
-        40,
-        Default::default(),
-        [Value::num(1.)].into_iter().collect(),
-        Bindings::new(),
-        false,
-    )
-    .unwrap();
     let (_, f) = block_on(evaluate(Scope::default(), &read("(fn () 1)").unwrap())).unwrap();
-    assert!(restored < f);
     assert_eq!(f, f.clone());
     let kinds = [
         Value::num(f64::NAN),
         Value::sym("x"),
         Value::String("x".into()),
         Value::list([]),
+        f.clone(),
         Value::Map(Default::default()),
         Value::Blob([0; 8]),
         query.clone(),
         mutation.clone(),
-        f.clone(),
     ];
     assert!(kinds.windows(2).all(|p| p[0] < p[1]));
     assert_eq!(Value::num(-0.), Value::num(0.));
@@ -91,8 +82,8 @@ fn values_have_stable_order_and_runtime_descriptions() {
     assert!(Value::num(f64::INFINITY) < Value::num(f64::NAN));
     assert_eq!(print(&query), format!("(external-query \"{peer}\")"));
     assert_eq!(print(&mutation), format!("(external-mutation \"{peer}\")"));
-    assert_eq!(read(&print(&f)).unwrap(), read("(function)").unwrap());
-    assert_ne!(read(&print(&f)).unwrap(), f);
+    assert_eq!(print(&f), "(proc () 1)");
+    assert_eq!(read(&print(&f)).unwrap(), f);
 }
 
 // r[verify value.predicates]
@@ -124,5 +115,11 @@ fn predicates_inspect_values_without_dispatching_calls() {
         );
     }
     let result = block_on(evaluate(scope, &read("(query (fn () 42))").unwrap()));
-    assert!(matches!(result, Err(clave_lang::Error::TypeMismatch(_))));
+    assert!(matches!(result, Err(clave_lang::Error::NoHost)));
+    let result = block_on(evaluate(
+        Scope::default(),
+        &read("(clave/is-plain (proc () 42))").unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(result.1, Value::sym("true"));
 }

@@ -1,8 +1,8 @@
 //! Portable S-expressions. Definitions are written dependencies first, so loading never executes Lisp.
 use crate::pending::Call;
-use clave_lang::{Bindings, Object, PublicKey, Value, print, read};
+use clave_lang::{Object, PublicKey, Value, print, read};
 use clave_lang::{
-    source::{function_form, quoted, tagged},
+    source::{quoted, tagged},
     stock,
 };
 use std::collections::HashMap;
@@ -11,7 +11,6 @@ use std::collections::HashMap;
 #[derive(Default)]
 struct Writer {
     defs: Vec<Value>,
-    functions: HashMap<u64, Value>,
     calls: HashMap<u64, Value>,
     collections: HashMap<*const Value, Vec<(Value, Value)>>,
 }
@@ -81,31 +80,6 @@ impl Writer {
                     Value::list(path.iter().cloned().map(Value::String)),
                 ],
             ),
-            Value::Function {
-                id,
-                parameters,
-                body,
-                captures,
-                is_macro,
-            } => {
-                if let Some(r) = self.functions.get(id) {
-                    return Ok(r.clone());
-                }
-                let source = function_form(parameters, body, *is_macro);
-                let mut pairs = Vec::new();
-                for (n, v) in captures {
-                    pairs.extend([quoted(Value::sym(n)), self.encode(v)?]);
-                }
-                tagged(
-                    "closure",
-                    [
-                        Value::num(*id as f64),
-                        self.encode(&source)?,
-                        Value::list([Value::list(pairs)]),
-                        Value::list([]),
-                    ],
-                )
-            }
             Value::Volatile(c) => {
                 if let Some(r) = self.calls.get(&c.id()) {
                     return Ok(r.clone());
@@ -124,14 +98,8 @@ impl Writer {
         };
         let reference = tagged("ref", [Value::num(self.defs.len() as f64)]);
         self.defs.push(def);
-        match v {
-            Value::Function { id, .. } => {
-                self.functions.insert(*id, reference.clone());
-            }
-            Value::Volatile(c) => {
-                self.calls.insert(c.id(), reference.clone());
-            }
-            _ => {}
+        if let Value::Volatile(c) = v {
+            self.calls.insert(c.id(), reference.clone());
         }
         if let Some(key) = first {
             self.collections
@@ -258,32 +226,6 @@ fn definition(v: &Value, defs: &[Option<Value>]) -> Result<Value, String> {
                 Value::ExternalMutation(key, path)
             })
         }
-        ("closure", [rank, code, frames, supplied]) if list(supplied)?.is_empty() => {
-            let form = list(&expr(code, defs)?)?;
-            let [Value::Symbol(kind), Value::List(params), body @ ..] = form.as_slice() else {
-                return Err("invalid closure".into());
-            };
-            if !matches!(kind.as_str(), "fn" | "macro") || body.is_empty() {
-                return Err("invalid closure body".into());
-            }
-            let mut captures = Bindings::new();
-            for frame in list(frames)? {
-                for (k, v) in map(&list(&frame)?, defs)?.entries {
-                    let Value::Symbol(name) = k else {
-                        return Err("invalid capture".into());
-                    };
-                    captures.insert(name, v);
-                }
-            }
-            clave_lang::restore_function(
-                integer(rank)?,
-                params.clone(),
-                body.iter().cloned().collect(),
-                captures,
-                kind == "macro",
-            )
-            .map_err(Into::into)
-        }
         ("fault", [reason]) => Ok(Call::interrupted(string(reason)?.into())),
         _ => Err(format!("invalid snapshot definition {tag}")),
     }
@@ -304,7 +246,6 @@ pub fn load(text: &str) -> Result<Object, String> {
     let nodes = list(nodes)?;
     let mut defs = vec![None; nodes.len()];
     let mut visiting = vec![false; nodes.len()];
-    let mut indices = std::collections::HashSet::new();
     for start in 0..nodes.len() {
         let mut work = vec![(start, false)];
         while let Some((i, ready)) = work.pop() {
@@ -313,13 +254,7 @@ pub fn load(text: &str) -> Result<Object, String> {
                 continue;
             }
             if ready {
-                let value = definition(node, &defs)?;
-                if let Value::Function { id, .. } = &value
-                    && !indices.insert(*id)
-                {
-                    return Err("duplicate closure rank".into());
-                }
-                defs[i] = Some(value);
+                defs[i] = Some(definition(node, &defs)?);
                 visiting[i] = false;
                 continue;
             }

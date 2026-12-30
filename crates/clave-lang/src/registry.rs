@@ -684,7 +684,6 @@ native!(type_of, unchanged, |_scope, args| {
         Value::Blob(_) => "blob",
         Value::ExternalQuery(..) | Value::ExternalMutation(..) => "external",
         Value::Native(..) => "native",
-        Value::Function { .. } => "function",
         Value::Volatile(_) => "volatile",
     }))
 });

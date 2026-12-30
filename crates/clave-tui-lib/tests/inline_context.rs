@@ -30,6 +30,7 @@ fn context_is_editable_and_expands_only_free_references_in_caller_scope() {
                     ),
                     ("((fn (tui/current-mind) tui/current-mind) 2)", "2"),
                     ("((fn ((x tui/current-mind)) x))", r#""A""#),
+                    ("((proc (tui/current-mind) tui/current-mind) 8)", "8"),
                     (
                         "((fn ((tui/current-mind 2) (later tui/current-mind)) later))",
                         "2",

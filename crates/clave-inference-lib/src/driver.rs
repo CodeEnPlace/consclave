@@ -193,10 +193,13 @@ async fn run_tool(
     // r[impl minds.tool-recovery]
     // r[impl minds.halt]
     let slot = state::tool_slot(mind);
-    let mut staged = call.started
-        && mind::query(connection, &format!("(get {slot} 0 false)")).await? == string(call.id);
+    let mut staged = if call.started {
+        state::staged_index(&mind::query(connection, &slot).await?, call.id)
+    } else {
+        None
+    };
     let mut fault = None;
-    if !staged {
+    if staged.is_none() {
         if let Some(reason) = turn::blocked(&call, turn.halted) {
             fault = Some(reason.to_owned());
         } else {
@@ -206,14 +209,14 @@ async fn run_tool(
                 return Ok(true);
             }
             match state::stage_tool(connection, mind, &history.branch, call.id, call.source).await {
-                Ok(false) => return Ok(true),
-                Ok(true) => staged = true,
+                Ok(None) => return Ok(true),
+                Ok(index) => staged = index,
                 Err(reason) => fault = Some(reason),
             }
         }
     }
-    let output = format!("((get {slot} 1))");
-    if staged {
+    let output = format!("(get {} {})", mind::tool_archive(mind), staged.unwrap_or(0));
+    if staged.is_some() {
         // A mutation-mode demand waits for the terminal sample. This form writes no bindings, so concurrent input can commit.
         if let Err(reason) = mind::mutate(connection, &format!("(if {output} true true)")).await {
             fault = Some(reason);
@@ -252,7 +255,7 @@ async fn run_tool(
         &history.branch,
         (index, anchor),
         (&entry, blocked.as_deref()),
-        staged.then_some(call.id),
+        staged.map(|index| (call.id, index)),
         result.archive_id().map(|id| (id, original.as_str())),
     )
     .await?;

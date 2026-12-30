@@ -23,7 +23,10 @@ fn function() -> impl Strategy<Value = Value> {
         .prop_map(|(mac, arity, default, rest, body)| {
             let mut params: Vec<_> = (0..arity).map(|i| Value::sym(format!("p{i}"))).collect();
             if let Some(default) = default {
-                params.push(Value::list([Value::sym("opt"), default]));
+                params.push(Value::list([
+                    Value::sym("opt"),
+                    clave_lang::source::quoted(default),
+                ]));
             }
             if rest {
                 params.extend([Value::sym("&"), Value::sym("tail")]);
@@ -34,7 +37,7 @@ fn function() -> impl Strategy<Value = Value> {
                     Value::list(params),
                 ]
                 .into_iter()
-                .chain(body),
+                .chain(body.into_iter().map(clave_lang::source::quoted)),
             )
         })
 }
@@ -65,16 +68,29 @@ fn uneval_recovers_function_syntax_over_the_query_protocol() {
         .run(
             &(function(), prop::option::of(any::<i16>())),
             |(definition, capture)| {
+                let Value::List(mut parts) = definition else {
+                    unreachable!()
+                };
+                let mut expected = parts.clone();
+                expected[0] = Value::sym(if parts[0] == Value::sym("fn") {
+                    "proc"
+                } else {
+                    "macro-proc"
+                });
                 let original = match capture {
-                    None => definition,
-                    Some(n) => Value::list([
+                    None => Value::List(parts),
+                    Some(n) => {
+                        parts.push_back(Value::sym("captured"));
+                        expected.push_back(Value::num(n.into()));
                         Value::list([
-                            Value::sym("fn"),
-                            Value::list([Value::sym("captured")]),
-                            definition,
-                        ]),
-                        Value::num(n.into()),
-                    ]),
+                            Value::list([
+                                Value::sym("fn"),
+                                Value::list([Value::sym("captured")]),
+                                Value::List(parts),
+                            ]),
+                            Value::num(n.into()),
+                        ])
+                    }
                 };
                 let request = format!("(uneval {})", clave_lang::print(&original));
                 let reply = local
@@ -83,7 +99,7 @@ fn uneval_recovers_function_syntax_over_the_query_protocol() {
                         wire::once(&connection, Op::Query, request.as_bytes()),
                     )
                     .map_err(TestCaseError::fail)?;
-                prop_assert_eq!(read(std::str::from_utf8(&reply)?)?, original);
+                prop_assert_eq!(read(std::str::from_utf8(&reply)?)?, Value::List(expected));
                 Ok(())
             },
         )

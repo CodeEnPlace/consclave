@@ -11,21 +11,8 @@ pub fn quoted(v: Value) -> Value {
 }
 
 // r[impl eval.uneval]
-// r[impl writer.closures]
-pub fn function_form(
-    parameters: &im::Vector<Value>,
-    body: &im::Vector<Value>,
-    is_macro: bool,
-) -> Value {
-    tagged(
-        if is_macro { "macro" } else { "fn" },
-        std::iter::once(Value::List(parameters.clone())).chain(body.iter().cloned()),
-    )
-}
-
-// r[impl eval.uneval]
 pub fn uneval(value: &Value) -> Result<Value, Error> {
-    // A shared closure graph can expand exponentially when rendered as an editable tree.
+    // Reifying shared collections as source can expand their persistent graph exponentially.
     // r[impl eval.uneval]
     fn visit(value: &Value, depth: usize, remaining: &mut usize) -> Result<Value, Error> {
         if depth == 128 {
@@ -39,6 +26,7 @@ pub fn uneval(value: &Value) -> Result<Value, Error> {
             Value::Number(_) | Value::String(_) | Value::Blob(_) => value.clone(),
             Value::Symbol(_) => quoted(value.clone()),
             Value::Native(native) => Value::sym(native.name),
+            v if v.is_procedure() => v.clone(),
             Value::List(xs) => tagged(
                 "list",
                 xs.iter().map(&mut child).collect::<Result<Vec<_>, _>>()?,
@@ -51,7 +39,7 @@ pub fn uneval(value: &Value) -> Result<Value, Error> {
                     if let Some(owner) = obj.owners.get(k) {
                         locks.push(Value::list([key.clone(), Value::String(owner.to_string())]));
                     }
-                    // Distinct function keys can have identical source forms.
+                    // Different runtime keys can reify to identical source forms.
                     let unique_key = tagged("do", [Value::num(index as f64), key]);
                     template.entries.insert(
                         tagged("unquote", [unique_key]),
@@ -76,34 +64,6 @@ pub fn uneval(value: &Value) -> Result<Value, Error> {
                     quoted(Value::list(path.iter().cloned().map(Value::String))),
                 ],
             ),
-            Value::Function {
-                parameters,
-                body,
-                captures,
-                is_macro,
-                ..
-            } => {
-                let form = function_form(parameters, body, *is_macro);
-                let form = if form.is_plain() {
-                    form
-                } else {
-                    tagged("eval", [child(&form)?])
-                };
-                if captures.is_empty() {
-                    form
-                } else {
-                    let params = Value::list(captures.keys().map(Value::sym));
-                    let wrapper = tagged("fn", [params, form]);
-                    Value::list(
-                        std::iter::once(wrapper).chain(
-                            captures
-                                .values()
-                                .map(child)
-                                .collect::<Result<Vec<_>, _>>()?,
-                        ),
-                    )
-                }
-            }
             Value::Volatile(call) => {
                 if !call.finished() {
                     tagged(

@@ -94,13 +94,16 @@ pub(crate) fn expression<'a>(
                 .lookup(s)
                 .cloned()
                 .ok_or_else(|| Stop::from(Error::UnboundSymbol(s.clone()))),
+            Value::List(_) if crate::function::procedure(form)?.is_some() => Ok(form.clone()),
             Value::List(xs) if !xs.is_empty() => {
                 let head = &xs[0];
                 let callee =
                     force(expression(scope, head, ctx.descend()).await?, scope.inspect).await?;
                 check_call(scope, &callee, form, ctx)?;
                 let mode = match &callee {
-                    Value::Function { is_macro: true, .. } => Mode::Expand,
+                    proc if crate::function::procedure(proc)?.is_some_and(|p| p.is_macro) => {
+                        Mode::Expand
+                    }
                     Value::Native(primitive) => {
                         if primitive.mode == Mode::Eager {
                             primitive.check_arity(xs.len() - 1)?;
@@ -145,7 +148,11 @@ pub(crate) async fn arguments(
 
 // r[impl function.body]
 // r[impl form.do]
-pub(crate) async fn sequence(scope: &mut Scope, forms: &[Value], ctx: Context) -> Step<Value> {
+pub(crate) async fn sequence<'a>(
+    scope: &mut Scope,
+    forms: impl IntoIterator<Item = &'a Value>,
+    ctx: Context,
+) -> Step<Value> {
     let mut result = Value::list([]);
     for form in forms {
         result = expression(scope, form, ctx).await?;
@@ -206,7 +213,7 @@ pub(crate) async fn invoke(
                 .call(&callee, plain)
                 .map_err(Stop::from)
         }
-        Value::Function { .. } => crate::function::call(scope, callee, args, ctx).await,
+        Value::List(_) => crate::function::call(scope, callee, args, ctx).await,
         _ => Err(Error::TypeMismatch("expected a callable value").into()),
     }
 }
@@ -214,7 +221,9 @@ pub(crate) async fn invoke(
 // r[impl volatile.demand]
 pub fn force(value: Value, preview: bool) -> BoxFuture<'static, Result<Value, Error>> {
     async move {
-        if matches!(&value, Value::List(_) | Value::Map(_)) && value.is_plain() {
+        if value.is_procedure()
+            || matches!(&value, Value::List(_) | Value::Map(_)) && value.is_plain()
+        {
             return Ok(value);
         }
         match value {

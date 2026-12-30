@@ -9,10 +9,7 @@ fn stock_filter_is_an_ordinary_rebindable_lisp_callable() {
         globals: clave_lang::initial(),
         ..Default::default()
     };
-    assert!(matches!(
-        scope.lookup("filter"),
-        Some(Value::Function { .. })
-    ));
+    assert!(scope.lookup("filter").is_some_and(Value::is_procedure));
     let (scope, _) = block_on(evaluate(
         scope,
         &read("(let filter (fn (a b) 'replaced))").unwrap(),

@@ -36,8 +36,6 @@ pub enum Error {
     MissingKey,
     #[error("evaluation nesting limit exceeded")]
     NestingLimit,
-    #[error("function id overflow")]
-    IdentityOverflow,
     #[error("no external host")]
     NoHost,
     #[error("root changed during evaluation")]

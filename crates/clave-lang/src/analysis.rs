@@ -2,7 +2,6 @@
 use crate::primitive::Mode;
 use crate::{Primitive, Scope, Value};
 use im::Vector;
-use std::collections::HashSet;
 
 // r[impl inspect.effects]
 #[derive(Clone, Copy)]
@@ -56,7 +55,11 @@ pub(crate) fn analyze<'a>(scope: &'a Scope, operand: &'a Value) -> Analysis<'a> 
         Value::Symbol(s) if s != "true" && s != "false" => {
             scope.lookup(s).map_or(Subject::Unknown, Subject::Known)
         }
-        Value::List(xs) if !xs.is_empty() => Subject::Call(xs),
+        Value::List(xs) if !xs.is_empty() => match crate::function::procedure(operand) {
+            Ok(Some(_)) => Subject::Known(operand),
+            Ok(None) => Subject::Call(xs),
+            Err(_) => Subject::Unknown,
+        },
         _ => Subject::Known(operand),
     };
     Analysis { scope, subject }
@@ -98,7 +101,7 @@ impl<'a> Analysis<'a> {
 
     // r[impl inspect.effects]
     fn effect(&self) -> Effect {
-        let mut seen = HashSet::new();
+        let mut seen = Vec::new();
         match self.subject {
             Subject::Unknown => UnknownOrIrreversible,
             Subject::Known(value) => value_effect(self.scope, value, &mut seen),
@@ -115,18 +118,30 @@ enum Dispatch<'a> {
 }
 
 // r[impl eval.namespace]
-fn dispatch<'a>(scope: &'a Scope, xs: &Vector<Value>) -> Dispatch<'a> {
-    let Some(Value::Symbol(head)) = xs.front() else {
-        return Dispatch::Unknown;
+fn dispatch<'a>(scope: &'a Scope, xs: &'a Vector<Value>) -> Dispatch<'a> {
+    let lookup = |value: &'a Value| match value {
+        Value::Symbol(name) => scope.lookup(name),
+        literal => Some(literal),
     };
-    match scope.lookup(head) {
+    let target = xs.front().and_then(lookup);
+    // A captured procedure can appear quoted in operator position. Resolve only a known literal quotation.
+    let target = match target {
+        Some(Value::List(quoted))
+            if matches!(xs.front(), Some(Value::List(_)))
+                && quoted.len() == 2
+                && matches!(lookup(&quoted[0]), Some(Value::Native(p)) if matches!(p.syntax_rule(), Some(Rule::Quote))) =>
+        {
+            quoted.get(1)
+        }
+        other => other,
+    };
+    match target {
         Some(Value::Native(primitive)) if !primitive.accepts_form(xs) => Dispatch::Unknown,
         Some(Value::Native(primitive)) if let Some(rule) = primitive.syntax_rule() => {
             Dispatch::Syntax(rule)
         }
-        Some(value @ (Value::Native(_) | Value::ExternalQuery(..) | Value::Function { .. })) => {
-            Dispatch::Callable(value)
-        }
+        Some(value @ (Value::Native(_) | Value::ExternalQuery(..))) => Dispatch::Callable(value),
+        Some(proc) if proc.is_procedure() => Dispatch::Callable(proc),
         _ => Dispatch::Unknown,
     }
 }
@@ -138,6 +153,7 @@ fn plain_now(value: &Value) -> bool {
         Value::Volatile(call) => {
             call.finished() && matches!(call.sample(), Ok(Some(v)) if v.is_plain())
         }
+        proc if proc.is_procedure() => proc.is_plain(),
         Value::List(items) => items.iter().all(plain_now),
         Value::Map(object) => object
             .entries
@@ -148,7 +164,7 @@ fn plain_now(value: &Value) -> bool {
 }
 
 // r[impl inspect.effects]
-fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect {
+fn value_effect(scope: &Scope, value: &Value, seen: &mut Vec<Vector<Value>>) -> Effect {
     match value {
         Value::ExternalMutation(..) => UnknownOrIrreversible,
         Value::Native(primitive) => match primitive.syntax_rule() {
@@ -158,26 +174,30 @@ fn value_effect(scope: &Scope, value: &Value, seen: &mut HashSet<u64>) -> Effect
             None if primitive.approved(scope) && primitive.mode != Mode::Expand => Pure,
             None => UnknownOrIrreversible,
         },
-        Value::Function { is_macro: true, .. } => UnknownOrIrreversible,
-        Value::Function {
-            id,
-            body,
-            captures,
-            parameters,
-            ..
-        } => {
-            if seen.len() >= 128 {
-                return UnknownOrIrreversible;
+        Value::List(_) => match crate::function::procedure(value) {
+            Err(_) => UnknownOrIrreversible,
+            Ok(None) => Pure,
+            Ok(Some(proc)) if proc.is_macro || seen.len() >= 128 => UnknownOrIrreversible,
+            Ok(Some(proc)) => {
+                if seen
+                    .iter()
+                    .any(|active| active.ptr_eq(proc.fields) || active == proc.fields)
+                {
+                    return Pure;
+                }
+                seen.push(proc.fields.clone());
+                let mut local = scope.clone();
+                local.locals.clear();
+                let effect = body_effect(
+                    &mut local,
+                    proc.parameters,
+                    proc.fields.iter().skip(2),
+                    seen,
+                );
+                seen.pop();
+                effect
             }
-            if !seen.insert(*id) {
-                return Pure;
-            }
-            let mut local = scope.clone();
-            local.locals = captures.clone();
-            let effect = body_effect(&mut local, parameters, body.iter(), seen);
-            seen.remove(id);
-            effect
-        }
+        },
         _ => Pure,
     }
 }
@@ -186,7 +206,7 @@ fn body_effect<'a>(
     scope: &mut Scope,
     params: &Vector<Value>,
     body: impl Iterator<Item = &'a Value>,
-    seen: &mut HashSet<u64>,
+    seen: &mut Vec<Vector<Value>>,
 ) -> Effect {
     let mut effect = Pure;
     for param in params {
@@ -209,7 +229,7 @@ fn body_effect<'a>(
 fn sequence<'a>(
     scope: &mut Scope,
     forms: impl Iterator<Item = &'a Value>,
-    seen: &mut HashSet<u64>,
+    seen: &mut Vec<Vector<Value>>,
 ) -> Effect {
     forms
         .map(|form| expression(scope, form, seen))
@@ -217,9 +237,13 @@ fn sequence<'a>(
         .unwrap_or(Pure)
 }
 // r[impl inspect.effects]
-fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effect {
+fn expression(scope: &mut Scope, form: &Value, seen: &mut Vec<Vector<Value>>) -> Effect {
     match form {
-        Value::List(xs) if !xs.is_empty() => call_effect(scope, xs, seen, false),
+        Value::List(xs) if !xs.is_empty() => match crate::function::procedure(form) {
+            Ok(Some(_)) => Pure,
+            Ok(None) => call_effect(scope, xs, seen, false),
+            Err(_) => UnknownOrIrreversible,
+        },
         _ => Pure,
     }
 }
@@ -228,7 +252,7 @@ fn expression(scope: &mut Scope, form: &Value, seen: &mut HashSet<u64>) -> Effec
 fn call_effect(
     scope: &mut Scope,
     xs: &Vector<Value>,
-    seen: &mut HashSet<u64>,
+    seen: &mut Vec<Vector<Value>>,
     inspecting_callable: bool,
 ) -> Effect {
     let args = xs.iter().skip(1);
@@ -251,9 +275,8 @@ fn call_effect(
             };
             let effect = match target {
                 Value::Native(p) if !indirect_operands(scope, p, rule, xs) => UnknownOrIrreversible,
-                Value::Function { .. } | Value::Native(_) | Value::ExternalQuery(..) => {
-                    value_effect(scope, target, seen)
-                }
+                Value::Native(_) | Value::ExternalQuery(..) => value_effect(scope, target, seen),
+                proc if proc.is_procedure() => value_effect(scope, proc, seen),
                 _ => UnknownOrIrreversible,
             };
             effect.max(sequence(scope, args.skip(1), seen))

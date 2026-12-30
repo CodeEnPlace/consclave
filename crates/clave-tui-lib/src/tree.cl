@@ -66,7 +66,7 @@
 
   ; r[impl tui.sidebar-metadata]
   (let tui/stock-tree? (fn ()
-    (= (uneval tui/sidebar) '(fn ()
+    (= tui/sidebar (fn ()
       (list (list 'group "minds" "Minds" (map (fn (id) (list 'chat id (tui/label id))) (keys minds))))))))
   ; r[impl tui.sidebar-metadata]
   (let tui/metadata-field (fn (events key expected fallback)

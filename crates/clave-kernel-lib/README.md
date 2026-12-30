@@ -64,10 +64,9 @@ A plain root object can be written directly. The portable shared-object form is 
 
 | Definition | Contents |
 | --- | --- |
-| `(list expr...)` | Ordered elements. |
+| `(list expr...)` | Ordered elements, including procedure and macro lists with their embedded operands. |
 | `(map key value ...)` | Alternating key and value expressions. |
 | `(locked-map (map ...) (key "owner" ...))` | An object plus entry ownership, with full iroh public keys. |
-| `(closure rank code frames ())` | Function ordering identity, an expression containing function or macro source, and captured binding frames. Partial applications use ordinary closures. |
 | `(external-query "peer" ("path" ...))`, `external-mutation` | Persisted remote handle. |
 | `(fault "reason")` | Terminal failure. An unfinished external saves as an interruption fault. Restart never reissues the call. |
 

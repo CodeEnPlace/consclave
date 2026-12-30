@@ -67,10 +67,10 @@ fn every_stock_name_identifies_its_descriptor_and_obeys_its_namespace() {
         };
         assert!(
             names.contains(name.as_str())
-                || matches!(
-                    initial.entries.get(&Value::sym(name)),
-                    Some(Value::Function { .. })
-                ),
+                || initial
+                    .entries
+                    .get(&Value::sym(name))
+                    .is_some_and(Value::is_procedure),
             "unregistered initial binding {name}"
         );
     }

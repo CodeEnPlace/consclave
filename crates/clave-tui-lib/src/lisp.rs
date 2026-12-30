@@ -70,10 +70,10 @@ pub async fn install(connection: &Connection) -> Result<(), String> {
                             return Ok(None);
                         }
                         let known = old_forms.iter().fold("false".to_owned(), |other, old| {
-                            format!("(if (= source '{old}) true {other})")
+                            format!("(if (= {name} {old}) true {other})")
                         });
                         Ok(Some(format!(
-                            "(if ((fn (source) {known}) (uneval {name})) (do {form} true) true)"
+                            "(if {known} (do {form} true) true)"
                         )))
                     }
                 }
